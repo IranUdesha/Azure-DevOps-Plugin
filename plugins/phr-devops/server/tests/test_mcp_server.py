@@ -65,6 +65,11 @@ def test_server_starts_without_pat_and_lists_tools(tmp_path):
     assert init.server_info.name == "phr-devops"
     names = {t.name for t in tools.tools}
     assert names == set(EXPECTED_TOOLS)
+    # Annotations survive the wire: every tool is read-only and open-world.
+    for t in tools.tools:
+        assert t.annotations is not None, t.name
+        assert t.annotations.read_only_hint is True, t.name
+        assert t.annotations.open_world_hint is True, t.name
 
 
 def test_toolset_modules_all_register():
@@ -186,3 +191,9 @@ def test_run_tool_maps_shape_errors(exc):
     with pytest.raises(ToolError) as ei:
         run_tool(boom)
     assert str(ei.value) == f"Unexpected response shape from Azure DevOps: {type(exc).__name__}"
+
+
+def test_all_tools_annotated_read_only():
+    tools = anyio.run(server.build_server().list_tools)
+    assert {t.name for t in tools} == set(EXPECTED_TOOLS)
+    assert all(t.annotations and t.annotations.read_only_hint is True for t in tools)

@@ -218,16 +218,25 @@ Not needed: `vso.release_manage` (only adds deleting release artifacts), Full ac
 
 ```
 phr_devops/
+  server.py                 MCP server (stdio; entry point: phr-devops-mcp); loads every toolset
+  mcp_support.py            shared MCP helpers: get_ado, run_tool, ToolError, READ_ONLY annotations
   cli.py                    argparse CLI (entry point: phr-devops)
-  core/                     shared by the CLI and, later, the MCP server; no MCP code
-    ado.py                  Azure DevOps REST client (retries, 409 handling)
+  core/                     shared by the CLI and the MCP server; no MCP code, no toolset imports
+    ado.py                  Azure DevOps REST client (paging, retries, 409 handling, api-versions)
+    settings.py             environment-variable settings
+    naming.py               client names: RIL / ril / PHR-RIL -> PHR-RIL
+    plans.py                plan/apply engine (dry run by default, audit log on apply)
+    redact.py               secret name/value patterns, message scrubbing, definition masking
     backup.py               backups before every PUT
     diff.py                 masked diffs
-    settings.py             environment-variable settings
-  toolsets/release/         classic release pipelines
-    client_config.py        client YAML loading and validation
-    transform.py            build create/update/sync/rollback plans
-    service.py              plan and apply
+  toolsets/                 each: service.py (pure functions) + tools.py (MCP wrappers)
+    core_tools/             whoami
+    release/                release_list, release_show, release_diff (+ client YAML, transform)
+    repos/                  repo_show
+    pipelines/              ci_show
+    policies/               policy_show
+    security/               group_show
+    onboarding/             client_inspect
 tests/                      pytest; fixtures hold no real secrets
 ```
 

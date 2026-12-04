@@ -1,14 +1,14 @@
 """MCP tool wrappers for the security toolset (thin layer over service functions)."""
 from __future__ import annotations
 
-from ...mcp_support import MCPServer, get_ado, get_settings, run_tool
+from ...mcp_support import READ_ONLY, MCPServer, get_ado, get_settings, run_tool
 from . import service
 
 
 def register(mcp: MCPServer) -> None:
     """Register the security tools on ``mcp``."""
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     def group_show(client: str) -> dict:
         """Show the project security groups for a client and their members (read-only).
 

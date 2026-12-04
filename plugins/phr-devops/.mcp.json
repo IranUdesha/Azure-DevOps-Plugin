@@ -2,7 +2,7 @@
   "mcpServers": {
     "phr-devops": {
       "command": "uv",
-      "args": ["run", "--frozen", "--quiet", "--project", "${CLAUDE_PLUGIN_ROOT}/server", "phr-devops-mcp"],
+      "args": ["run", "--frozen", "--no-dev", "--quiet", "--project", "${CLAUDE_PLUGIN_ROOT}/server", "phr-devops-mcp"],
       "env": {
         "ADO_PAT": "${ADO_PAT:-}",
         "UV_LINK_MODE": "copy"

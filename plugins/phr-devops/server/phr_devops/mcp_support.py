@@ -18,16 +18,21 @@ from typing import Any, Callable, Optional, TypeVar
 import requests
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp_types import ToolAnnotations
 
 from .core.ado import AdoClient, AdoError
 from .core.redact import scrub
 from .core.settings import PAT_ENV, ConfigError, Settings
 
-__all__ = ["MCPServer", "ToolError", "PAT_MISSING_MESSAGE", "configure_logging",
+__all__ = ["MCPServer", "ToolError", "ToolAnnotations", "READ_ONLY", "PAT_MISSING_MESSAGE", "configure_logging",
            "get_settings", "get_ado", "run_tool"]
 
 PAT_MISSING_MESSAGE = "ADO_PAT is not set. Set it as a user environment variable and restart Claude Code."
 MAX_ERROR_CHARS = 500
+
+# Every Phase 1 tool only reads (readOnlyHint) from Azure DevOps, an external system
+# (openWorldHint). Pass as @mcp.tool(annotations=READ_ONLY).
+READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=True)
 
 log = logging.getLogger("phr_devops")
 T = TypeVar("T")

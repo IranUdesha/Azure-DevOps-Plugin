@@ -4,14 +4,14 @@ from __future__ import annotations
 from typing import Optional
 
 from ...core.naming import client_name
-from ...mcp_support import MCPServer, get_ado, get_settings, run_tool
+from ...mcp_support import READ_ONLY, MCPServer, get_ado, get_settings, run_tool
 from . import read
 
 
 def register(mcp: MCPServer) -> None:
     """Register the read-only release tools on ``mcp``."""
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     def release_list(search: Optional[str] = None) -> dict:
         """List classic release pipelines in the PRODUCTION Azure DevOps project (read-only).
 
@@ -21,7 +21,7 @@ def register(mcp: MCPServer) -> None:
         s = get_settings()
         return run_tool(read.list_definitions, get_ado(s), search)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     def release_show(client: str, full: bool = False) -> dict:
         """Show a client's release pipeline (read-only, PRODUCTION, secrets masked).
 
@@ -40,7 +40,7 @@ def register(mcp: MCPServer) -> None:
             return read.show_definition(get_ado(s), name, full)
         return run_tool(show)
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     def release_diff(client: str) -> dict:
         """Compare a client's release pipeline with the template (read-only, PRODUCTION).
 

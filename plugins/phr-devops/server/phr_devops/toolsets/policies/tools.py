@@ -1,14 +1,14 @@
 """MCP tool wrappers for the policies toolset (thin layer over service functions)."""
 from __future__ import annotations
 
-from ...mcp_support import MCPServer, get_ado, get_settings, run_tool
+from ...mcp_support import READ_ONLY, MCPServer, get_ado, get_settings, run_tool
 from . import service
 
 
 def register(mcp: MCPServer) -> None:
     """Register the policies tools on ``mcp``."""
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     def policy_show(client: str, branch: str = "main") -> dict:
         """Show the branch policies on a client repo (read-only).
 

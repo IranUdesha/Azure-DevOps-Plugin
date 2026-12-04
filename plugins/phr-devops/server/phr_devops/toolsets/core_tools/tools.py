@@ -3,14 +3,14 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from ...mcp_support import MCPServer, get_ado, get_settings, run_tool
+from ...mcp_support import READ_ONLY, MCPServer, get_ado, get_settings, run_tool
 from . import service
 
 
 def register(mcp: MCPServer) -> None:
     """Register the core tools on ``mcp``."""
 
-    @mcp.tool()
+    @mcp.tool(annotations=READ_ONLY)
     def whoami() -> Dict[str, Any]:
         """Show who the Azure DevOps PAT belongs to and which scopes it has (read-only).
 

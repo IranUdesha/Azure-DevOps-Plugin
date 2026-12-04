@@ -1,16 +1,31 @@
-"""Tool settings."""
+"""Tool settings, read from environment variables.
+
+| Variable          | Default                      |
+|-------------------|------------------------------|
+| ADO_ORG           | PeoplesHR                    |
+| ADO_PROJECT       | Production-Customizations    |
+| PHR_TEMPLATE      | PHR-ABC                      |
+| PHR_DEVOPS_HOME   | ~/.phr-devops                |
+| ADO_PAT           | (none; needed only for Azure DevOps calls) |
+
+An empty variable counts as unset. The PAT is never stored on Settings.
+"""
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Mapping, Optional
 
-import yaml
+PAT_ENV = "ADO_PAT"
 
 
 class ConfigError(Exception):
     pass
+
+
+def _default_home() -> Path:
+    return Path.home() / ".phr-devops"
 
 
 @dataclass
@@ -18,26 +33,39 @@ class Settings:
     org: str = "PeoplesHR"
     project: str = "Production-Customizations"
     template: str = "PHR-ABC"
-    clients_dir: Path = Path("clients")
-    backup_dir: Path = Path("backups")
-    pat_env: str = "ADO_PAT"
+    home: Path = field(default_factory=_default_home)
 
     @classmethod
-    def load(cls, path: Optional[Path] = None) -> "Settings":
-        p = Path(path) if path else Path("phr-release.yaml")
-        data = {}
-        if p.exists():
-            data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-        unknown = set(data) - set(cls.__dataclass_fields__)
-        if unknown:
-            raise ConfigError(f"{p}: unknown settings {sorted(unknown)}")
-        s = cls(**data)
-        s.clients_dir = Path(s.clients_dir)
-        s.backup_dir = Path(s.backup_dir)
-        return s
+    def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "Settings":
+        env = os.environ if env is None else env
+        defaults = cls()
 
-    def pat(self) -> str:
-        value = os.environ.get(self.pat_env)
+        def get(name: str, default: str) -> str:
+            return env.get(name) or default
+
+        raw_home = env.get("PHR_DEVOPS_HOME")
+        return cls(
+            org=get("ADO_ORG", defaults.org),
+            project=get("ADO_PROJECT", defaults.project),
+            template=get("PHR_TEMPLATE", defaults.template),
+            home=Path(raw_home).expanduser() if raw_home else defaults.home,
+        )
+
+    @property
+    def backup_dir(self) -> Path:
+        return self.home / "backups"
+
+    @property
+    def plans_dir(self) -> Path:
+        return self.home / "plans"
+
+    @property
+    def audit_dir(self) -> Path:
+        return self.home / "audit"
+
+    def pat(self, env: Optional[Mapping[str, str]] = None) -> str:
+        env = os.environ if env is None else env
+        value = env.get(PAT_ENV)
         if not value:
-            raise ConfigError(f"Environment variable {self.pat_env} is not set (Azure DevOps PAT).")
+            raise ConfigError(f"Environment variable {PAT_ENV} is not set (Azure DevOps PAT).")
         return value

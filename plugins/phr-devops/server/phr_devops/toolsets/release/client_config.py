@@ -9,7 +9,7 @@ from typing import Dict, List, Optional, Union
 
 import yaml
 
-from ...core.settings import ConfigError, Settings
+from ...core.settings import ConfigError
 
 
 # Variable names that look like credentials. They must be declared under `secrets:`,
@@ -112,8 +112,9 @@ def load_client(path: Union[str, Path]) -> ClientConfig:
     )
 
 
-def client_files(settings: Settings) -> List[Path]:
+def client_files(clients_dir: Path) -> List[Path]:
     """All client YAMLs, skipping files that start with '_' (examples/disabled)."""
-    if not settings.clients_dir.exists():
+    clients_dir = Path(clients_dir)
+    if not clients_dir.exists():
         return []
-    return sorted(p for p in settings.clients_dir.glob("*.y*ml") if not p.name.startswith("_"))
+    return sorted(p for p in clients_dir.glob("*.y*ml") if not p.name.startswith("_"))

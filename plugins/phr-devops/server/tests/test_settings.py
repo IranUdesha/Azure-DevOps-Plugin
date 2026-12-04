@@ -7,7 +7,7 @@ from phr_devops.core.settings import ConfigError, Settings
 DUMMY = "dummy-not-a-token"
 
 
-def test_defaults_when_env_empty(tmp_path):
+def test_defaults_when_env_empty():
     s = Settings.from_env({})
     assert (s.org, s.project, s.template) == ("PeoplesHR", "Production-Customizations", "PHR-ABC")
     assert s.home == Path.home() / ".phr-devops"
@@ -76,3 +76,19 @@ def test_pat_never_leaks(monkeypatch):
     with pytest.raises(ConfigError) as ei:
         s.pat()
     assert DUMMY not in str(ei.value)
+
+
+def test_home_not_resolved_via_path_home_when_env_set(monkeypatch, tmp_path):
+    def boom(*a, **k):
+        raise RuntimeError("Path.home() must not be called")
+    monkeypatch.setattr(Path, "home", boom)
+    s = Settings.from_env({"PHR_DEVOPS_HOME": str(tmp_path / "h")})
+    assert s.home == (tmp_path / "h").resolve()
+    assert Settings(home=tmp_path / "x").home == tmp_path / "x"
+
+
+def test_relative_home_becomes_absolute(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    s = Settings.from_env({"PHR_DEVOPS_HOME": "rel/home"})
+    assert s.home.is_absolute()
+    assert s.home == (tmp_path / "rel" / "home").resolve()

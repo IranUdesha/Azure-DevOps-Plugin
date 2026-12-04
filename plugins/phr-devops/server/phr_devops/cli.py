@@ -18,11 +18,11 @@ from pathlib import Path
 from typing import List
 
 from .core import backup
-from .toolsets.release import service
 from .core.ado import AdoClient, AdoError, RevisionConflict
-from .core.settings import ConfigError, Settings
-from .toolsets.release.client_config import client_files, load_client
 from .core.diff import masked, unified
+from .core.settings import ConfigError, Settings
+from .toolsets.release import service
+from .toolsets.release.client_config import client_files, load_client
 from .toolsets.release.transform import Plan
 
 

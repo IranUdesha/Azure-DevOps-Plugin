@@ -76,18 +76,18 @@ Flags for the write commands (`create`, `update`, `sync`, `rollback`):
 - `--apply`: make the change. Without it the command is a dry run.
 - `--yes`: skip the typed confirmation (for CI).
 - `--continue-on-error`: keep going after a failed item in a bulk run.
-- `--no-diff`: don't print the diff.
+- `--no-diff` (`update`, `sync`, `rollback`): don't print the diff.
 - `--show-body` (`create` only): print the proposed definition as a diff.
 - `--allow-stage-removal` (`sync` only): allow removing a stage that exists only in the client pipeline.
 
 Before any write you type the pipeline name (one item) or `APPLY <n>` (several items).
 
-Example flow. Start with the test client `PHR-ZZTEST`:
+Example flow. Start with the test client `PHR-ZZTEST`. Copy `tests/fixtures/client_example.yaml` to a folder **outside the plugin** (the installed plugin cache is replaced on every update), for example `~/phr-clients/PHR-ZZTEST.yaml`, set `name: PHR-ZZTEST` in it, and pass that path. For `sync --all`, point `--clients-dir` at a folder outside the plugin too.
 
 ```powershell
 uv run --frozen phr-devops show PHR-ABC
-uv run --frozen phr-devops create clients\PHR-ZZTEST.yaml              # dry run
-uv run --frozen phr-devops create clients\PHR-ZZTEST.yaml --apply      # type PHR-ZZTEST to confirm
+uv run --frozen phr-devops create ~/phr-clients/PHR-ZZTEST.yaml              # dry run
+uv run --frozen phr-devops create ~/phr-clients/PHR-ZZTEST.yaml --apply      # type PHR-ZZTEST to confirm
 uv run --frozen phr-devops show PHR-ZZTEST
 ```
 
@@ -100,7 +100,7 @@ Read all errors and warnings in the dry run first. Check values inherited from t
 | Starts from | template | template | the client's current definition |
 | Name, path, CI artifact, alias `_PHR-<CLIENT>` | set | set | unchanged |
 | Stages, tasks, artifacts, trigger tag filters | from template | **from template** | unchanged |
-| Variables not in the YAML | template value, with a warning | client's current value | client's current value |
+| Variables not in the YAML | template value, with a warning | client's current value; new template variables are added with the template value (with a warning) | client's current value |
 | Template secret with no env var set | **error** | sends `null`, so Azure DevOps keeps the stored value | same as sync |
 | Approvals, deployment group, variable groups not in the YAML | from template | client's current | client's current |
 | Stage that exists only in the client pipeline | n/a | **blocked** unless `--allow-stage-removal` | unchanged |
@@ -202,3 +202,8 @@ tests/                      pytest; fixtures hold no real secrets
 - **Validation:** unknown YAML keys are rejected. Credential-looking variables (`*_pw`, `*password`, `api_key` and similar) must be listed under `secrets:`.
 - **Empty machine tags:** the plan fails if a machine-tag variable such as `$(db_server_name)` is empty, because that stage would deploy to no servers.
 - **Leftover template name:** you get a warning if the template name is still referenced after rendering.
+
+### Before first production use
+
+1. Create a throw-away `PHR-ZZTEST` with `create --apply` and check it in the Azure DevOps UI.
+2. On `PHR-ZZTEST`, set a secret, run `sync --apply` **without** its environment variable, then run a release and confirm the secret still works. `sync` and `update` send `null` for unset secrets and rely on Azure DevOps keeping the stored value, so verify that behaviour once before trusting it on a real client.

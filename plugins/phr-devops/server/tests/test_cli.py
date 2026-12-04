@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from phr_devops import cli
 from phr_devops.toolsets.release.client_config import client_files
 
@@ -21,7 +23,6 @@ def test_sync_all_uses_clients_dir(tmp_path):
 
 
 def test_clients_dir_defaults_to_clients():
-    from pathlib import Path
     args = cli.build_parser().parse_args(["sync", "--all"])
     assert args.clients_dir == Path("clients")
 

@@ -38,17 +38,19 @@ class Settings:
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "Settings":
         env = os.environ if env is None else env
-        defaults = cls()
 
         def get(name: str, default: str) -> str:
             return env.get(name) or default
 
         raw_home = env.get("PHR_DEVOPS_HOME")
+        kwargs = {}
+        if raw_home:
+            kwargs["home"] = Path(raw_home).expanduser().resolve()
         return cls(
-            org=get("ADO_ORG", defaults.org),
-            project=get("ADO_PROJECT", defaults.project),
-            template=get("PHR_TEMPLATE", defaults.template),
-            home=Path(raw_home).expanduser() if raw_home else defaults.home,
+            org=get("ADO_ORG", "PeoplesHR"),
+            project=get("ADO_PROJECT", "Production-Customizations"),
+            template=get("PHR_TEMPLATE", "PHR-ABC"),
+            **kwargs,
         )
 
     @property

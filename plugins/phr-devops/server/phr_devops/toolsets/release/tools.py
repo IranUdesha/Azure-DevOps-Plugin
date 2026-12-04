@@ -25,7 +25,7 @@ def register(mcp: MCPServer) -> None:
     def release_show(client: str, full: bool = False) -> dict:
         """Show a client's release pipeline (read-only, PRODUCTION, secrets masked).
 
-        ``client`` is a code (RIL), a name (PHR-RIL) or the template name (PHR-ABC).
+        ``client`` is a code (RIL), a name (PHR-RIL) or the template name (the PHR_TEMPLATE setting, e.g. PHR-ABC).
         Returns a compact summary: artifact, triggers, stages, approvals, variables.
         Secret variables, variables whose name looks secret (password, secret, token, PAT, api key, connection string ...), and values that look like credentials show as masked.
         ``full=True`` also returns the whole definition JSON (large); secret variables and

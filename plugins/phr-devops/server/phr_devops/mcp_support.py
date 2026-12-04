@@ -51,8 +51,15 @@ def configure_logging(level: int = logging.INFO) -> logging.Logger:
 
 
 def get_settings() -> Settings:
-    """Settings from the environment (org, project, template, home)."""
-    return Settings.from_env()
+    """Settings from the environment (org, project, template, home).
+
+    Raises ToolError naming every missing ADO_ORG / ADO_PROJECT / PHR_TEMPLATE, so the
+    server starts without them and each tool call says what to set.
+    """
+    try:
+        return Settings.from_env()
+    except ConfigError as e:
+        raise ToolError(str(e)) from None
 
 
 def get_ado(settings: Optional[Settings] = None) -> AdoClient:

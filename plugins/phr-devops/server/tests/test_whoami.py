@@ -140,7 +140,7 @@ def test_project_name_is_url_quoted():
     resp = _ok_responses()
     resp[f"{ORG_API}/projects/My%20Project"] = resp.pop(URLS["project"])
     ado.responses = resp
-    out = service.whoami(ado, Settings(org=ORG, project="My Project"))
+    out = service.whoami(ado, Settings(org=ORG, project="My Project", template="PHR-ABC"))
     assert out["scopes"]["project"]["status"] == "ok"
 
 

@@ -12,3 +12,7 @@ def _isolated_env(monkeypatch, tmp_path):
             monkeypatch.delenv(name, raising=False)
     for name in ("ADO_ORG", "ADO_PROJECT", "ADO_PAT"):
         monkeypatch.delenv(name, raising=False)
+    # The target has no built-in defaults; tests get fixed, fake values.
+    monkeypatch.setenv("ADO_ORG", "test-org")
+    monkeypatch.setenv("ADO_PROJECT", "Test Project")
+    monkeypatch.setenv("PHR_TEMPLATE", "PHR-ABC")

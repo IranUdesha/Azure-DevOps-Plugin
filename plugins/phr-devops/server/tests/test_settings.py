@@ -2,42 +2,95 @@ from pathlib import Path
 
 import pytest
 
-from phr_devops.core.settings import ConfigError, Settings
+from phr_devops.core.settings import REQUIRED_ENV, ConfigError, Settings
 
 DUMMY = "dummy-not-a-token"
+TARGET = {"ADO_ORG": "test-org", "ADO_PROJECT": "Test Project", "PHR_TEMPLATE": "PHR-TPL"}
 
 
-def test_defaults_when_env_empty():
-    s = Settings.from_env({})
-    assert (s.org, s.project, s.template) == ("PeoplesHR", "Production-Customizations", "PHR-ABC")
+def make(**kw) -> Settings:
+    """A Settings with test values for the required fields."""
+    base = dict(org="test-org", project="Test Project", template="PHR-TPL")
+    base.update(kw)
+    return Settings(**base)
+
+
+def test_required_env_names():
+    assert REQUIRED_ENV == ("ADO_ORG", "ADO_PROJECT", "PHR_TEMPLATE")
+
+
+def test_reads_required_values(tmp_path):
+    s = Settings.from_env({**TARGET, "PHR_DEVOPS_HOME": str(tmp_path / "h")})
+    assert (s.org, s.project, s.template) == ("test-org", "Test Project", "PHR-TPL")
+    assert s.home == (tmp_path / "h").resolve()
+
+
+def test_values_are_stripped():
+    s = Settings.from_env({"ADO_ORG": "  o  ", "ADO_PROJECT": " p ", "PHR_TEMPLATE": " t "})
+    assert (s.org, s.project, s.template) == ("o", "p", "t")
+
+
+def test_no_built_in_defaults():
+    with pytest.raises(ConfigError) as ei:
+        Settings.from_env({})
+    msg = str(ei.value)
+    for name in REQUIRED_ENV:
+        assert name in msg
+    assert "PeoplesHR" not in msg and "Production-Customizations" not in msg
+
+
+@pytest.mark.parametrize("missing", REQUIRED_ENV)
+@pytest.mark.parametrize("bad", [None, "", "   ", "${X}", "${X:-}"])
+def test_each_required_variable_is_checked(missing, bad):
+    env = dict(TARGET)
+    if bad is None:
+        del env[missing]
+    else:
+        env[missing] = bad
+    with pytest.raises(ConfigError) as ei:
+        Settings.from_env(env)
+    msg = str(ei.value)
+    assert missing in msg
+    for other in set(REQUIRED_ENV) - {missing}:
+        assert other not in msg.split(":", 1)[1].split(".")[0]
+    assert "${" not in msg
+
+
+def test_all_missing_listed_in_one_error():
+    with pytest.raises(ConfigError) as ei:
+        Settings.from_env({"ADO_ORG": "o"})
+    msg = str(ei.value)
+    assert "ADO_PROJECT" in msg and "PHR_TEMPLATE" in msg
+    assert "ADO_ORG," not in msg
+
+
+def test_home_defaults_when_unset():
+    s = Settings.from_env(dict(TARGET))
     assert s.home == Path.home() / ".phr-devops"
-
-
-def test_overrides(tmp_path):
-    s = Settings.from_env({"ADO_ORG": "O", "ADO_PROJECT": "P", "PHR_TEMPLATE": "T",
-                           "PHR_DEVOPS_HOME": str(tmp_path / "h")})
-    assert (s.org, s.project, s.template, s.home) == ("O", "P", "T", tmp_path / "h")
-
-
-def test_empty_string_means_default():
-    s = Settings.from_env({"ADO_ORG": "", "ADO_PROJECT": "", "PHR_TEMPLATE": "", "PHR_DEVOPS_HOME": ""})
-    assert (s.org, s.project, s.template) == ("PeoplesHR", "Production-Customizations", "PHR-ABC")
+    s = Settings.from_env({**TARGET, "PHR_DEVOPS_HOME": ""})
     assert s.home == Path.home() / ".phr-devops"
 
 
 def test_reads_os_environ_by_default(monkeypatch):
     monkeypatch.setenv("ADO_ORG", "FromOs")
+    monkeypatch.setenv("ADO_PROJECT", "P")
+    monkeypatch.setenv("PHR_TEMPLATE", "T")
     assert Settings.from_env().org == "FromOs"
 
 
+def test_fields_are_required():
+    with pytest.raises(TypeError):
+        Settings()  # type: ignore[call-arg]
+
+
 def test_home_expands_user():
-    s = Settings.from_env({"PHR_DEVOPS_HOME": "~/somewhere"})
+    s = Settings.from_env({**TARGET, "PHR_DEVOPS_HOME": "~/somewhere"})
     assert s.home == Path.home() / "somewhere"
     assert "~" not in str(s.home)
 
 
 def test_dir_properties(tmp_path):
-    s = Settings(home=tmp_path / "h")
+    s = make(home=tmp_path / "h")
     assert s.backup_dir == tmp_path / "h" / "backups"
     assert s.plans_dir == tmp_path / "h" / "plans"
     assert s.audit_dir == tmp_path / "h" / "audit"
@@ -45,24 +98,24 @@ def test_dir_properties(tmp_path):
 
 def test_from_env_creates_nothing(tmp_path):
     home = tmp_path / "never"
-    s = Settings.from_env({"PHR_DEVOPS_HOME": str(home)})
+    s = Settings.from_env({**TARGET, "PHR_DEVOPS_HOME": str(home)})
     _ = (s.backup_dir, s.plans_dir, s.audit_dir)
     assert not home.exists()
 
 
 def test_pat_returns_value():
-    assert Settings().pat({"ADO_PAT": DUMMY}) == DUMMY
+    assert make().pat({"ADO_PAT": DUMMY}) == DUMMY
 
 
 def test_pat_reads_os_environ(monkeypatch):
     monkeypatch.setenv("ADO_PAT", DUMMY)
-    assert Settings().pat() == DUMMY
+    assert make().pat() == DUMMY
 
 
 @pytest.mark.parametrize("env", [{}, {"ADO_PAT": ""}])
 def test_missing_pat_raises(env):
     with pytest.raises(ConfigError) as ei:
-        Settings().pat(env)
+        make().pat(env)
     assert "ADO_PAT" in str(ei.value)
 
 
@@ -82,14 +135,14 @@ def test_home_not_resolved_via_path_home_when_env_set(monkeypatch, tmp_path):
     def boom(*a, **k):
         raise RuntimeError("Path.home() must not be called")
     monkeypatch.setattr(Path, "home", boom)
-    s = Settings.from_env({"PHR_DEVOPS_HOME": str(tmp_path / "h")})
+    s = Settings.from_env({**TARGET, "PHR_DEVOPS_HOME": str(tmp_path / "h")})
     assert s.home == (tmp_path / "h").resolve()
-    assert Settings(home=tmp_path / "x").home == tmp_path / "x"
+    assert make(home=tmp_path / "x").home == tmp_path / "x"
 
 
 def test_relative_home_becomes_absolute(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    s = Settings.from_env({"PHR_DEVOPS_HOME": "rel/home"})
+    s = Settings.from_env({**TARGET, "PHR_DEVOPS_HOME": "rel/home"})
     assert s.home.is_absolute()
     assert s.home == (tmp_path / "rel" / "home").resolve()
 
@@ -97,6 +150,6 @@ def test_relative_home_becomes_absolute(monkeypatch, tmp_path):
 @pytest.mark.parametrize("value", ["${ADO_PAT}", "${ADO_PAT:-}", "${"])
 def test_unexpanded_placeholder_counts_as_missing(value):
     with pytest.raises(ConfigError) as ei:
-        Settings().pat({"ADO_PAT": value})
+        make().pat({"ADO_PAT": value})
     assert "ADO_PAT" in str(ei.value)
     assert "${" not in str(ei.value)

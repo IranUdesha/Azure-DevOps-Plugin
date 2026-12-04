@@ -17,7 +17,8 @@ from .mcp_support import configure_logging
 SERVER_NAME = "phr-devops"
 
 INSTRUCTIONS = (
-    "Read-only Azure DevOps tools for PeoplesHR, project Production-Customizations: "
+    "Read-only Azure DevOps tools for the organization and project set in the user's "
+    "ADO_ORG and ADO_PROJECT environment variables (run whoami to see them): "
     "client repos (PHR-<CODE>), CI pipelines, branch policies, security groups and "
     "classic release pipelines. Every target is PRODUCTION. This version has no write "
     "tools and changes nothing in Azure DevOps. Clients may be named RIL, ril or PHR-RIL."

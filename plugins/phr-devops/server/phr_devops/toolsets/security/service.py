@@ -1,13 +1,26 @@
 """Read-only security group summaries (pure functions over an ADO-client-like object)."""
 from __future__ import annotations
 
-from typing import Any, Dict
+import re
+from typing import Any, Dict, List
 
 from ...core.ado import AdoError
 from ...core.naming import client_code, client_name
 
 MAX_MEMBERS = 50
+MAX_LOOKUPS = 200
 _GROUP_PREFIXES = ("vssgp.", "aadgp.")
+GRAPH_PARAMS = {"api-version": "7.1-preview.1"}  # Graph REST is preview-only at 7.1
+
+
+def _gp(extra: Dict[str, Any] | None = None) -> Dict[str, Any]:
+    return {**(extra or {}), **GRAPH_PARAMS}
+
+
+def _name_matches(code: str, text: str) -> bool:
+    # Accept "PHR-RIL ..." with an optional "[Project]\" prefix; "PHR-AB" must not match "PHR-ABC".
+    pat = rf"(?i)^(?:\[[^\]]*\]\\)?PHR-{re.escape(code)}(?![A-Za-z0-9])"
+    return re.match(pat, text or "") is not None
 
 
 def _resolve_member(ado, descriptor: str) -> Dict[str, Any]:
@@ -15,16 +28,19 @@ def _resolve_member(ado, descriptor: str) -> Dict[str, Any]:
     kind = "group" if is_group else "user"
     path = "groups" if is_group else "users"
     try:
-        s = ado.get_json(f"{ado.vssps}/graph/{path}/{descriptor}")
-    except AdoError:
-        return {"descriptor": descriptor, "kind": kind, "unresolved": True}
+        s = ado.get_json(f"{ado.vssps}/graph/{path}/{descriptor}", _gp())
+    except AdoError as e:
+        if e.status in (401, 403):
+            raise
+        return {"descriptor": descriptor, "kind": kind, "unresolved": True,
+                "unresolvedReason": str(e.status)}
     return {"descriptor": descriptor, "kind": kind,
             "displayName": s.get("displayName"),
             "principalName": s.get("principalName") or s.get("mailAddress")}
 
 
 def show_groups(ado, client: str) -> Dict[str, Any]:
-    """Project security groups whose name contains the client code or name, with members."""
+    """Project security groups for the client (name starts PHR-<code>), with members."""
     name = client_name(client)
     code = client_code(client)
     try:
@@ -36,31 +52,51 @@ def show_groups(ado, client: str) -> Dict[str, Any]:
     project_id = proj.get("id")
     if not project_id:
         raise ValueError(f"Project {ado.project} not found")
-    desc = ado.get_json(f"{ado.vssps}/graph/descriptors/{project_id}").get("value")
+    desc = ado.get_json(f"{ado.vssps}/graph/descriptors/{project_id}", _gp()).get("value")
     if not desc:
         raise ValueError("Could not resolve the security scope of the project")
-    groups = ado.get_paged(f"{ado.vssps}/graph/groups", {"scopeDescriptor": desc})
-    needles = (code.lower(), name.lower())
-    out = []
+    groups = ado.get_paged(f"{ado.vssps}/graph/groups", _gp({"scopeDescriptor": desc}))
+    out: List[Dict[str, Any]] = []
+    lookups = 0
+    truncated = False
     for g in groups:
         dn = g.get("displayName") or ""
-        if not any(n in dn.lower() for n in needles):
+        if not (_name_matches(code, dn) or _name_matches(code, g.get("principalName") or "")):
             continue
         d = g.get("descriptor")
         entry: Dict[str, Any] = {
             "displayName": dn, "principalName": g.get("principalName"),
             "description": g.get("description"), "descriptor": d}
-        members = []
+        members: List[Dict[str, Any]] = []
         total = 0
         if d:
-            mem = ado.get_json(f"{ado.vssps}/graph/memberships/{d}", {"direction": "down"})
-            refs = mem.get("value") or []
+            try:
+                mem = ado.get_json(f"{ado.vssps}/graph/memberships/{d}",
+                                   _gp({"direction": "down"}))
+                refs = mem.get("value") or []
+            except AdoError as e:
+                if e.status in (401, 403):
+                    raise
+                entry["membersError"] = str(e.status)
+                refs = []
             total = len(refs)
-            members = [_resolve_member(ado, m["memberDescriptor"])
-                       for m in refs[:MAX_MEMBERS] if m.get("memberDescriptor")]
+            for m in refs[:MAX_MEMBERS]:
+                md = m.get("memberDescriptor")
+                if not md:
+                    continue
+                if lookups >= MAX_LOOKUPS:
+                    truncated = True
+                    members.append({"descriptor": md, "unresolved": True,
+                                    "unresolvedReason": "lookup budget"})
+                    continue
+                lookups += 1
+                members.append(_resolve_member(ado, md))
         entry["memberCount"] = total
         entry["members"] = members
         if total > MAX_MEMBERS:
             entry["membersTruncated"] = f"showing {MAX_MEMBERS} of {total}"
         out.append(entry)
-    return {"client": name, "count": len(out), "groups": out}
+    result: Dict[str, Any] = {"client": name, "count": len(out), "groups": out}
+    if truncated:
+        result["truncated"] = True
+    return result

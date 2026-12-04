@@ -59,3 +59,15 @@ def test_branch_prefix_accepted():
 def test_repo_not_found():
     with pytest.raises(ValueError, match="not found"):
         service.show_policies(FakeAdo(repo=False), "ril")
+
+
+def test_no_display_name_and_truncation():
+    class Many(FakeAdo):
+        def get_paged(self, url, params=None, key="value"):
+            return [{"id": i, "isEnabled": True, "isBlocking": True,
+                     "type": {"id": "tid-%d" % i}, "settings": {"x": i}}
+                    for i in range(service.MAX_POLICIES + 5)]
+
+    r = service.show_policies(Many(), "ril")
+    assert r["count"] == service.MAX_POLICIES and r["truncated"] is True
+    assert r["policies"][0]["type"] == "tid-0"

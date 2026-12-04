@@ -11,7 +11,8 @@ MAX_POLICIES = 100
 _KEYS_BY_TYPE: Dict[str, List[str]] = {
     "Minimum number of reviewers": [
         "minimumApproverCount", "creatorVoteCounts", "resetOnSourcePush",
-        "allowDownvotes", "requireVoteOnLastIteration", "blockLastPusherVote"],
+        "resetRejectionsOnSourcePush", "allowDownvotes", "requireVoteOnLastIteration",
+        "blockLastPusherVote"],
     "Require a merge strategy": [
         "allowSquash", "allowNoFastForward", "allowRebase", "allowRebaseMerge",
         "useSquashMerge"],

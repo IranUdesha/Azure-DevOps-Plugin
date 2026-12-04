@@ -1,7 +1,7 @@
 {
   "name": "phr-devops",
   "version": "0.3.0",
-  "description": "Create and maintain PHR client repos, CI, branch policies, groups, permissions and classic release pipelines in Azure DevOps (Production-Customizations)",
+  "description": "Create and maintain PHR client repos, CI, branch policies, groups, permissions and classic release pipelines in Azure DevOps (organization and project set by ADO_ORG and ADO_PROJECT)",
   "author": {
     "name": "Iran Udesha",
     "email": "iran.u@hsenidbiz.com"

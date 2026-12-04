@@ -262,9 +262,9 @@ Done when: from one prompt, Claude shows PHR-ABC or any client and diffs a clien
 
 ### Phase 2 · Release write tools
 
-- [ ] `release_plan_create`, `release_plan_sync`, `release_plan_update` on plan/apply, taking input from the prompt and live definitions (no YAML)
-- [ ] `apply` (local route only for now), backups, `rollback`, local audit log
-- [ ] Bulk sync for one, several or all clients, with continue-on-error
+- [x] `release_plan_create`, `release_plan_sync`, `release_plan_update` on plan/apply, taking input from the prompt and live definitions (no YAML)
+- [x] `apply` (local route only for now), backups, `rollback`, local audit log (code-complete; live check pending)
+- [x] Bulk sync for one, several or all clients, with continue-on-error
 
 Done when: create, sync and rollback are verified on `PHR-ZZTEST`.
 

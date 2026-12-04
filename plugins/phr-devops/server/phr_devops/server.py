@@ -1,0 +1,51 @@
+"""PHR-DEVOPS MCP server (stdio).
+
+Started by the plugin's ``.mcp.json`` as ``uv run ... phr-devops-mcp``. It starts
+without ADO_PAT; tools that call Azure DevOps report the missing PAT themselves.
+Nothing here may write to stdout (the MCP channel); logs go to stderr.
+"""
+from __future__ import annotations
+
+import importlib
+from typing import List
+
+from mcp.server.mcpserver import MCPServer
+
+from . import __version__
+from .mcp_support import configure_logging
+
+SERVER_NAME = "phr-devops"
+
+INSTRUCTIONS = (
+    "Read-only Azure DevOps tools for PeoplesHR, project Production-Customizations: "
+    "client repos (PHR-<CODE>), CI pipelines, branch policies, security groups and "
+    "classic release pipelines. Every target is PRODUCTION. This version has no write "
+    "tools and changes nothing in Azure DevOps. Clients may be named RIL, ril or PHR-RIL."
+)
+
+TOOLSET_MODULES: List[str] = [
+    "phr_devops.toolsets.core_tools.tools",
+    "phr_devops.toolsets.release.tools",
+    "phr_devops.toolsets.repos.tools",
+    "phr_devops.toolsets.pipelines.tools",
+    "phr_devops.toolsets.policies.tools",
+    "phr_devops.toolsets.security.tools",
+    "phr_devops.toolsets.onboarding.tools",
+]
+
+
+def build_server() -> MCPServer:
+    """Create the server and let every toolset register its tools."""
+    server = MCPServer(SERVER_NAME, instructions=INSTRUCTIONS, version=__version__)
+    for module_name in TOOLSET_MODULES:
+        importlib.import_module(module_name).register(server)
+    return server
+
+
+def main() -> None:
+    configure_logging()
+    build_server().run()  # stdio transport
+
+
+if __name__ == "__main__":
+    main()

@@ -1,12 +1,51 @@
 # phr-devops server
 
-Python server and CLI for the `phr-devops` plugin. Today it creates, updates and bulk-syncs the **PHR classic release pipelines** in Azure DevOps (org `PeoplesHR`, project `Production-Customizations`), using the `PHR-ABC` release definition as the template.
+Python MCP server and CLI for the `phr-devops` plugin. The MCP server (Phase 1) is read-only. The CLI creates, updates and bulk-syncs the **PHR classic release pipelines** in Azure DevOps (org `PeoplesHR`, project `Production-Customizations`), using the `PHR-ABC` release definition as the template.
 
 Created by Iran Udesha, Senior DevOps Engineer.
 
 > **Every target is PRODUCTION Azure DevOps.** Every write command is a **dry run** unless you pass `--apply` and type the confirmation token. Test writes only against `PHR-ZZTEST`.
 
-Coming in Phase 1: the MCP server on top of the same `core/` code. It does not exist yet.
+## MCP server
+
+`phr-devops-mcp` is a stdio MCP server that the plugin's `.mcp.json` starts with `uv`. It gives Claude Code nine **read-only** tools for PeoplesHR's PRODUCTION Azure DevOps. It has no write tools and changes nothing. Clients may be named `RIL`, `ril` or `PHR-RIL`.
+
+| Tool | What it does |
+|---|---|
+| `whoami` | Shows the identity behind the PAT and probes which scopes and permissions work. |
+| `release_list` | Lists classic release pipelines, optionally filtered by name. |
+| `release_show` | Summarises a release pipeline (artifact, triggers, stages, approvals, variables), secrets masked. |
+| `release_diff` | Diffs a client's release pipeline against the template (structure only, no values). |
+| `repo_show` | Shows a client repo: default branch, size, branches, whether `main` exists. |
+| `ci_show` | Shows a client's CI pipeline: triggers, variables (names only) and permissions. |
+| `policy_show` | Shows the branch policies on a client repo's branch (default `main`). |
+| `group_show` | Shows the client's security groups and members. |
+| `client_inspect` | Runs the repo, CI, policy, group, release and release-diff checks in one call. Reports facts, no pass/fail. |
+
+Tools return compact summaries because Claude Code limits MCP output to 25,000 tokens by default (`MAX_MCP_OUTPUT_TOKENS`). The `full` flag on the show tools returns the whole JSON, with secrets masked.
+
+### Setup
+
+1. Install the plugin from the local marketplace (the marketplace name is `phr-devops-plugins`):
+
+   ```powershell
+   claude plugin marketplace add "<path to this repo>"
+   claude plugin install phr-devops@phr-devops-plugins --scope user
+   ```
+
+   Inside a Claude Code session you can use `/plugin marketplace add` and `/plugin install` instead.
+2. Set `ADO_PAT` as a persistent **user** environment variable (Windows: Settings, search "environment variables", User variables). Use a developer PAT (see "PAT scopes"). Never type the PAT into a Claude Code prompt.
+3. Fully restart Claude Code so it sees the variable. `.mcp.json` passes it on with `${ADO_PAT:-}`.
+4. After a plugin change, run `/reload-plugins`. Check the server with `/mcp` or `claude mcp list`.
+5. Ask Claude to run `whoami` first. It reports the PAT's identity and missing scopes.
+
+### Troubleshooting
+
+- **Server missing or "failed" in `/mcp`:** the first start installs the server's dependencies with `uv`, which can exceed the startup timeout. Run `uv sync --frozen` once in `plugins/phr-devops/server`, or raise `MCP_TIMEOUT` (milliseconds).
+- **"ADO_PAT is not set":** the variable was not set before Claude Code started. Set it as a user variable and restart Claude Code fully.
+- **401/403 from one tool:** the PAT lacks that scope. Run `whoami`. `client_inspect` lists such sections under `warnings`.
+- **OneDrive or cross-drive hardlink warning:** `.mcp.json` already sets `UV_LINK_MODE=copy`.
+- **Logs:** the server writes only to stderr; stdout is the MCP channel.
 
 ## What it is
 
@@ -137,7 +176,7 @@ Runtime data lives in `~/.phr-devops/` (or `PHR_DEVOPS_HOME`), never inside the 
 
 ## PAT scopes
 
-> **Draft — awaiting sign-off by the Senior DevOps Engineer.** Verified against the Azure DevOps REST API 7.1 docs on 2026-12-04.
+> **Signed off by the Senior DevOps Engineer on 2026-12-04.** Verified against the Azure DevOps REST API 7.1 docs on 2026-12-04.
 
 Use organization-scoped PATs (organization `PeoplesHR`) with a short expiry.
 
@@ -179,16 +218,25 @@ Not needed: `vso.release_manage` (only adds deleting release artifacts), Full ac
 
 ```
 phr_devops/
+  server.py                 MCP server (stdio; entry point: phr-devops-mcp); loads every toolset
+  mcp_support.py            shared MCP helpers: get_ado, run_tool, ToolError, READ_ONLY annotations
   cli.py                    argparse CLI (entry point: phr-devops)
-  core/                     shared by the CLI and, later, the MCP server; no MCP code
-    ado.py                  Azure DevOps REST client (retries, 409 handling)
+  core/                     shared by the CLI and the MCP server; no MCP code, no toolset imports
+    ado.py                  Azure DevOps REST client (paging, retries, 409 handling, api-versions)
+    settings.py             environment-variable settings
+    naming.py               client names: RIL / ril / PHR-RIL -> PHR-RIL
+    plans.py                plan/apply engine (dry run by default, audit log on apply)
+    redact.py               secret name/value patterns, message scrubbing, definition masking
     backup.py               backups before every PUT
     diff.py                 masked diffs
-    settings.py             environment-variable settings
-  toolsets/release/         classic release pipelines
-    client_config.py        client YAML loading and validation
-    transform.py            build create/update/sync/rollback plans
-    service.py              plan and apply
+  toolsets/                 each: service.py (pure functions) + tools.py (MCP wrappers)
+    core_tools/             whoami
+    release/                release_list, release_show, release_diff (+ client YAML, transform)
+    repos/                  repo_show
+    pipelines/              ci_show
+    policies/               policy_show
+    security/               group_show
+    onboarding/             client_inspect
 tests/                      pytest; fixtures hold no real secrets
 ```
 

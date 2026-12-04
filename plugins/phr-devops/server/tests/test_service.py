@@ -44,7 +44,7 @@ class FakeAdo:
         return body
 
 
-def test_create_then_sync_roundtrip(tmp_path, monkeypatch):
+def test_create_then_sync_roundtrip(tmp_path, monkeypatch, capsys):
     for k, v in {"PHR_XYZ_DB_USER_PW": "a", "PHR_XYZ_DAB_DB_USER_PW": "b", "PHR_XYZ_API_KEY": "c"}.items():
         monkeypatch.setenv(k, v)
     settings = Settings(home=tmp_path / "home")
@@ -68,9 +68,13 @@ def test_create_then_sync_roundtrip(tmp_path, monkeypatch):
 
     plan = service.plan_sync(ado, settings, cfg)
     assert plan.ok, plan.errors
-    service.apply_plan(ado, settings, plan)
+    seen = []
+    capsys.readouterr()
+    res = service.apply_plan(ado, settings, plan, on_backup=seen.append)
+    assert capsys.readouterr().out == ""                                          # nothing on stdout
     assert ado.puts[-1]["id"] == 77
     assert list((tmp_path / "home" / "backups" / "PHR-XYZ").glob("*.json"))      # backup written
+    assert seen and res["_backup"] == str(seen[0]) and seen[0].is_file()
 
     backup_file = next((tmp_path / "home" / "backups" / "PHR-XYZ").glob("*.json"))
     rb = service.plan_rollback(ado, "PHR-XYZ", backup_file)

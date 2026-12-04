@@ -1,0 +1,99 @@
+"""Shared helpers for the MCP tool wrappers in ``toolsets/*/tools.py``.
+
+This module, ``server.py`` and ``toolsets/*/tools.py`` are the only places that
+import the ``mcp`` SDK (``core/`` stays MCP-free; see tests/test_layout.py).
+
+mcp 2.x renamed FastMCP to ``MCPServer``. Tool modules should import what they
+need from here, e.g. ``from phr_devops.mcp_support import ToolError, get_ado, run_tool``,
+so the ``register(mcp)`` parameter never shadows the ``mcp`` package.
+
+Nothing here writes to stdout: stdout is the MCP stdio channel. Logs go to stderr.
+"""
+from __future__ import annotations
+
+import logging
+import sys
+from typing import Any, Callable, Optional, TypeVar
+
+import requests
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp_types import ToolAnnotations
+
+from .core.ado import AdoClient, AdoError
+from .core.redact import scrub
+from .core.settings import PAT_ENV, ConfigError, Settings
+
+__all__ = ["MCPServer", "ToolError", "ToolAnnotations", "READ_ONLY", "PAT_MISSING_MESSAGE", "configure_logging",
+           "get_settings", "get_ado", "run_tool"]
+
+PAT_MISSING_MESSAGE = "ADO_PAT is not set. Set it as a user environment variable and restart Claude Code."
+MAX_ERROR_CHARS = 500
+
+# Every Phase 1 tool only reads (readOnlyHint) from Azure DevOps, an external system
+# (openWorldHint). Pass as @mcp.tool(annotations=READ_ONLY).
+READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=True)
+
+log = logging.getLogger("phr_devops")
+T = TypeVar("T")
+
+
+def configure_logging(level: int = logging.INFO) -> logging.Logger:
+    """Send the ``phr_devops`` logger to stderr (never stdout). Safe to call twice."""
+    if not any(getattr(h, "_phr_devops", False) for h in log.handlers):
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+        handler._phr_devops = True  # type: ignore[attr-defined]
+        log.addHandler(handler)
+    log.setLevel(level)
+    log.propagate = False
+    return log
+
+
+def get_settings() -> Settings:
+    """Settings from the environment (org, project, template, home)."""
+    return Settings.from_env()
+
+
+def get_ado(settings: Optional[Settings] = None) -> AdoClient:
+    """An AdoClient for the configured org/project.
+
+    Raises ToolError(PAT_MISSING_MESSAGE) when ADO_PAT is unset, empty or an
+    unexpanded ``${...}`` placeholder.
+    """
+    settings = settings or get_settings()
+    try:
+        pat = settings.pat()
+    except ConfigError:
+        raise ToolError(PAT_MISSING_MESSAGE) from None
+    return AdoClient(settings.org, settings.project, pat)
+
+
+def run_tool(fn: Callable[..., T], *args: Any, **kw: Any) -> T:
+    """Call ``fn(*args, **kw)``; turn expected failures into a short ToolError.
+
+    AdoError, ConfigError, ValueError and requests network errors become a
+    ToolError whose message has no stack trace and no PAT. KeyError and TypeError
+    (a response missing a field or of the wrong type) become "Unexpected response
+    shape from Azure DevOps: <exception type>". A ToolError passes
+    through unchanged. Anything else propagates (the SDK reports it to the model
+    only as "Error executing tool <name>" and logs the traceback to stderr).
+    """
+    try:
+        return fn(*args, **kw)
+    except ToolError:
+        raise
+    except AdoError as e:
+        msg = scrub(str(e), cap=MAX_ERROR_CHARS)
+    except ConfigError as e:
+        msg = (PAT_MISSING_MESSAGE if PAT_ENV in str(e)
+               else scrub(f"Configuration error: {e}", cap=MAX_ERROR_CHARS))
+    except ValueError as e:
+        msg = scrub(str(e), cap=MAX_ERROR_CHARS)
+    except (KeyError, TypeError) as e:
+        msg = f"Unexpected response shape from Azure DevOps: {type(e).__name__}"
+    except requests.RequestException as e:
+        msg = scrub(f"Could not reach Azure DevOps ({type(e).__name__}).",
+                    cap=MAX_ERROR_CHARS)
+    log.info("tool error: %s", msg)
+    raise ToolError(msg) from None

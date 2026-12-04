@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import copy
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from ...core import backup
 from ...core.ado import AdoClient, AdoError
@@ -91,15 +91,21 @@ def plan_rollback(ado: AdoClient, name: str, backup_file: Path) -> Plan:
     return p
 
 
-def apply_plan(ado: AdoClient, settings: Settings, plan: Plan) -> Dict[str, Any]:
+def apply_plan(ado: AdoClient, settings: Settings, plan: Plan,
+               on_backup: Optional[Callable[[Path], None]] = None) -> Dict[str, Any]:
+    """Apply one plan. For an update, the current definition is backed up first;
+    the backup path is passed to ``on_backup`` (before the PUT) and returned as
+    ``result["_backup"]``. Nothing is printed: stdout belongs to the MCP server."""
     if not plan.ok:
         raise RuntimeError(f"plan for {plan.name} has errors; not applying")
     if plan.mode == "create":
         result = ado.create_release_definition(plan.body)
     else:
         saved = backup.save(settings.backup_dir, plan.current)
-        print(f"  backup: {saved}")
+        if on_backup:
+            on_backup(saved)
         result = ado.update_release_definition(plan.body)
         if plan.current and result.get("revision", 0) <= plan.current.get("revision", 0):
             raise AdoError(500, "update returned without a new revision; check the definition in the UI")
+        result = {**result, "_backup": str(saved)}
     return result

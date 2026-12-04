@@ -1,0 +1,199 @@
+"""The MCP server starts over stdio without ADO_PAT and lists its tools.
+
+Spawns the real server as a subprocess and talks MCP to it with the SDK's own
+stdio client. No Azure DevOps calls are made.
+"""
+import os
+import re
+import sys
+from pathlib import Path
+
+import anyio
+import pytest
+from mcp.client.session import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
+
+from phr_devops import server
+from phr_devops.mcp_support import PAT_MISSING_MESSAGE, ToolError, get_ado, run_tool
+from phr_devops.core.ado import AdoError
+from phr_devops.core.settings import ConfigError
+
+PKG = Path(__file__).resolve().parent.parent / "phr_devops"
+SERVER_DIR = PKG.parent
+DUMMY = "dummy-not-a-token"
+
+# Tools the server must expose (Phase 1: read-only, no write tools).
+EXPECTED_TOOLS: list[str] = [
+    "whoami", "release_list", "release_show", "release_diff", "repo_show",
+    "ci_show", "policy_show", "group_show", "client_inspect",
+]
+
+STARTUP_TIMEOUT_S = 60
+
+
+def _child_env(tmp_path: Path) -> dict:
+    env = {k: v for k, v in os.environ.items() if k != "ADO_PAT"}
+    env["PHR_DEVOPS_HOME"] = str(tmp_path / "home")
+    return env
+
+
+async def _list_tools(tmp_path: Path):
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "phr_devops.server"],
+        env=_child_env(tmp_path),
+        cwd=str(SERVER_DIR),
+    )
+    errlog_path = tmp_path / "server-stderr.log"
+    with errlog_path.open("w", encoding="utf-8") as errlog:
+        with anyio.fail_after(STARTUP_TIMEOUT_S):
+            async with stdio_client(params, errlog=errlog) as (read, write):
+                async with ClientSession(read, write) as session:
+                    init = await session.initialize()
+                    tools = await session.list_tools()
+    return init, tools
+
+
+def test_server_starts_without_pat_and_lists_tools(tmp_path):
+    try:
+        init, tools = anyio.run(_list_tools, tmp_path)
+    except BaseException:
+        log = tmp_path / "server-stderr.log"
+        if log.exists():
+            sys.stderr.write(log.read_text(encoding="utf-8", errors="replace"))
+        raise
+    assert init.server_info.name == "phr-devops"
+    names = {t.name for t in tools.tools}
+    assert names == set(EXPECTED_TOOLS)
+    # Annotations survive the wire: every tool is read-only and open-world.
+    for t in tools.tools:
+        assert t.annotations is not None, t.name
+        assert t.annotations.read_only_hint is True, t.name
+        assert t.annotations.open_world_hint is True, t.name
+
+
+def test_toolset_modules_all_register():
+    srv = server.build_server()
+    assert srv.name == "phr-devops"
+    assert len(server.TOOLSET_MODULES) == 7
+
+
+# ------------------------------------------------------------- mcp_support
+
+def test_get_ado_without_pat_raises_tool_error(monkeypatch):
+    monkeypatch.delenv("ADO_PAT", raising=False)
+    with pytest.raises(ToolError) as ei:
+        get_ado()
+    assert str(ei.value) == PAT_MISSING_MESSAGE
+
+
+def test_get_ado_with_placeholder_pat_raises_tool_error(monkeypatch):
+    monkeypatch.setenv("ADO_PAT", "${ADO_PAT}")
+    with pytest.raises(ToolError) as ei:
+        get_ado()
+    assert str(ei.value) == PAT_MISSING_MESSAGE
+
+
+def test_get_ado_with_pat(monkeypatch):
+    monkeypatch.setenv("ADO_PAT", DUMMY)
+    ado = get_ado()
+    assert ado.org == "PeoplesHR" and ado.project == "Production-Customizations"
+
+
+def test_run_tool_passes_result_through():
+    assert run_tool(lambda a, b=0: a + b, 1, b=2) == 3
+
+
+@pytest.mark.parametrize("exc, expected", [
+    (AdoError(403, "Forbidden: the PAT lacks a scope or permission for this call", "https://x"),
+     "HTTP 403: Forbidden"),
+    (ValueError("Invalid client 'x!'"), "Invalid client"),
+    (ConfigError("Environment variable ADO_PAT is not set (Azure DevOps PAT)."), PAT_MISSING_MESSAGE),
+])
+def test_run_tool_converts_errors(exc, expected):
+    def boom():
+        raise exc
+    with pytest.raises(ToolError) as ei:
+        run_tool(boom)
+    assert expected in str(ei.value)
+    assert ei.value.__cause__ is None and ei.value.__suppress_context__
+
+
+def test_run_tool_masks_pat_and_truncates(monkeypatch):
+    monkeypatch.setenv("ADO_PAT", DUMMY)
+
+    def boom():
+        raise AdoError(500, f"echo {DUMMY} " + "x" * 2000, "https://x")
+    with pytest.raises(ToolError) as ei:
+        run_tool(boom)
+    assert DUMMY not in str(ei.value)
+    assert len(str(ei.value)) <= 510
+
+
+def test_run_tool_keeps_tool_error():
+    def boom():
+        raise ToolError("as is")
+    with pytest.raises(ToolError, match="^as is$"):
+        run_tool(boom)
+
+
+# ------------------------------------------------------------- no stdout
+
+STDOUT_USE = re.compile(r"print\s*\(|sys\.stdout")
+
+
+def test_nothing_writes_stdout_in_server_reachable_code():
+    files = sorted((PKG / "core").rglob("*.py")) + sorted((PKG / "toolsets").rglob("*.py"))
+    files += [PKG / "server.py", PKG / "mcp_support.py", PKG / "__init__.py"]
+    assert len(files) > 5
+    offenders = [str(f.relative_to(PKG)) for f in files if STDOUT_USE.search(f.read_text(encoding="utf-8"))]
+    assert offenders == []
+
+
+# ------------------------------------------------- fix wave: tool errors and hints
+
+CLIENT_TOOLS = ["release_show", "release_diff", "repo_show", "ci_show", "policy_show",
+                "group_show", "client_inspect"]
+
+
+class _ExplodingAdo:
+    """Any attribute access fails loudly: invalid names must be rejected before any call."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"Azure DevOps touched: {name}")
+
+
+@pytest.mark.parametrize("tool", CLIENT_TOOLS)
+def test_invalid_client_gives_naming_tool_error(tool, monkeypatch):
+    import importlib
+
+    from mcp.server.mcpserver.exceptions import UnexpectedToolError
+
+    for mod in server.TOOLSET_MODULES:
+        m = importlib.import_module(mod)
+        if hasattr(m, "get_ado"):
+            monkeypatch.setattr(m, "get_ado", lambda s=None: _ExplodingAdo())
+    srv = server.build_server()
+
+    async def call():
+        return await srv.call_tool(tool, {"client": "bad name!"})
+
+    with pytest.raises(ToolError) as ei:
+        anyio.run(call)
+    assert type(ei.value) is ToolError and not isinstance(ei.value, UnexpectedToolError)
+    assert "Invalid client" in str(ei.value)
+
+
+@pytest.mark.parametrize("exc", [KeyError("name"), TypeError("NoneType is not subscriptable")])
+def test_run_tool_maps_shape_errors(exc):
+    def boom():
+        raise exc
+    with pytest.raises(ToolError) as ei:
+        run_tool(boom)
+    assert str(ei.value) == f"Unexpected response shape from Azure DevOps: {type(exc).__name__}"
+
+
+def test_all_tools_annotated_read_only():
+    tools = anyio.run(server.build_server().list_tools)
+    assert {t.name for t in tools} == set(EXPECTED_TOOLS)
+    assert all(t.annotations and t.annotations.read_only_hint is True for t in tools)

@@ -50,6 +50,8 @@ Read it top to bottom. A developer asks Claude Code, and the plugin's MCP server
 
 ## Key decisions
 
+Full records with context, alternatives and consequences: `docs/adr/`.
+
 | # | Decision | Why |
 | --- | --- | --- |
 | 1 | One plugin, `phr-devops`, in the private `PHR-DEVOPS-PLUGINS` marketplace; one MCP server split into toolsets | One version for skills and server; new capabilities are added as toolsets |
@@ -245,15 +247,15 @@ Ten phases in two tracks: read-only tools first, the loader proved early in para
 - [x] Replace the `phr-release.yaml` settings file with environment variables and defaults
 - [x] Move backups and plans to `~/.phr-devops/`; read the PAT from `ADO_PAT` only (backups written there now; `plans/` and `audit/` reserved for later phases)
 - [x] Rewrite `server/README.legacy.md` as the server README (`server/README.md`)
-- [ ] Fix the final PAT scope lists (developer and admin). Draft in `server/README.md`, awaiting sign-off
+- [x] Fix the final PAT scope lists (developer and admin): in `server/README.md`, signed off 2026-12-04 by the Senior DevOps Engineer
 
 Done when: `uv run --frozen pytest` passes and `phr-devops list` works with a PAT.
 
 ### Phase 1 · Read-only MCP server
 
-- [ ] `server.py` serving the tools over stdio; `.mcp.json` starting it with `uv run --frozen`
-- [ ] Core plan/apply engine and the `whoami` scope probe
-- [ ] Read tools: `release_list`, `release_show`, `release_diff`, `repo_show`, `ci_show`, `policy_show`, `group_show`, `client_inspect`
+- [x] `server.py` serving the tools over stdio; `.mcp.json` starting it with `uv run --frozen`
+- [x] Core plan/apply engine and the `whoami` scope probe
+- [x] Read tools: `release_list`, `release_show`, `release_diff`, `repo_show`, `ci_show`, `policy_show`, `group_show`, `client_inspect`
 - [ ] Install the plugin from the marketplace in Claude Code
 
 Done when: from one prompt, Claude shows PHR-ABC or any client and diffs a client against the template.

@@ -1,4 +1,4 @@
-"""Thin Azure DevOps REST client for classic release definitions."""
+"""Thin Azure DevOps REST client: generic read helpers plus classic release definitions."""
 from __future__ import annotations
 
 import time
@@ -8,6 +8,16 @@ from urllib.parse import quote
 import requests
 
 API_VERSION = "7.1"
+# Graph REST (groups, users, memberships, descriptors) exists only as 7.1-preview.1.
+GRAPH_API_VERSION = "7.1-preview.1"
+# Pipelines - Pipeline Permissions is preview-only at 7.1.
+PIPELINE_PERMISSIONS_API_VERSION = "7.1-preview.1"
+MAX_RETRY_SLEEP_S = 30
+
+
+def seg(value: Any) -> str:
+    """One URL path segment: ``value`` quoted with nothing left unescaped (``/`` too)."""
+    return quote(str(value), safe="")
 
 
 class AdoError(Exception):
@@ -27,10 +37,11 @@ class AdoClient:
         self.s = requests.Session()
         self.s.auth = ("", pat)
         self.s.headers.update({"Accept": "application/json"})
-        p = quote(project)
-        self.rm = f"https://vsrm.dev.azure.com/{org}/{p}/_apis/release"
-        self.core = f"https://dev.azure.com/{org}/{p}/_apis"
-        self.vssps = f"https://vssps.dev.azure.com/{org}/_apis"
+        o, p = seg(org), seg(project)
+        self.rm = f"https://vsrm.dev.azure.com/{o}/{p}/_apis/release"
+        self.core = f"https://dev.azure.com/{o}/{p}/_apis"
+        self.vssps = f"https://vssps.dev.azure.com/{o}/_apis"
+        self.org_api = f"https://dev.azure.com/{o}/_apis"
 
     # ------------------------------------------------------------------ http
     def _req(self, method: str, url: str, *, params=None, json=None, retries: int = 3) -> requests.Response:
@@ -41,16 +52,56 @@ class AdoClient:
         for i in range(attempts):
             r = self.s.request(method, url, params=params, json=json, timeout=self.timeout)
             if r.status_code in (429, 500, 502, 503, 504) and i < attempts - 1:
-                time.sleep(int(r.headers.get("Retry-After", 2 ** (i + 1))))
+                time.sleep(_retry_delay(r.headers.get("Retry-After"), i))
                 continue
             break
         if r.status_code in (401, 203):
             raise AdoError(r.status_code, "Unauthorized: check the PAT and its scopes", url)
+        if r.status_code == 403:
+            raise AdoError(403, "Forbidden: the PAT lacks a scope or permission for this call", url)
         if r.status_code == 409:
             raise RevisionConflict(409, _msg(r), url)
         if r.status_code >= 400:
             raise AdoError(r.status_code, _msg(r), url)
         return r
+
+    # ------------------------------------------------------- generic reads
+    def get_json(self, url: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """GET ``url`` and return the JSON body (retried on 429/5xx)."""
+        return _json_object(self._req("GET", url, params=params), url)
+
+    def get_paged(self, url: str, params: Optional[Dict[str, Any]] = None,
+                  key: str = "value") -> List[Any]:
+        """GET every page of a list endpoint and return the concatenated ``key`` items.
+
+        Follows the ``x-ms-continuationtoken`` response header by sending it back as
+        the ``continuationToken`` query parameter.
+        """
+        out: List[Any] = []
+        seen = set()
+        token: Optional[str] = None
+        while True:
+            p = dict(params or {})
+            if token:
+                p["continuationToken"] = token
+            r = self._req("GET", url, params=p)
+            items = _json_object(r, url).get(key) or []
+            if not isinstance(items, list):
+                raise AdoError(r.status_code, "Unexpected response shape", url)
+            out.extend(items)
+            token = r.headers.get("x-ms-continuationtoken")
+            if not token or token in seen:
+                return out
+            seen.add(token)
+
+    def post_query(self, url: str, body: Any) -> Dict[str, Any]:
+        """POST to a READ-ONLY query endpoint and return the JSON body.
+
+        Use this only for endpoints that evaluate or query and change nothing
+        (e.g. ``_apis/security/permissionevaluationbatch``). Never use it to create
+        or update anything. POST is not retried.
+        """
+        return _json_object(self._req("POST", url, json=body), url)
 
     # ---------------------------------------------------- release definitions
     def list_release_definitions(self, search: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -68,7 +119,7 @@ class AdoClient:
                 return out
 
     def get_release_definition(self, definition_id: int) -> Dict[str, Any]:
-        return self._req("GET", f"{self.rm}/definitions/{definition_id}").json()
+        return self._req("GET", f"{self.rm}/definitions/{seg(definition_id)}").json()
 
     def find_release_definition(self, name: str) -> Optional[Dict[str, Any]]:
         """Full definition by exact name, or None."""
@@ -107,6 +158,29 @@ class AdoClient:
         if len(vals) != 1:
             raise AdoError(404, f"Could not resolve a single active identity for {email!r} (found {len(vals)})")
         return vals[0]["id"]
+
+
+def _retry_delay(header: Optional[str], attempt: int) -> int:
+    """Seconds to wait before retry ``attempt`` (0-based): Retry-After if it is a
+    non-negative integer, else exponential backoff; never more than MAX_RETRY_SLEEP_S."""
+    try:
+        delay = int(header) if header is not None else -1
+    except (TypeError, ValueError):
+        delay = -1
+    if delay < 0:
+        delay = 2 ** (attempt + 1)
+    return min(delay, MAX_RETRY_SLEEP_S)
+
+
+def _json_object(r: requests.Response, url: str) -> Dict[str, Any]:
+    """The response body as a JSON object, or AdoError("Unexpected response shape")."""
+    try:
+        body = r.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise AdoError(r.status_code, "Unexpected response shape", url)
+    return body
 
 
 def _msg(r: requests.Response) -> str:

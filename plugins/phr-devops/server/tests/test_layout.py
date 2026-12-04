@@ -19,3 +19,22 @@ def test_core_does_not_import_toolsets():
     assert files
     offenders = [f.name for f in files if TOOLSET_IMPORT.search(f.read_text(encoding="utf-8"))]
     assert offenders == []
+
+
+PKG = CORE.parent
+
+
+def _mcp_allowed(rel: Path) -> bool:
+    parts = rel.parts
+    if parts in (("server.py",), ("mcp_support.py",)):
+        return True
+    return len(parts) == 3 and parts[0] == "toolsets" and parts[2] == "tools.py"
+
+
+def test_mcp_imported_only_in_server_support_and_tools():
+    files = sorted(PKG.rglob("*.py"))
+    offenders = [str(f.relative_to(PKG)) for f in files
+                 if MCP_IMPORT.search(f.read_text(encoding="utf-8"))
+                 and not _mcp_allowed(f.relative_to(PKG))]
+    assert offenders == []
+    assert MCP_IMPORT.search((PKG / "server.py").read_text(encoding="utf-8"))

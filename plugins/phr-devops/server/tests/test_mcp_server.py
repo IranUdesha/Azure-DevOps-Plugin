@@ -1,0 +1,142 @@
+"""The MCP server starts over stdio without ADO_PAT and lists its tools.
+
+Spawns the real server as a subprocess and talks MCP to it with the SDK's own
+stdio client. No Azure DevOps calls are made.
+"""
+import os
+import re
+import sys
+from pathlib import Path
+
+import anyio
+import pytest
+from mcp.client.session import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
+
+from phr_devops import server
+from phr_devops.mcp_support import PAT_MISSING_MESSAGE, ToolError, get_ado, run_tool
+from phr_devops.core.ado import AdoError
+from phr_devops.core.settings import ConfigError
+
+PKG = Path(__file__).resolve().parent.parent / "phr_devops"
+SERVER_DIR = PKG.parent
+DUMMY = "dummy-not-a-token"
+
+# Tools the server must expose. Task 6 fills this in.
+EXPECTED_TOOLS: list[str] = []
+
+STARTUP_TIMEOUT_S = 60
+
+
+def _child_env(tmp_path: Path) -> dict:
+    env = {k: v for k, v in os.environ.items() if k != "ADO_PAT"}
+    env["PHR_DEVOPS_HOME"] = str(tmp_path / "home")
+    return env
+
+
+async def _list_tools(tmp_path: Path):
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "phr_devops.server"],
+        env=_child_env(tmp_path),
+        cwd=str(SERVER_DIR),
+    )
+    errlog_path = tmp_path / "server-stderr.log"
+    with errlog_path.open("w", encoding="utf-8") as errlog:
+        with anyio.fail_after(STARTUP_TIMEOUT_S):
+            async with stdio_client(params, errlog=errlog) as (read, write):
+                async with ClientSession(read, write) as session:
+                    init = await session.initialize()
+                    tools = await session.list_tools()
+    return init, tools
+
+
+def test_server_starts_without_pat_and_lists_tools(tmp_path):
+    try:
+        init, tools = anyio.run(_list_tools, tmp_path)
+    except BaseException:
+        log = tmp_path / "server-stderr.log"
+        if log.exists():
+            sys.stderr.write(log.read_text(encoding="utf-8", errors="replace"))
+        raise
+    assert init.server_info.name == "phr-devops"
+    names = {t.name for t in tools.tools}
+    assert set(EXPECTED_TOOLS) <= names
+
+
+def test_toolset_modules_all_register():
+    srv = server.build_server()
+    assert srv.name == "phr-devops"
+    assert len(server.TOOLSET_MODULES) == 7
+
+
+# ------------------------------------------------------------- mcp_support
+
+def test_get_ado_without_pat_raises_tool_error(monkeypatch):
+    monkeypatch.delenv("ADO_PAT", raising=False)
+    with pytest.raises(ToolError) as ei:
+        get_ado()
+    assert str(ei.value) == PAT_MISSING_MESSAGE
+
+
+def test_get_ado_with_placeholder_pat_raises_tool_error(monkeypatch):
+    monkeypatch.setenv("ADO_PAT", "${ADO_PAT}")
+    with pytest.raises(ToolError) as ei:
+        get_ado()
+    assert str(ei.value) == PAT_MISSING_MESSAGE
+
+
+def test_get_ado_with_pat(monkeypatch):
+    monkeypatch.setenv("ADO_PAT", DUMMY)
+    ado = get_ado()
+    assert ado.org == "PeoplesHR" and ado.project == "Production-Customizations"
+
+
+def test_run_tool_passes_result_through():
+    assert run_tool(lambda a, b=0: a + b, 1, b=2) == 3
+
+
+@pytest.mark.parametrize("exc, expected", [
+    (AdoError(403, "Forbidden: the PAT lacks a scope or permission for this call", "https://x"),
+     "HTTP 403: Forbidden"),
+    (ValueError("Invalid client 'x!'"), "Invalid client"),
+    (ConfigError("Environment variable ADO_PAT is not set (Azure DevOps PAT)."), PAT_MISSING_MESSAGE),
+])
+def test_run_tool_converts_errors(exc, expected):
+    def boom():
+        raise exc
+    with pytest.raises(ToolError) as ei:
+        run_tool(boom)
+    assert expected in str(ei.value)
+    assert ei.value.__cause__ is None and ei.value.__suppress_context__
+
+
+def test_run_tool_masks_pat_and_truncates(monkeypatch):
+    monkeypatch.setenv("ADO_PAT", DUMMY)
+
+    def boom():
+        raise AdoError(500, f"echo {DUMMY} " + "x" * 2000, "https://x")
+    with pytest.raises(ToolError) as ei:
+        run_tool(boom)
+    assert DUMMY not in str(ei.value)
+    assert len(str(ei.value)) <= 510
+
+
+def test_run_tool_keeps_tool_error():
+    def boom():
+        raise ToolError("as is")
+    with pytest.raises(ToolError, match="^as is$"):
+        run_tool(boom)
+
+
+# ------------------------------------------------------------- no stdout
+
+PRINT_CALL = re.compile(r"(?<![\w.])print\(")
+
+
+def test_no_print_reachable_from_server():
+    files = sorted((PKG / "core").rglob("*.py")) + sorted((PKG / "toolsets").rglob("*.py"))
+    files += [PKG / "server.py", PKG / "mcp_support.py"]
+    assert len(files) > 5
+    offenders = [str(f.relative_to(PKG)) for f in files if PRINT_CALL.search(f.read_text(encoding="utf-8"))]
+    assert offenders == []

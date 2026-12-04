@@ -14,7 +14,7 @@ A private Claude Code plugin marketplace. Its first plugin, `phr-devops`, bundle
 .claude-plugin/marketplace.json        marketplace catalog (lists every plugin)
 plugins/phr-devops/
   .claude-plugin/plugin.json           plugin manifest
-  .mcp.json                            (Phase 1) starts the MCP server with uv
+  .mcp.json                            starts the MCP server: uv run --frozen --no-dev ... phr-devops-mcp
   skills/                              (Phase 6) one folder per skill, each with SKILL.md
   standards/                           (Phase 4) what a correct client looks like
   server/                              Python project (uv)
@@ -48,10 +48,10 @@ docs/                                  PLAN.md, diagrams/
 
 ## Current state (2026-12-04)
 
-- Branch `phase-1-read-only-mcp` (on top of Phase 0): the MCP server (`phr_devops/server.py`, stdio, started by `.mcp.json`) exposes 9 read-only tools: `whoami`, `release_list`, `release_show`, `release_diff`, `repo_show`, `ci_show`, `policy_show`, `group_show`, `client_inspect`. The core plan/apply engine exists as a library only. 207 tests pass.
+- Branch `phase-1-read-only-mcp` (on top of Phase 0): the MCP server (`phr_devops/server.py`, stdio, started by `.mcp.json`) exposes 9 read-only tools: `whoami`, `release_list`, `release_show`, `release_diff`, `repo_show`, `ci_show`, `policy_show`, `group_show`, `client_inspect`. The core plan/apply engine exists as a library only; secret masking lives in `core/redact.py`. Plugin version 0.2.0. 292 tests pass.
 - The CLI is `phr-devops`. Settings come from environment variables only: `ADO_PAT`, `ADO_ORG`, `ADO_PROJECT`, `PHR_TEMPLATE`, `PHR_DEVOPS_HOME` (default `~/.phr-devops`). See `plugins/phr-devops/server/README.md`.
 - `tests/fixtures/client_example.yaml` and the CLI's `--clients-dir` keep the old YAML-based flow working until Phase 2 removes client YAML.
-- Remaining Phase 1 work: the user installs the plugin from the marketplace and runs the "Done when" live check (show a client, diff it against the template) with a real PAT. Phase 0 leftovers: create the GitHub repo and push; the two PAT-scope open questions are answered by the `whoami` probe.
+- Remaining Phase 1 work: the user installs the plugin from the marketplace and runs the "Done when" live check (show a client, diff it against the template) with a real PAT. Phase 0 leftovers: create the GitHub repo and push; the two PAT-scope open questions will be answered by the live `whoami` run.
 - `phr-release-tool/` at the repo root holds the old local files (`.env`, `backups/`, `clients/`, `.venv`). It is git-ignored and will be deleted. **Never read from it or commit it.**
 
 ## Domain facts

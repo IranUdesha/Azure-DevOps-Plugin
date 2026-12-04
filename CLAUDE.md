@@ -43,6 +43,7 @@ docs/                                  PLAN.md, diagrams/
 8. **Keep `core/` free of MCP code.** The MCP server and the CLI share it; the CLI is also what the `PHR-Onboarding` pipeline runs.
 9. **Tool naming:** `<toolset>_<verb>`. Write tools only produce plans (`*_plan_*`); only `apply` changes Azure DevOps.
 10. **Test writes only against `PHR-ZZTEST`** until Phase 8.
+11. **In docs, name roles by job title, not by person** (e.g. "DevOps Engineer" approves). The one exception is the creator credit: Iran Udesha, Senior DevOps Engineer, stays as author in `plugin.json`, `marketplace.json`, `pyproject.toml`, `README.md` and `docs/PLAN.md`.
 
 ## Current state (2026-12-04)
 

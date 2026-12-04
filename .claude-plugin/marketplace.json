@@ -1,7 +1,8 @@
 {
   "name": "phr-devops-plugins",
   "owner": {
-    "name": "PeoplesHR DevOps"
+    "name": "Iran Udesha",
+    "email": "iran.u@hsenidbiz.com"
   },
   "metadata": {
     "description": "Private Claude Code plugins for PeoplesHR DevOps automation",

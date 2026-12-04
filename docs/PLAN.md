@@ -1,5 +1,7 @@
 # PHR-DEVOPS Plugin – Solution Design & Delivery Plan
 
+Created by Iran Udesha, Senior DevOps Engineer.
+
 Repo copy of the design doc (as of 2026-12-04). Tick the checklists here as work completes. Diagrams: `docs/diagrams/` (open in draw.io).
 
 ## Summary

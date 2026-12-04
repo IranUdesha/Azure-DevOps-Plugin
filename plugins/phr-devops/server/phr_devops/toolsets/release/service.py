@@ -5,9 +5,10 @@ import copy
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from . import backup
-from .ado import AdoClient, AdoError
-from .config import ClientConfig, Settings
+from ...core import backup
+from ...core.ado import AdoClient, AdoError
+from ...core.settings import Settings
+from .client_config import ClientConfig
 from .transform import Context, Plan, render, strip_readonly
 
 

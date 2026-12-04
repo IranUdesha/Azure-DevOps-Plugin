@@ -2,8 +2,9 @@
 import json
 from pathlib import Path
 
-from phr_devops import service
-from phr_devops.config import Settings, load_client
+from phr_devops.toolsets.release import service
+from phr_devops.core.settings import Settings
+from phr_devops.toolsets.release.client_config import load_client
 
 FIXTURE = Path(__file__).parent / "fixtures" / "PHR-ABC.json"
 

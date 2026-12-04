@@ -10,11 +10,13 @@ import sys
 from pathlib import Path
 from typing import List
 
-from . import backup, service
-from .ado import AdoClient, AdoError, RevisionConflict
-from .config import ConfigError, Settings, client_files, load_client
-from .diff import masked, unified
-from .transform import Plan
+from .core import backup
+from .toolsets.release import service
+from .core.ado import AdoClient, AdoError, RevisionConflict
+from .core.settings import ConfigError, Settings
+from .toolsets.release.client_config import client_files, load_client
+from .core.diff import masked, unified
+from .toolsets.release.transform import Plan
 
 
 def _client(settings: Settings) -> AdoClient:

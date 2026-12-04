@@ -14,7 +14,7 @@ from mcp.client.session import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
 from phr_devops import server
-from phr_devops.mcp_support import PAT_MISSING_MESSAGE, ToolError, get_ado, run_tool
+from phr_devops.mcp_support import PAT_MISSING_MESSAGE, ToolError, get_ado, get_settings, run_tool
 from phr_devops.core.ado import AdoError
 from phr_devops.core.settings import ConfigError
 
@@ -97,7 +97,34 @@ def test_get_ado_with_placeholder_pat_raises_tool_error(monkeypatch):
 def test_get_ado_with_pat(monkeypatch):
     monkeypatch.setenv("ADO_PAT", DUMMY)
     ado = get_ado()
-    assert ado.org == "PeoplesHR" and ado.project == "Production-Customizations"
+    assert ado.org == "test-org" and ado.project == "Test Project"
+
+
+@pytest.mark.parametrize("name", ["ADO_ORG", "ADO_PROJECT", "PHR_TEMPLATE"])
+def test_get_settings_missing_target_is_a_tool_error(monkeypatch, name):
+    monkeypatch.delenv(name)
+    with pytest.raises(ToolError) as ei:
+        get_settings()
+    assert name in str(ei.value)
+
+
+def test_tools_report_missing_target_variables(monkeypatch):
+    """The server still builds without the target variables; each tool call says what is missing."""
+    import anyio
+    for name in ("ADO_ORG", "ADO_PROJECT", "PHR_TEMPLATE"):
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("ADO_PAT", DUMMY)
+    srv = server.build_server()
+
+    async def call(tool, args):
+        with pytest.raises(ToolError) as ei:
+            await srv.call_tool(tool, args)
+        return str(ei.value)
+
+    for tool, args in [("whoami", {}), ("release_list", {}), ("release_show", {"client": "ABC"}),
+                       ("client_inspect", {"client": "RIL"})]:
+        msg = anyio.run(call, tool, args)
+        assert "ADO_ORG" in msg and "ADO_PROJECT" in msg and "PHR_TEMPLATE" in msg, (tool, msg)
 
 
 def test_run_tool_passes_result_through():
@@ -197,3 +224,13 @@ def test_all_tools_annotated_read_only():
     tools = anyio.run(server.build_server().list_tools)
     assert {t.name for t in tools} == set(EXPECTED_TOOLS)
     assert all(t.annotations and t.annotations.read_only_hint is True for t in tools)
+
+
+def test_mcp_json_passes_every_setting_to_the_server():
+    """The plugin's .mcp.json must forward each variable Settings reads (empty when unset)."""
+    import json
+    from phr_devops.core.settings import PAT_ENV, REQUIRED_ENV
+    cfg = json.loads((Path(__file__).resolve().parents[2] / ".mcp.json").read_text(encoding="utf-8"))
+    env = cfg["mcpServers"]["phr-devops"]["env"]
+    for name in (*REQUIRED_ENV, PAT_ENV, "PHR_DEVOPS_HOME"):
+        assert env.get(name) == "${" + name + ":-}", name

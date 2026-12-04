@@ -47,7 +47,7 @@ class FakeAdo:
 def test_create_then_sync_roundtrip(tmp_path, monkeypatch, capsys):
     for k, v in {"PHR_XYZ_DB_USER_PW": "a", "PHR_XYZ_DAB_DB_USER_PW": "b", "PHR_XYZ_API_KEY": "c"}.items():
         monkeypatch.setenv(k, v)
-    settings = Settings(home=tmp_path / "home")
+    settings = Settings(org="test-org", project="Test Project", template="PHR-ABC", home=tmp_path / "home")
     ado = FakeAdo()
     cfg = load_client(Path(__file__).parent / "fixtures" / "client_example.yaml")
 
@@ -82,7 +82,7 @@ def test_create_then_sync_roundtrip(tmp_path, monkeypatch, capsys):
 
 
 def test_sync_refuses_template_itself(tmp_path):
-    settings = Settings(home=tmp_path / "home")
+    settings = Settings(org="test-org", project="Test Project", template="PHR-ABC", home=tmp_path / "home")
     cfg = load_client(Path(__file__).parent / "fixtures" / "client_example.yaml")
     cfg.name = "PHR-ABC"
     assert not service.plan_sync(FakeAdo(), settings, cfg).ok

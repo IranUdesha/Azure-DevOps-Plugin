@@ -1,16 +1,17 @@
 """Tool settings, read from environment variables.
 
-| Variable          | Default                      |
-|-------------------|------------------------------|
-| ADO_ORG           | PeoplesHR                    |
-| ADO_PROJECT       | Production-Customizations    |
-| PHR_TEMPLATE      | PHR-ABC                      |
-| PHR_DEVOPS_HOME   | ~/.phr-devops                |
-| ADO_PAT           | (none; needed only for Azure DevOps calls) |
+| Variable          | Required | Meaning                                    |
+|-------------------|----------|--------------------------------------------|
+| ADO_ORG           | yes      | Azure DevOps organization                  |
+| ADO_PROJECT       | yes      | Azure DevOps project                       |
+| PHR_TEMPLATE      | yes      | Template release definition (e.g. PHR-ABC) |
+| PHR_DEVOPS_HOME   | no       | Runtime data folder (default ~/.phr-devops) |
+| ADO_PAT           | for Azure DevOps calls | Personal access token        |
 
-An empty variable counts as unset. The PAT is never stored on Settings.
-A PAT that starts with "${" also counts as unset: Claude Code passes an unexpanded
-"${ADO_PAT}" through literally when the variable is not defined.
+There are no built-in defaults for the organization, project or template: every
+user sets them. A value that is empty, blank or starts with "${" counts as unset
+(Claude Code passes an unexpanded "${VAR}" through literally when VAR is not
+defined). The PAT is never stored on Settings.
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Mapping, Optional
 
 PAT_ENV = "ADO_PAT"
+REQUIRED_ENV = ("ADO_ORG", "ADO_PROJECT", "PHR_TEMPLATE")
 
 
 class ConfigError(Exception):
@@ -32,26 +34,30 @@ def _default_home() -> Path:
 
 @dataclass
 class Settings:
-    org: str = "PeoplesHR"
-    project: str = "Production-Customizations"
-    template: str = "PHR-ABC"
+    org: str
+    project: str
+    template: str
     home: Path = field(default_factory=_default_home)
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "Settings":
+        """Read the settings; raise ConfigError naming every missing required variable."""
         env = os.environ if env is None else env
-
-        def get(name: str, default: str) -> str:
-            return env.get(name) or default
-
-        raw_home = env.get("PHR_DEVOPS_HOME")
+        values = {name: _value(env, name) for name in REQUIRED_ENV}
+        missing = [name for name, value in values.items() if value is None]
+        if missing:
+            raise ConfigError(
+                f"Missing required environment variable(s): {', '.join(missing)}. "
+                "Set them as user environment variables, then restart Claude Code "
+                "(or open a new terminal for the CLI).")
+        raw_home = _value(env, "PHR_DEVOPS_HOME")
         kwargs = {}
         if raw_home:
             kwargs["home"] = Path(raw_home).expanduser().resolve()
         return cls(
-            org=get("ADO_ORG", "PeoplesHR"),
-            project=get("ADO_PROJECT", "Production-Customizations"),
-            template=get("PHR_TEMPLATE", "PHR-ABC"),
+            org=values["ADO_ORG"],
+            project=values["ADO_PROJECT"],
+            template=values["PHR_TEMPLATE"],
             **kwargs,
         )
 
@@ -69,7 +75,15 @@ class Settings:
 
     def pat(self, env: Optional[Mapping[str, str]] = None) -> str:
         env = os.environ if env is None else env
-        value = env.get(PAT_ENV)
-        if not value or value.startswith("${"):
+        value = _value(env, PAT_ENV)
+        if value is None:
             raise ConfigError(f"Environment variable {PAT_ENV} is not set (Azure DevOps PAT).")
         return value
+
+
+def _value(env: Mapping[str, str], name: str) -> Optional[str]:
+    """The stripped value of ``name``, or None when unset, blank or an unexpanded ``${...}``."""
+    value = (env.get(name) or "").strip()
+    if not value or value.startswith("${"):
+        return None
+    return value

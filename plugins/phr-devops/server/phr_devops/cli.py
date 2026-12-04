@@ -2,11 +2,11 @@
 
 Every write command is a dry run unless --apply is given.
 
-Environment variables:
+Environment variables (no built-in defaults for the first three):
+  ADO_ORG          Azure DevOps organization (required)
+  ADO_PROJECT      Azure DevOps project (required)
+  PHR_TEMPLATE     template release definition, e.g. PHR-ABC (required)
   ADO_PAT          Azure DevOps personal access token (required for any Azure DevOps call)
-  ADO_ORG          organization (default PeoplesHR)
-  ADO_PROJECT      project (default Production-Customizations)
-  PHR_TEMPLATE     template release definition (default PHR-ABC)
   PHR_DEVOPS_HOME  runtime data folder: backups, plans, audit (default ~/.phr-devops)
 """
 from __future__ import annotations

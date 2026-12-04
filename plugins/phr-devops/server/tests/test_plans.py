@@ -1,0 +1,220 @@
+"""Plan/apply engine (core/plans.py). Fake ensurers only; no Azure DevOps."""
+import json
+import re
+
+import pytest
+
+from phr_devops.core.plans import (
+    Plan,
+    PlanStore,
+    Step,
+    StepResult,
+    execute,
+    new_plan,
+)
+
+PLAN_ID_RE = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
+
+
+def _step(i: int, kind: str = "ensure_thing", **params) -> Step:
+    return Step(id=f"s{i}", kind=kind, target=f"PHR-ZZTEST/{i}",
+                summary=f"Create thing {i}", permission="Git Repositories: Create repository",
+                params=params or {"name": f"thing-{i}"})
+
+
+class FlipEnsurer:
+    """In desired state once apply() has run for that target."""
+
+    def __init__(self):
+        self.state = set()
+        self.check_calls = 0
+        self.apply_calls = 0
+
+    def check(self, step, ado):
+        self.check_calls += 1
+        return step.target in self.state
+
+    def apply(self, step, ado):
+        self.apply_calls += 1
+        self.state.add(step.target)
+        return {"created": step.target}
+
+
+class ExplodingApply(FlipEnsurer):
+    def apply(self, step, ado):
+        raise AssertionError("apply must not be called in a dry run")
+
+
+class FailingCheck:
+    def check(self, step, ado):
+        raise RuntimeError("boom")
+
+    def apply(self, step, ado):  # pragma: no cover - never reached
+        raise AssertionError
+
+
+# ------------------------------------------------------------------ model
+
+def test_new_plan_id_and_created():
+    p = new_plan("Onboard ZZTEST", [_step(1)])
+    assert PLAN_ID_RE.match(p.id)
+    assert p.created.endswith("Z") or p.created.endswith("+00:00")
+    assert p.route is None and p.route_reason is None
+
+
+def test_plan_round_trip():
+    p = new_plan("Onboard ZZTEST", [_step(1), _step(2)], route="pipeline", route_reason="no rights")
+    d = p.to_dict()
+    json.dumps(d)
+    q = Plan.from_dict(d)
+    assert q == p
+    assert isinstance(q.steps[0], Step)
+
+
+def test_render_text_numbers_steps_with_permission():
+    p = new_plan("Onboard ZZTEST", [_step(1), _step(2)])
+    text = p.render_text()
+    assert p.id in text and "Onboard ZZTEST" in text
+    assert "1. Create thing 1" in text
+    assert "2. Create thing 2" in text
+    assert text.count("Git Repositories: Create repository") == 2
+
+
+def test_render_text_empty_plan():
+    assert "No changes" in new_plan("Nothing", []).render_text()
+
+
+@pytest.mark.parametrize("key", ["password", "PAT_TOKEN", "client_secret", "db_pw", "pwd",
+                                 "ApiKey", "api_key", "smtpPasswd", "token"])
+def test_secret_named_param_rejected(key):
+    with pytest.raises(ValueError):
+        _step(1, **{key: "x"})
+
+
+def test_secret_named_param_rejected_nested():
+    with pytest.raises(ValueError):
+        _step(1, outer={"list": [{"inner_secret": "x"}]})
+
+
+def test_non_secret_names_allowed():
+    s = _step(1, tokenizer="x", secrets_count=2, name="a")
+    assert s.params["name"] == "a"
+
+
+def test_from_dict_rejects_secret_param():
+    d = new_plan("t", [_step(1)]).to_dict()
+    d["steps"][0]["params"]["password"] = "x"
+    with pytest.raises(ValueError):
+        Plan.from_dict(d)
+
+
+# ------------------------------------------------------------------ store
+
+def test_store_save_load_list(tmp_path):
+    store = PlanStore(tmp_path / "plans")
+    p = new_plan("Onboard ZZTEST", [_step(1)])
+    path = store.save(p)
+    assert path == tmp_path / "plans" / f"{p.id}.json"
+    assert store.load(p.id) == p
+    assert store.list() == [(p.id, p.title, p.created)]
+
+
+def test_store_list_empty_when_dir_missing(tmp_path):
+    assert PlanStore(tmp_path / "nope").list() == []
+
+
+@pytest.mark.parametrize("bad", ["../x", "20261204-153012-zzzzzz", "a/b", ""])
+def test_store_load_rejects_bad_id(tmp_path, bad):
+    with pytest.raises(ValueError):
+        PlanStore(tmp_path).load(bad)
+
+
+def test_store_load_missing_raises_value_error(tmp_path):
+    with pytest.raises(ValueError):
+        PlanStore(tmp_path).load("20261204-153012-abcdef")
+
+
+def test_store_save_revalidates_params(tmp_path):
+    p = new_plan("t", [_step(1)])
+    p.steps[0].params["token"] = "x"
+    with pytest.raises(ValueError):
+        PlanStore(tmp_path).save(p)
+
+
+# ---------------------------------------------------------------- execute
+
+def test_dry_run_never_calls_apply():
+    p = new_plan("t", [_step(1), _step(2)])
+    ens = ExplodingApply()
+    res = execute(p, {"ensure_thing": ens}, ado=None)
+    assert [r.status for r in res] == ["would_change", "would_change"]
+    assert all(isinstance(r, StepResult) for r in res)
+
+
+def test_dry_run_reports_unchanged():
+    ens = FlipEnsurer()
+    ens.state.add("PHR-ZZTEST/1")
+    res = execute(new_plan("t", [_step(1), _step(2)]), {"ensure_thing": ens}, ado=None)
+    assert [r.status for r in res] == ["unchanged", "would_change"]
+    assert ens.apply_calls == 0
+
+
+def test_apply_then_rerun_is_idempotent():
+    ens = FlipEnsurer()
+    p = new_plan("t", [_step(1), _step(2)])
+    first = execute(p, {"ensure_thing": ens}, ado=None, apply=True)
+    assert [r.status for r in first] == ["changed", "changed"]
+    second = execute(p, {"ensure_thing": ens}, ado=None, apply=True)
+    assert [r.status for r in second] == ["unchanged", "unchanged"]
+    assert ens.apply_calls == 2
+
+
+def test_unknown_kind_fails_and_stops():
+    p = new_plan("t", [_step(1, kind="ensure_mystery"), _step(2)])
+    res = execute(p, {"ensure_thing": FlipEnsurer()}, ado=None, apply=True)
+    assert [r.status for r in res] == ["failed", "skipped"]
+    assert "ensure_mystery" in res[0].detail
+
+
+def test_failure_stops_unless_continue_on_error():
+    reg = {"ensure_bad": FailingCheck(), "ensure_thing": FlipEnsurer()}
+    p = new_plan("t", [_step(1, kind="ensure_bad"), _step(2), _step(3)])
+    res = execute(p, reg, ado=None)
+    assert [r.status for r in res] == ["failed", "skipped", "skipped"]
+    assert "boom" in res[0].detail
+    res = execute(p, reg, ado=None, continue_on_error=True)
+    assert [r.status for r in res] == ["failed", "would_change", "would_change"]
+
+
+def test_audit_written_only_on_apply(tmp_path):
+    audit = tmp_path / "audit"
+    p = new_plan("t", [_step(1, name="very-distinct-param-value"), _step(2, kind="ensure_bad")
+                       , _step(3)])
+    reg = {"ensure_thing": FlipEnsurer(), "ensure_bad": FailingCheck()}
+    execute(p, reg, ado=None, audit_dir=audit)
+    assert not audit.exists() or not list(audit.iterdir())
+
+    execute(p, reg, ado=None, apply=True, audit_dir=audit)
+    files = list(audit.glob("audit-*.jsonl"))
+    assert len(files) == 1 and re.match(r"audit-\d{8}\.jsonl$", files[0].name)
+    text = files[0].read_text(encoding="utf-8")
+    assert "very-distinct-param-value" not in text
+    lines = [json.loads(line) for line in text.splitlines()]
+    assert [ln["status"] for ln in lines] == ["changed", "failed", "skipped"]
+    assert set(lines[0]) == {"time", "plan_id", "step_id", "kind", "target", "status"}
+    assert lines[0]["plan_id"] == p.id and lines[0]["step_id"] == "s1"
+
+
+def test_audit_appends(tmp_path):
+    audit = tmp_path / "audit"
+    p = new_plan("t", [_step(1)])
+    ens = FlipEnsurer()
+    execute(p, {"ensure_thing": ens}, ado=None, apply=True, audit_dir=audit)
+    execute(p, {"ensure_thing": ens}, ado=None, apply=True, audit_dir=audit)
+    (f,) = list(audit.glob("audit-*.jsonl"))
+    assert len(f.read_text(encoding="utf-8").splitlines()) == 2
+
+
+def test_step_result_to_dict_is_json():
+    res = execute(new_plan("t", [_step(1)]), {"ensure_thing": FlipEnsurer()}, ado=None, apply=True)
+    json.dumps([r.to_dict() for r in res])

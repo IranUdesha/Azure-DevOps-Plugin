@@ -22,8 +22,11 @@ PKG = Path(__file__).resolve().parent.parent / "phr_devops"
 SERVER_DIR = PKG.parent
 DUMMY = "dummy-not-a-token"
 
-# Tools the server must expose. Task 6 fills this in.
-EXPECTED_TOOLS: list[str] = []
+# Tools the server must expose (Phase 1: read-only, no write tools).
+EXPECTED_TOOLS: list[str] = [
+    "whoami", "release_list", "release_show", "release_diff", "repo_show",
+    "ci_show", "policy_show", "group_show", "client_inspect",
+]
 
 STARTUP_TIMEOUT_S = 60
 
@@ -61,7 +64,7 @@ def test_server_starts_without_pat_and_lists_tools(tmp_path):
         raise
     assert init.server_info.name == "phr-devops"
     names = {t.name for t in tools.tools}
-    assert set(EXPECTED_TOOLS) <= names
+    assert names == set(EXPECTED_TOOLS)
 
 
 def test_toolset_modules_all_register():

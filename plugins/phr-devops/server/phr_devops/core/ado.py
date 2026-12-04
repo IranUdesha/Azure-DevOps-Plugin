@@ -1,4 +1,4 @@
-"""Thin Azure DevOps REST client for classic release definitions."""
+"""Thin Azure DevOps REST client: generic read helpers plus classic release definitions."""
 from __future__ import annotations
 
 import time
@@ -31,6 +31,7 @@ class AdoClient:
         self.rm = f"https://vsrm.dev.azure.com/{org}/{p}/_apis/release"
         self.core = f"https://dev.azure.com/{org}/{p}/_apis"
         self.vssps = f"https://vssps.dev.azure.com/{org}/_apis"
+        self.org_api = f"https://dev.azure.com/{org}/_apis"
 
     # ------------------------------------------------------------------ http
     def _req(self, method: str, url: str, *, params=None, json=None, retries: int = 3) -> requests.Response:
@@ -46,11 +47,48 @@ class AdoClient:
             break
         if r.status_code in (401, 203):
             raise AdoError(r.status_code, "Unauthorized: check the PAT and its scopes", url)
+        if r.status_code == 403:
+            raise AdoError(403, "Forbidden: the PAT lacks a scope or permission for this call", url)
         if r.status_code == 409:
             raise RevisionConflict(409, _msg(r), url)
         if r.status_code >= 400:
             raise AdoError(r.status_code, _msg(r), url)
         return r
+
+    # ------------------------------------------------------- generic reads
+    def get_json(self, url: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """GET ``url`` and return the JSON body (retried on 429/5xx)."""
+        return self._req("GET", url, params=params).json()
+
+    def get_paged(self, url: str, params: Optional[Dict[str, Any]] = None,
+                  key: str = "value") -> List[Any]:
+        """GET every page of a list endpoint and return the concatenated ``key`` items.
+
+        Follows the ``x-ms-continuationtoken`` response header by sending it back as
+        the ``continuationToken`` query parameter.
+        """
+        out: List[Any] = []
+        seen = set()
+        token: Optional[str] = None
+        while True:
+            p = dict(params or {})
+            if token:
+                p["continuationToken"] = token
+            r = self._req("GET", url, params=p)
+            out.extend(r.json().get(key, []) or [])
+            token = r.headers.get("x-ms-continuationtoken")
+            if not token or token in seen:
+                return out
+            seen.add(token)
+
+    def post_query(self, url: str, body: Any) -> Dict[str, Any]:
+        """POST to a READ-ONLY query endpoint and return the JSON body.
+
+        Use this only for endpoints that evaluate or query and change nothing
+        (e.g. ``_apis/security/permissionevaluationbatch``). Never use it to create
+        or update anything. POST is not retried.
+        """
+        return self._req("POST", url, json=body).json()
 
     # ---------------------------------------------------- release definitions
     def list_release_definitions(self, search: Optional[str] = None) -> List[Dict[str, Any]]:

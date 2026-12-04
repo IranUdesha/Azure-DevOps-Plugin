@@ -8,6 +8,7 @@ from urllib.parse import quote
 import requests
 
 API_VERSION = "7.1"
+MAX_RETRY_SLEEP_S = 30
 
 
 class AdoError(Exception):
@@ -42,7 +43,7 @@ class AdoClient:
         for i in range(attempts):
             r = self.s.request(method, url, params=params, json=json, timeout=self.timeout)
             if r.status_code in (429, 500, 502, 503, 504) and i < attempts - 1:
-                time.sleep(int(r.headers.get("Retry-After", 2 ** (i + 1))))
+                time.sleep(_retry_delay(r.headers.get("Retry-After"), i))
                 continue
             break
         if r.status_code in (401, 203):
@@ -58,7 +59,7 @@ class AdoClient:
     # ------------------------------------------------------- generic reads
     def get_json(self, url: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """GET ``url`` and return the JSON body (retried on 429/5xx)."""
-        return self._req("GET", url, params=params).json()
+        return _json_object(self._req("GET", url, params=params), url)
 
     def get_paged(self, url: str, params: Optional[Dict[str, Any]] = None,
                   key: str = "value") -> List[Any]:
@@ -75,7 +76,10 @@ class AdoClient:
             if token:
                 p["continuationToken"] = token
             r = self._req("GET", url, params=p)
-            out.extend(r.json().get(key, []) or [])
+            items = _json_object(r, url).get(key) or []
+            if not isinstance(items, list):
+                raise AdoError(r.status_code, "Unexpected response shape", url)
+            out.extend(items)
             token = r.headers.get("x-ms-continuationtoken")
             if not token or token in seen:
                 return out
@@ -88,7 +92,7 @@ class AdoClient:
         (e.g. ``_apis/security/permissionevaluationbatch``). Never use it to create
         or update anything. POST is not retried.
         """
-        return self._req("POST", url, json=body).json()
+        return _json_object(self._req("POST", url, json=body), url)
 
     # ---------------------------------------------------- release definitions
     def list_release_definitions(self, search: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -145,6 +149,29 @@ class AdoClient:
         if len(vals) != 1:
             raise AdoError(404, f"Could not resolve a single active identity for {email!r} (found {len(vals)})")
         return vals[0]["id"]
+
+
+def _retry_delay(header: Optional[str], attempt: int) -> int:
+    """Seconds to wait before retry ``attempt`` (0-based): Retry-After if it is a
+    non-negative integer, else exponential backoff; never more than MAX_RETRY_SLEEP_S."""
+    try:
+        delay = int(header) if header is not None else -1
+    except (TypeError, ValueError):
+        delay = -1
+    if delay < 0:
+        delay = 2 ** (attempt + 1)
+    return min(delay, MAX_RETRY_SLEEP_S)
+
+
+def _json_object(r: requests.Response, url: str) -> Dict[str, Any]:
+    """The response body as a JSON object, or AdoError("Unexpected response shape")."""
+    try:
+        body = r.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict):
+        raise AdoError(r.status_code, "Unexpected response shape", url)
+    return body
 
 
 def _msg(r: requests.Response) -> str:

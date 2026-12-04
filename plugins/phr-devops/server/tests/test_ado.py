@@ -1,7 +1,7 @@
 """Generic read helpers on AdoClient, against a fake requests session (no network)."""
 import pytest
 
-from phr_devops.core.ado import AdoClient, AdoError
+from phr_devops.core.ado import MAX_RETRY_SLEEP_S, AdoClient, AdoError, _retry_delay
 
 DUMMY = "dummy-not-a-token"
 
@@ -14,6 +14,8 @@ class FakeResponse:
         self.text = str(self._body)
 
     def json(self):
+        if isinstance(self._body, Exception):
+            raise self._body
         return self._body
 
 
@@ -113,3 +115,52 @@ def test_401_is_unauthorized():
     with pytest.raises(AdoError) as ei:
         c.get_json("https://x/a")
     assert ei.value.status == 401
+
+
+@pytest.mark.parametrize("body", [[1, 2], "text", 42, ValueError("not json")])
+def test_get_json_rejects_non_object(body):
+    c = client([FakeResponse(body=body)])
+    with pytest.raises(AdoError) as ei:
+        c.get_json("https://x/a")
+    assert "Unexpected response shape" in str(ei.value)
+    assert ei.value.status == 200
+
+
+def test_post_query_rejects_non_object():
+    c = client([FakeResponse(body=[1])])
+    with pytest.raises(AdoError, match="Unexpected response shape"):
+        c.post_query("https://x/q", {})
+
+
+def test_get_paged_null_value_is_empty_and_non_list_is_error():
+    c = client([FakeResponse(body={"value": None})])
+    assert c.get_paged("https://x/list") == []
+    c = client([FakeResponse(body={"value": {"not": "a list"}})])
+    with pytest.raises(AdoError, match="Unexpected response shape"):
+        c.get_paged("https://x/list")
+
+
+@pytest.mark.parametrize("header, attempt, expected", [
+    ("5", 0, 5),
+    ("0", 1, 0),
+    (None, 0, 2),
+    (None, 1, 4),
+    ("Wed, 21 Oct 2026 07:28:00 GMT", 0, 2),   # HTTP-date form: fall back to backoff
+    ("1.5", 1, 4),
+    ("-3", 0, 2),
+    ("3600", 0, MAX_RETRY_SLEEP_S),
+    (None, 10, MAX_RETRY_SLEEP_S),
+])
+def test_retry_delay(header, attempt, expected):
+    assert _retry_delay(header, attempt) == expected
+    assert MAX_RETRY_SLEEP_S == 30
+
+
+def test_retry_after_date_header_does_not_crash(monkeypatch):
+    slept = []
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", slept.append)
+    c = client([FakeResponse(status=429, headers={"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}),
+                FakeResponse(status=503, headers={"Retry-After": "99999"}),
+                FakeResponse(body={"ok": 1})])
+    assert c.get_json("https://x/a") == {"ok": 1}
+    assert slept == [2, 30]

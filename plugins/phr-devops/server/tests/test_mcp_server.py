@@ -131,12 +131,12 @@ def test_run_tool_keeps_tool_error():
 
 # ------------------------------------------------------------- no stdout
 
-PRINT_CALL = re.compile(r"(?<![\w.])print\(")
+STDOUT_USE = re.compile(r"print\s*\(|sys\.stdout")
 
 
-def test_no_print_reachable_from_server():
+def test_nothing_writes_stdout_in_server_reachable_code():
     files = sorted((PKG / "core").rglob("*.py")) + sorted((PKG / "toolsets").rglob("*.py"))
-    files += [PKG / "server.py", PKG / "mcp_support.py"]
+    files += [PKG / "server.py", PKG / "mcp_support.py", PKG / "__init__.py"]
     assert len(files) > 5
-    offenders = [str(f.relative_to(PKG)) for f in files if PRINT_CALL.search(f.read_text(encoding="utf-8"))]
+    offenders = [str(f.relative_to(PKG)) for f in files if STDOUT_USE.search(f.read_text(encoding="utf-8"))]
     assert offenders == []

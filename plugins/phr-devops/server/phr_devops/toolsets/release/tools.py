@@ -26,10 +26,15 @@ def register(mcp: MCPServer) -> None:
 
         ``client`` is a code (RIL), a name (PHR-RIL) or the template name (PHR-ABC).
         Returns a compact summary: artifact, triggers, stages, approvals, variables.
-        ``full=True`` also returns the whole definition JSON (large; secrets masked).
+        Variables that are secret, or whose name ends in _pw/pwd/password/secret/token/apikey, show no value.
+        ``full=True`` also returns the whole definition JSON (large); secret variables and
+        task inputs that look like passwords, tokens or keys are masked.
         """
         s = get_settings()
-        return run_tool(lambda: read.show_definition(get_ado(s), client_name(client), full))
+        name = client_name(client)
+        if name.lower() == s.template.lower():
+            name = s.template  # the template itself: show it as named in settings
+        return run_tool(lambda: read.show_definition(get_ado(s), name, full))
 
     @mcp.tool()
     def release_diff(client: str) -> dict:

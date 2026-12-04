@@ -1,11 +1,16 @@
 """Read-only release definition tools: list, show, structural diff.
 
 Pure functions over an ADO-client-like object (see tests for the fake). No MCP
-code and no writes. Secrets are never returned: variables show ``<secret>``
-and full JSON goes through ``core.diff.masked``.
+code and no writes. Secrets are never returned. Summary variables show ``<secret>`` for isSecret
+variables and ``<masked>`` when the variable NAME ends in _pw, pwd, password,
+passwd, secret, token or apikey. ``full=True`` runs ``core.diff.masked`` and
+then also masks (``<masked>``) task input values whose key matches that name
+hint or whose value looks like ``-password x`` / ``token=x``, and variable
+values (definition and stage level) whose name matches the hint.
 """
 from __future__ import annotations
 
+import difflib
 import re
 from typing import Any, Dict, List, Optional
 
@@ -15,6 +20,10 @@ from .transform import primary_alias
 SECRET_MARK = "<secret>"
 _SECRET_KEY = re.compile(
     r"pass|pwd|secret|token|credential|api[_-]?key|(^|[^a-z0-9])(pw|key|pat)([^a-z0-9]|$)", re.I)
+# Unverified until the live check: phaseType may come back as a number or a name.
+_NAME_HINT = re.compile(r"(_pw|pwd|password|passwd|secret|token|api_?key)$", re.I)
+_VALUE_HINT = re.compile(r"(-|/)?(password|pwd|secret|token|apikey|api_key)\s*[:= ]\s*\S+", re.I)
+MASK = "<masked>"
 _PHASE_TYPES = {"1": "agentbaseddeployment", "2": "runonserver", "4": "machinegroupbaseddeployment"}
 
 
@@ -51,6 +60,22 @@ def _approvers(block: Optional[Dict[str, Any]]) -> List[str]:
     return out or ["automated"]
 
 
+def _mask_extra(d: Dict[str, Any]) -> None:
+    """In-place name/value based masking on top of ``core.diff.masked``."""
+    def mask_vars(vs):
+        for k, v in (vs or {}).items():
+            if isinstance(v, dict) and _NAME_HINT.search(k):
+                v["value"] = MASK
+    mask_vars(d.get("variables"))
+    for env in d.get("environments", []) or []:
+        mask_vars(env.get("variables"))
+        for ph in env.get("deployPhases", []) or []:
+            for t in ph.get("workflowTasks", []) or []:
+                for k, v in (t.get("inputs") or {}).items():
+                    if _NAME_HINT.search(k) or (isinstance(v, str) and _VALUE_HINT.search(v)):
+                        t["inputs"][k] = MASK
+
+
 def show_definition(ado, name: str, full: bool = False) -> Dict[str, Any]:
     d = _load(ado, name)
     stages = []
@@ -70,13 +95,16 @@ def show_definition(ado, name: str, full: bool = False) -> Dict[str, Any]:
         for c in t.get("triggerConditions") or [{}]:
             triggers.append({"alias": t.get("artifactAlias"), "branch": c.get("sourceBranch"),
                              "tags": list(c.get("tags") or [])})
-    variables = {k: (SECRET_MARK if v.get("isSecret") else v.get("value"))
+    variables = {k: (SECRET_MARK if v.get("isSecret")
+                     else MASK if _NAME_HINT.search(k) else v.get("value"))
                  for k, v in (d.get("variables") or {}).items()}
     out: Dict[str, Any] = {"id": d.get("id"), "name": d.get("name"), "revision": d.get("revision"),
                            "path": d.get("path"), "primary_artifact": _primary_artifact(d),
                            "triggers": triggers, "stages": stages, "variables": variables}
     if full:
-        out["definition"] = masked(d)
+        full_def = masked(d)
+        _mask_extra(full_def)
+        out["definition"] = full_def
     return out
 
 
@@ -120,7 +148,26 @@ def _diff_task(path: str, t: Optional[Dict], c: Optional[Dict], out: List[Dict])
         if _is_secret_key(k) or "$(" in str(tv) or "$(" in str(cv):
             continue
         if tv != cv:
-            add(f"{path}/input[{k}]", "input value differs", tv, cv)
+            add(f"{path}/input[{k}]", "input value differs")  # values never printed
+
+
+def _diff_tasks(base: str, tt: List[Dict], ct: List[Dict], out: List[Dict]) -> None:
+    key = lambda t: (t.get("taskId"), t.get("name"))  # noqa: E731
+    sm = difflib.SequenceMatcher(None, [key(t) for t in tt], [key(t) for t in ct], autojunk=False)
+
+    def path(i, t):
+        return f"{base}/task[{i + 1}:{t.get('name')}]"
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op == "equal":
+            for off in range(i2 - i1):
+                _diff_task(path(i1 + off, tt[i1 + off]), tt[i1 + off], ct[j1 + off], out)
+            continue
+        if op in ("delete", "replace"):
+            for i in range(i1, i2):
+                _diff_task(path(i, tt[i]), tt[i], None, out)
+        if op in ("insert", "replace"):
+            for j in range(j1, j2):
+                _diff_task(path(j, ct[j]), None, ct[j], out)
 
 
 def diff_definition(ado, name: str, template: str) -> Dict[str, Any]:
@@ -164,11 +211,7 @@ def diff_definition(ado, name: str, template: str) -> Dict[str, Any]:
                 add(f"{base}/phaseType", "phase type differs", a, b)
             tt = tp[pn].get("workflowTasks") or []
             ct = cp[pn].get("workflowTasks") or []
-            for i in range(max(len(tt), len(ct))):
-                t = tt[i] if i < len(tt) else None
-                c = ct[i] if i < len(ct) else None
-                label = (t or c).get("name")
-                _diff_task(f"{base}/task[{i + 1}:{label}]", t, c, diffs)
+            _diff_tasks(base, tt, ct, diffs)
 
     tv, cv = tpl.get("variables") or {}, client.get("variables") or {}
     for k in sorted(set(tv) - set(cv)):

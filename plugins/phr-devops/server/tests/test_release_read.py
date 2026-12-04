@@ -51,8 +51,7 @@ def ado():
 def test_list(ado):
     out = read.list_definitions(ado)
     assert out["count"] == 2
-    assert out["definitions"][0] == {"id": 1, "name": "PHR-ABC", "path": "\\PHR-ABC"} or \
-        set(out["definitions"][0]) == {"id", "name", "path"}
+    assert out["definitions"][0] == {"id": 1, "name": "PHR-ABC", "path": "\\PHR-ABC"}
     assert read.list_definitions(ado, "xyz")["count"] == 1
 
 
@@ -104,7 +103,7 @@ def test_diff_reports_structural_changes():
     tpl = _template()
     c = _client(tpl)
     tasks = _tasks(c)
-    dropped = tasks.pop(1)                       # drop task 2
+    dropped = tasks.pop(1)                       # drop the 2nd task
     tasks[0]["enabled"] = not tasks[0]["enabled"]
     _tasks(tpl)[0]["inputs"]["plainKey"] = "A"   # literal differing value
     _tasks(c)[0]["inputs"]["plainKey"] = "B"
@@ -118,19 +117,72 @@ def test_diff_reports_structural_changes():
     base = "stage[Deploy DB]/phase[Deploy Scripts]"
     first = f"{base}/task[1:{tasks[0]['name']}]"
     assert (f"{first}/enabled", "task changed") in by
-    assert (f"{first}/input[plainKey]", "input value differs") in by
     d = by[(f"{first}/input[plainKey]", "input value differs")]
-    assert (d["template"], d["client"]) == ("A", "B")
+    assert (d["template"], d["client"]) == (None, None)
     assert (f"{first}/input[extraKey]", "input added") in by
-    n = len(_tasks(tpl))
-    assert any(k == "task removed" and p.endswith(f":{_tasks(tpl)[n - 1]['name']}]")
-               for (p, k) in by)
-    assert any(k == "task changed" for (_p, k) in by)  # shifted tasks differ by position
+    removed = [d for d in out["differences"] if d["kind"] == "task removed"]
+    assert [d["path"] for d in removed] == [f"{base}/task[2:{dropped['name']}]"]
+    assert not [d for d in out["differences"] if d["kind"] == "task added"]
+    # no cascade: only the first task (enabled) is reported as changed
+    assert [d["path"] for d in out["differences"] if d["kind"] == "task changed"] == [f"{first}/enabled"]
     assert ("variable[new_var]", "variable extra in client") in by
     assert ("variable[api_key]", "variable missing in client") in by
     assert ("variable[db_user_pw]/isSecret", "secret flag differs") in by
-    assert dropped["name"]  # sanity
     assert SECRET not in json.dumps(out)
+    assert '"A"' not in json.dumps(out) and '"B"' not in json.dumps(out)
+
+
+def test_diff_replaced_task_and_added_task():
+    tpl = _template()
+    c = _client(tpl)
+    tasks = _tasks(c)
+    tasks[1]["taskId"] = "00000000-0000-0000-0000-000000000001"
+    tasks[1]["name"] = "Brand New"
+    tasks.append({**copy.deepcopy(tasks[0]), "taskId": "00000000-0000-0000-0000-000000000002",
+                  "name": "Tail"})
+    out = read.diff_definition(FakeAdo(tpl, c), "PHR-XYZ", "PHR-ABC")
+    kinds = [(d["kind"], d["path"].rsplit("/", 1)[-1]) for d in out["differences"]]
+    old_name = _tasks(tpl)[1]["name"]
+    assert ("task removed", f"task[2:{old_name}]") in kinds
+    assert ("task added", "task[2:Brand New]") in kinds
+    assert ("task added", f"task[{len(tasks)}:Tail]") in kinds
+
+
+def test_diff_never_prints_differing_argument_values():
+    tpl = _template()
+    c = _client(tpl)
+    _tasks(tpl)[0]["inputs"]["arguments"] = "-user bob -password hunter1"
+    _tasks(c)[0]["inputs"]["arguments"] = "-user bob -password hunter2"
+    out = read.diff_definition(FakeAdo(tpl, c), "PHR-XYZ", "PHR-ABC")
+    assert any(d["kind"] == "input value differs" and d["path"].endswith("input[arguments]")
+               for d in out["differences"])
+    text = json.dumps(out)
+    assert "hunter2" not in text and "hunter1" not in text
+
+
+def test_show_masks_secret_looking_names_and_inputs():
+    tpl = _template()
+    tpl["variables"]["admin_password"] = {"value": "visible-pw-1"}
+    tpl["variables"]["site_name"] = {"value": "keepme"}
+    tpl["environments"][0]["variables"] = {"stage_token": {"value": "visible-tok-2"}}
+    t0 = _tasks(tpl)[0]
+    t0["inputs"]["db_pw"] = "visible-in-3"
+    t0["inputs"]["arguments"] = "--server x -password hunter2"
+    t0["inputs"]["note"] = "plain text"
+    ado = FakeAdo(tpl)
+    summ = read.show_definition(ado, "PHR-ABC")
+    assert summ["variables"]["admin_password"] == "<masked>"
+    assert summ["variables"]["site_name"] == "keepme"
+    full = read.show_definition(ado, "PHR-ABC", full=True)
+    text = json.dumps(full)
+    for leak in ("visible-pw-1", "visible-tok-2", "visible-in-3", "hunter2", SECRET):
+        assert leak not in text
+    fd = full["definition"]
+    assert fd["variables"]["site_name"]["value"] == "keepme"
+    assert fd["environments"][0]["variables"]["stage_token"]["value"] == "<masked>"
+    inputs = fd["environments"][0]["deployPhases"][0]["workflowTasks"][0]["inputs"]
+    assert inputs["note"] == "plain text"
+    assert inputs["db_pw"] == "<masked>" and inputs["arguments"] == "<masked>"
 
 
 def test_diff_stage_and_phase_changes():

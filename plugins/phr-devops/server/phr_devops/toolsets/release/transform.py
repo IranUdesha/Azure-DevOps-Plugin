@@ -9,7 +9,7 @@ import copy
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from .client_config import ClientConfig
 
@@ -32,8 +32,6 @@ class Context:
     ci_definition_name: Optional[str] = None
     deployment_group_id: Optional[int] = None
     approver_ids: Dict[str, str] = field(default_factory=dict)        # email -> identity id
-    secret_lookup: Callable[[str], Optional[str]] = lambda _k: None
-    secret_env_name: Callable[[str], str] = lambda k: k
 
 
 @dataclass
@@ -178,16 +176,18 @@ def build_variables(base_vars: Dict[str, Any], cfg: ClientConfig, ctx: Context, 
         meta = {kk: vv for kk, vv in v.items() if kk != "value"}
         if k in secret_names:
             meta["isSecret"] = True
-            val = ctx.secret_lookup(k)
-            if val is None:
-                if mode == "create":
-                    errors.append(f"secret '{k}' not supplied: set env var {ctx.secret_env_name(k)}")
-                else:
-                    warnings.append(f"secret '{k}' not supplied ({ctx.secret_env_name(k)}); "
-                                    "sending null so Azure DevOps keeps the stored value")
+            if mode == "create":
+                # Secrets are never supplied by the caller: create them empty and flag them.
+                out[k] = {**meta, "value": ""}
+                warnings.append(f"secret variable '{k}' is created EMPTY: "
+                                "set its value in Azure DevOps before the first release")
+            else:
+                # Azure DevOps keeps the stored value when it receives null.
+                out[k] = {**meta, "value": None}
+                warnings.append(f"secret '{k}' not supplied; "
+                                "sending null so Azure DevOps keeps the stored value")
             if not (base_vars[k].get("isSecret")) and k in cfg.secrets:
                 warnings.append(f"variable '{k}' will be converted to a SECRET")
-            out[k] = {**meta, "value": val}
         elif k in cfg.variables:
             out[k] = {**meta, "value": cfg.variables[k]}
         elif existing is not None and k in existing:
@@ -205,8 +205,11 @@ def build_variables(base_vars: Dict[str, Any], cfg: ClientConfig, ctx: Context, 
         out[k] = {"value": cfg.variables[k]}
         warnings.append(f"variable '{k}' is in client config but not in the template; added")
     for k in sorted(unknown_secrets):
-        out[k] = {"value": ctx.secret_lookup(k), "isSecret": True}
+        out[k] = {"value": "" if mode == "create" else None, "isSecret": True}
         warnings.append(f"secret '{k}' is in client config but not in the template; added")
+        if mode == "create":
+            warnings.append(f"secret variable '{k}' is created EMPTY: "
+                            "set its value in Azure DevOps before the first release")
 
     if existing is not None:
         extra = sorted(set(existing) - set(out))

@@ -1,6 +1,8 @@
-"""phr-devops: plan/apply for PHR classic release pipelines.
+"""phr-devops: read and restore PHR classic release pipelines.
 
-Every write command is a dry run unless --apply is given.
+Commands: list, show, export (read-only) and rollback (dry run unless --apply is given).
+Release inputs come from tool arguments, not client files; the create, update and sync
+commands return with the plan/apply CLI in Phase 2.
 
 Environment variables (no built-in defaults for the first three):
   ADO_ORG          Azure DevOps organization (required)
@@ -22,7 +24,6 @@ from .core.ado import AdoClient, AdoError, RevisionConflict
 from .core.diff import masked, unified
 from .core.settings import ConfigError, Settings
 from .toolsets.release import service
-from .toolsets.release.client_config import client_files, load_client
 from .toolsets.release.transform import Plan
 
 
@@ -88,12 +89,6 @@ def _apply(args, settings, ado, plans: List[Plan]) -> int:
     return 1 if (failed or blocked) else 0
 
 
-def _client_paths(args) -> List[Path]:
-    if getattr(args, "all", False):
-        return client_files(args.clients_dir)
-    return [Path(p) for p in args.clients]
-
-
 # ---------------------------------------------------------------- commands
 def cmd_list(args, settings):
     ado = _client(settings)
@@ -141,48 +136,6 @@ def cmd_export(args, settings):
     return 0
 
 
-def cmd_create(args, settings):
-    ado = _client(settings)
-    plans = []
-    for p in args.clients:
-        plan = service.plan_create(ado, settings, load_client(p))
-        _print_plan(plan, show_diff=args.show_body)
-        plans.append(plan)
-    return _apply(args, settings, ado, plans)
-
-
-def cmd_update(args, settings):
-    ado = _client(settings)
-    plans = []
-    for p in args.clients:
-        plan = service.plan_update(ado, settings, load_client(p))
-        _print_plan(plan, show_diff=not args.no_diff)
-        plans.append(plan)
-    return _apply(args, settings, ado, plans)
-
-
-def cmd_sync(args, settings):
-    ado = _client(settings)
-    paths = _client_paths(args)
-    if not paths:
-        print("no client configs selected (pass files or --all)")
-        return 1
-    template = service._template(ado, settings)
-    print(f"template {template['name']} revision {template['revision']}")
-    plans = []
-    for p in paths:
-        try:
-            cfg = load_client(p)
-            plan = service.plan_sync(ado, settings, cfg, template=template,
-                                     allow_stage_removal=args.allow_stage_removal)
-        except (ConfigError, AdoError) as e:
-            plan = Plan("sync", str(p), {})
-            plan.errors.append(str(e))
-        _print_plan(plan, show_diff=not args.no_diff)
-        plans.append(plan)
-    return _apply(args, settings, ado, plans)
-
-
 def cmd_rollback(args, settings):
     ado = _client(settings)
     files = backup.list_backups(settings.backup_dir, args.name)
@@ -225,26 +178,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("name")
     p.add_argument("-o", "--output", required=True)
     p.set_defaults(func=cmd_export)
-
-    p = sub.add_parser("create", help="create client pipeline(s) from the template")
-    p.add_argument("clients", nargs="+", help="client YAML file(s)")
-    p.add_argument("--show-body", action="store_true", help="print the full proposed definition")
-    write_flags(p)
-    p.set_defaults(func=cmd_create)
-
-    p = sub.add_parser("update", help="apply client config (vars/secrets/approvals/trigger/DG) only")
-    p.add_argument("clients", nargs="+")
-    write_flags(p)
-    p.set_defaults(func=cmd_update)
-
-    p = sub.add_parser("sync", help="push template structure to client pipeline(s), keeping client values")
-    p.add_argument("clients", nargs="*")
-    p.add_argument("--all", action="store_true", help="every YAML in --clients-dir")
-    p.add_argument("--clients-dir", type=Path, default=Path("clients"),
-                   help="folder of client YAML used with --all (removed in Phase 2)")
-    p.add_argument("--allow-stage-removal", action="store_true")
-    write_flags(p)
-    p.set_defaults(func=cmd_sync)
 
     p = sub.add_parser("rollback", help="restore a definition from a backup")
     p.add_argument("name")

@@ -10,7 +10,6 @@ authors = [{ name = "Iran Udesha", email = "iran.u@hsenidbiz.com" }]
 requires-python = ">=3.12"
 dependencies = [
     "requests>=2.31",
-    "PyYAML>=6.0",
     "mcp>=2.3.0,<3",
 ]
 

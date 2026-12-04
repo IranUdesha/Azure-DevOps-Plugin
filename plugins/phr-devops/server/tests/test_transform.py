@@ -4,13 +4,11 @@ from pathlib import Path
 
 import pytest
 
-from phr_devops.core.settings import ConfigError
-from phr_devops.toolsets.release.client_config import ClientConfig, StageApprovals, load_client
+from phr_devops.toolsets.release.client_config import ClientConfig, StageApprovals
 from phr_devops.core.diff import unified
 from phr_devops.toolsets.release.transform import Context, primary_alias, render
 
 FIXTURE = Path(__file__).parent / "fixtures" / "PHR-ABC.json"
-SECRETS = {"db_user_pw": "s3cret", "dab_db_user_pw": "dabpw", "api_key": "k"}
 
 
 @pytest.fixture
@@ -20,7 +18,7 @@ def template():
 
 def cfg(**kw):
     base = dict(
-        name="PHR-HNBA", source=Path("x.yaml"), ci_definition="PHR-HNBA",
+        name="PHR-HNBA", ci_definition="PHR-HNBA",
         variables={"client_name": "hnba", "db_server_name": "hnba-db01", "dab_server_name": "hnba-dab01",
                    "web_server_name": "hnba-web01", "job_server_name": "hnba-job01", "db_name": "PHR_HNBA"},
         secrets=["db_user_pw", "dab_db_user_pw", "api_key"],
@@ -29,10 +27,9 @@ def cfg(**kw):
     return ClientConfig(**base)
 
 
-def ctx(secrets=SECRETS, **kw):
+def ctx(**kw):
     c = Context(template_name="PHR-ABC", project_id="proj-guid", ci_definition_id=999,
-                ci_definition_name="PHR-HNBA", secret_lookup=lambda k: secrets.get(k),
-                secret_env_name=lambda k: f"PHR_HNBA_{k.upper()}")
+                ci_definition_name="PHR-HNBA")
     for k, v in kw.items():
         setattr(c, k, v)
     return c
@@ -54,17 +51,37 @@ def test_create_renames_alias_everywhere(template):
     assert any(a["alias"] == "_PHR-Pipelines" for a in b["artifacts"])
 
 
-def test_create_sets_secrets_and_converts_plaintext(template):
-    b = render(template, cfg(), ctx(), "create").body
-    assert b["variables"]["db_user_pw"] == {"value": "s3cret", "isSecret": True, "allowOverride": True}
-    assert b["variables"]["api_key"]["isSecret"] is True
-    assert b["variables"]["dab_db_user_pw"]["isSecret"] is True
+def test_create_makes_secrets_empty_and_warns(template):
+    plan = render(template, cfg(), ctx(), "create")
+    assert plan.ok, plan.errors
+    v = plan.body["variables"]
+    assert v["db_user_pw"] == {"value": "", "isSecret": True, "allowOverride": True}
+    for name in ("api_key", "dab_db_user_pw"):
+        assert v[name]["isSecret"] is True and v[name]["value"] == ""
+    secret_names = {k for k, x in v.items() if x.get("isSecret")}
+    assert {"db_user_pw", "dab_db_user_pw", "api_key"} <= secret_names
+    for k in secret_names:
+        assert v[k]["value"] == ""
+        assert (f"secret variable '{k}' is created EMPTY: "
+                "set its value in Azure DevOps before the first release") in plan.warnings
+    assert not any("not supplied" in e for e in plan.errors)
 
 
-def test_create_fails_without_secrets(template):
-    plan = render(template, cfg(), ctx(secrets={}), "create")
-    assert not plan.ok
-    assert any("PHR_HNBA_DB_USER_PW" in e for e in plan.errors)
+def test_create_secret_not_in_template_is_added_empty(template):
+    plan = render(template, cfg(secrets=["brand_new_pw"]), ctx(), "create")
+    assert plan.ok, plan.errors
+    assert plan.body["variables"]["brand_new_pw"] == {"value": "", "isSecret": True}
+    assert any("'brand_new_pw' is created EMPTY" in w for w in plan.warnings)
+
+
+def test_sync_and_update_send_null_for_unset_secrets(template):
+    target = _existing_client(template)
+    for mode, src in (("sync", template), ("update", target)):
+        plan = render(src, cfg(), ctx(), mode, target=target)
+        assert plan.ok, plan.errors
+        assert plan.body["variables"]["db_user_pw"]["value"] is None
+        assert plan.body["variables"]["db_user_pw"]["isSecret"] is True
+        assert not any("EMPTY" in w for w in plan.warnings)
 
 
 def test_create_warns_inherited_template_values(template):
@@ -127,7 +144,7 @@ def _existing_client(template):
 def test_sync_keeps_client_values_and_ids(template):
     target = _existing_client(template)
     template["environments"][0]["deployPhases"][0]["workflowTasks"][0]["enabled"] = True  # template change
-    plan = render(template, cfg(), ctx(secrets={}), "sync", target=target)
+    plan = render(template, cfg(), ctx(), "sync", target=target)
     assert plan.ok, plan.errors
     b = plan.body
     assert b["id"] == 42 and b["revision"] == 7
@@ -147,7 +164,7 @@ def test_sync_keeps_client_values_and_ids(template):
 def test_sync_no_template_change_is_noop(template):
     target = _existing_client(template)
     target_vars = copy.deepcopy(target["variables"])
-    plan = render(template, cfg(), ctx(secrets={}), "sync", target=target)
+    plan = render(template, cfg(), ctx(), "sync", target=target)
     # only change: none (approvals/queue/vars all kept)
     assert plan.body["variables"] == target_vars
     assert unified(target, plan.body, "x") == ""
@@ -156,31 +173,18 @@ def test_sync_no_template_change_is_noop(template):
 def test_sync_blocks_stage_removal(template):
     target = _existing_client(template)
     target["environments"].append(copy.deepcopy(target["environments"][0]) | {"name": "Extra", "id": 999})
-    assert not render(template, cfg(), ctx(secrets={}), "sync", target=target).ok
-    assert render(template, cfg(), ctx(secrets={}), "sync", target=target, allow_stage_removal=True).ok
+    assert not render(template, cfg(), ctx(), "sync", target=target).ok
+    assert render(template, cfg(), ctx(), "sync", target=target, allow_stage_removal=True).ok
 
 
 def test_update_only_changes_config_values(template):
     target = _existing_client(template)
     c = cfg(variables={"port": "5000"})
-    plan = render(target, c, ctx(secrets={}), "update", target=target)
+    plan = render(target, c, ctx(), "update", target=target)
     assert plan.ok
     d = unified(target, plan.body, "x")
     assert '"value": "5000"' in d
     assert plan.body["id"] == 42
-
-
-def test_load_client_rejects_plaintext_password(tmp_path):
-    p = tmp_path / "c.yaml"
-    p.write_text("name: PHR-X\nvariables:\n  db_user_pw: oops\n")
-    with pytest.raises(ConfigError):
-        load_client(p)
-
-
-def test_load_client_example():
-    c = load_client(Path(__file__).parent / "fixtures" / "client_example.yaml")
-    assert c.name == "PHR-XYZ" and c.secret_env_name("db_user_pw") == "PHR_XYZ_DB_USER_PW"
-    assert c.variables["port"] == "4010"
 
 
 # ---- The REST API returns enums as names ("artifact"), not numbers like the UI export.

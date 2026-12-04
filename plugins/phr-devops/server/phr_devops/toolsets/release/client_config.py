@@ -1,21 +1,12 @@
-"""Per-client YAML configuration."""
+"""Per-client release inputs, built from tool or CLI arguments (no client YAML)."""
 from __future__ import annotations
 
-import os
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Union
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Union
 
-import yaml
-
+from ...core.naming import client_name
 from ...core.redact import SECRET_NAME_STRICT
-from ...core.settings import ConfigError
-
-
-# Variable names that look like credentials (core.redact.SECRET_NAME_STRICT) must be
-# declared under `secrets:`, never given a plain-text value in YAML.
-CLIENT_NAME_RE = re.compile(r"^PHR-[A-Za-z0-9][A-Za-z0-9-]*$")
 
 
 @dataclass
@@ -28,7 +19,7 @@ class StageApprovals:
 @dataclass
 class ClientConfig:
     name: str
-    source: Path
+    source: Optional[Path] = None
     ci_definition: str = ""
     path: Optional[str] = None
     deployment_group: Optional[Union[int, str]] = None
@@ -38,83 +29,113 @@ class ClientConfig:
     approvals: Dict[str, StageApprovals] = field(default_factory=dict)
     variable_groups: Dict[str, List[int]] = field(default_factory=dict)
 
-    @property
-    def env_prefix(self) -> str:
-        code = self.name[4:] if self.name.upper().startswith("PHR-") else self.name
-        return "PHR_" + re.sub(r"[^A-Za-z0-9]", "_", code).upper()
 
-    def secret_env_name(self, var: str) -> str:
-        """PHR-HNBA-UAT + db_user_pw -> PHR_HNBA_UAT_DB_USER_PW"""
-        return f"{self.env_prefix}_{re.sub(r'[^A-Za-z0-9]', '_', var).upper()}"
-
-    def secret_value(self, var: str) -> Optional[str]:
-        return os.environ.get(self.secret_env_name(var))
-
-
-_ALLOWED_KEYS = {
-    "name", "ci_definition", "path", "deployment_group", "trigger",
-    "variables", "secrets", "approvals", "variable_groups",
-}
+def _email_list(value: Any, where: str) -> List[str]:
+    if isinstance(value, str) or not isinstance(value, Sequence):
+        raise ValueError(f"{where} must be a list of email addresses")
+    out: List[str] = []
+    for x in value:
+        if not isinstance(x, str) or not x.strip():
+            raise ValueError(f"{where} must contain non-empty email strings, got {x!r}")
+        out.append(x.strip())
+    return out
 
 
-def load_client(path: Union[str, Path]) -> ClientConfig:
-    p = Path(path)
-    raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-    if not isinstance(raw, dict):
-        raise ConfigError(f"{p}: top level must be a mapping")
-    unknown = set(raw) - _ALLOWED_KEYS
-    if unknown:
-        raise ConfigError(f"{p}: unknown keys {sorted(unknown)} (typo?)")
-
-    name = str(raw.get("name") or "").strip()
-    if not CLIENT_NAME_RE.match(name):
-        raise ConfigError(f"{p}: 'name' must look like PHR-<CLIENTCODE>, got {name!r}")
-
-    variables = {str(k): "" if v is None else str(v) for k, v in (raw.get("variables") or {}).items()}
-    secrets = [str(s) for s in (raw.get("secrets") or [])]
-
-    both = set(variables) & set(secrets)
-    if both:
-        raise ConfigError(f"{p}: {sorted(both)} listed in both variables and secrets; "
-                          "secret values come only from environment variables")
-    looks_secret = [k for k in variables if SECRET_NAME_STRICT.search(k)]
-    if looks_secret:
-        raise ConfigError(f"{p}: {looks_secret} look like credentials. Move them to 'secrets:' "
-                          "and supply the value through environment variables.")
-
-    trigger = raw.get("trigger") or {}
-    approvals: Dict[str, StageApprovals] = {}
-    for stage, a in (raw.get("approvals") or {}).items():
-        a = a or {}
+def _build_approvals(approvals: Optional[Mapping[str, Any]]) -> Dict[str, StageApprovals]:
+    if approvals is None:
+        return {}
+    if not isinstance(approvals, Mapping):
+        raise ValueError("approvals must be a mapping of stage name to {pre, post, mode}")
+    out: Dict[str, StageApprovals] = {}
+    for stage, a in approvals.items():
+        a = {} if a is None else a
+        if not isinstance(a, Mapping):
+            raise ValueError(f"approvals.{stage} must be a mapping with pre, post and mode")
+        unknown = set(a) - {"pre", "post", "mode"}
+        if unknown:
+            raise ValueError(f"approvals.{stage}: unknown keys {sorted(unknown)} (allowed: pre, post, mode)")
         mode = str(a.get("mode", "all")).lower()
         if mode not in ("all", "any"):
-            raise ConfigError(f"{p}: approvals.{stage}.mode must be 'all' or 'any'")
-        approvals[str(stage)] = StageApprovals(
-            pre=None if "pre" not in a else [str(x) for x in (a.get("pre") or [])],
-            post=None if "post" not in a else [str(x) for x in (a.get("post") or [])],
+            raise ValueError(f"approvals.{stage}.mode must be 'all' or 'any', got {a.get('mode')!r}")
+        out[str(stage)] = StageApprovals(
+            pre=None if a.get("pre") is None else _email_list(a["pre"], f"approvals.{stage}.pre"),
+            post=None if a.get("post") is None else _email_list(a["post"], f"approvals.{stage}.post"),
             mode=mode,
         )
+    return out
 
-    vgroups = {str(k): [int(x) for x in (v or [])] for k, v in (raw.get("variable_groups") or {}).items()}
 
-    dg = raw.get("deployment_group")
+def _build_variable_groups(variable_groups: Optional[Mapping[str, Any]]) -> Dict[str, List[int]]:
+    if variable_groups is None:
+        return {}
+    if not isinstance(variable_groups, Mapping):
+        raise ValueError("variable_groups must be a mapping of stage name to a list of group ids")
+    out: Dict[str, List[int]] = {}
+    for stage, ids in variable_groups.items():
+        if isinstance(ids, (str, bytes)) or not isinstance(ids, Sequence):
+            raise ValueError(f"variable_groups.{stage} must be a list of integer ids")
+        parsed: List[int] = []
+        for x in ids:
+            if isinstance(x, bool) or not isinstance(x, (int, str)):
+                raise ValueError(f"variable_groups.{stage} must contain integer ids, got {x!r}")
+            try:
+                parsed.append(int(x))
+            except ValueError:
+                raise ValueError(f"variable_groups.{stage} must contain integer ids, got {x!r}") from None
+        out[str(stage)] = parsed
+    return out
+
+
+def make_client_config(client: str, *, ci_definition: Optional[str] = None, path: Optional[str] = None,
+                       deployment_group: Optional[Union[int, str]] = None,
+                       trigger_branch: Optional[str] = None,
+                       variables: Optional[Mapping[str, Any]] = None,
+                       secrets: Optional[Sequence[str]] = None,
+                       approvals: Optional[Mapping[str, Any]] = None,
+                       variable_groups: Optional[Mapping[str, Any]] = None) -> ClientConfig:
+    """Validate arguments and build a ClientConfig. Raises ValueError for any invalid input.
+
+    ``secrets`` are names only: values are never accepted here and are set in Azure DevOps.
+    """
+    name = client_name(client)
+
+    if variables is not None and not isinstance(variables, Mapping):
+        raise ValueError("variables must be a mapping of name to value")
+    if secrets is not None and (isinstance(secrets, (str, bytes)) or not isinstance(secrets, Sequence)):
+        raise ValueError("secrets must be a list of variable names (no values)")
+
+    vars_out: Dict[str, str] = {str(k): "" if v is None else str(v) for k, v in (variables or {}).items()}
+    secret_names: List[str] = []
+    for s in secrets or []:
+        if not isinstance(s, str) or not s.strip():
+            raise ValueError(f"secrets must contain non-empty variable names, got {s!r}")
+        if s.strip() not in secret_names:
+            secret_names.append(s.strip())
+
+    both = sorted(set(vars_out) & set(secret_names))
+    if both:
+        raise ValueError(f"{both} listed in both variables and secrets: list a name once, "
+                         "as a secret if it holds a credential")
+    looks_secret = sorted(k for k in vars_out if SECRET_NAME_STRICT.search(k))
+    if looks_secret:
+        raise ValueError(f"{looks_secret} looks like a credential: list it in secrets (name only); "
+                         "values are set in Azure DevOps")
+
+    dg = deployment_group
+    if isinstance(dg, bool) or (dg is not None and not isinstance(dg, (int, str))):
+        raise ValueError(f"deployment_group must be a name or an integer id, got {dg!r}")
+    for label, val in (("ci_definition", ci_definition), ("path", path), ("trigger_branch", trigger_branch)):
+        if val is not None and not isinstance(val, str):
+            raise ValueError(f"{label} must be a string, got {val!r}")
+
     return ClientConfig(
         name=name,
-        source=p,
-        ci_definition=str(raw.get("ci_definition") or name),
-        path=raw.get("path"),
-        deployment_group=dg,
-        trigger_branch=trigger.get("branch"),
-        variables=variables,
-        secrets=secrets,
-        approvals=approvals,
-        variable_groups=vgroups,
+        ci_definition=(ci_definition or "").strip() or name,
+        path=path or None,
+        deployment_group=dg if dg not in ("", None) else None,
+        trigger_branch=trigger_branch or None,
+        variables=vars_out,
+        secrets=secret_names,
+        approvals=_build_approvals(approvals),
+        variable_groups=_build_variable_groups(variable_groups),
     )
-
-
-def client_files(clients_dir: Path) -> List[Path]:
-    """All client YAMLs, skipping files that start with '_' (examples/disabled)."""
-    clients_dir = Path(clients_dir)
-    if not clients_dir.exists():
-        return []
-    return sorted(p for p in clients_dir.glob("*.y*ml") if not p.name.startswith("_"))

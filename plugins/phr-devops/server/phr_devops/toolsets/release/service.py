@@ -13,9 +13,7 @@ from .transform import Context, Plan, render, strip_readonly
 
 
 def build_context(ado: AdoClient, settings: Settings, cfg: ClientConfig, need_ci: bool) -> Context:
-    ctx = Context(template_name=settings.template,
-                  secret_lookup=cfg.secret_value,
-                  secret_env_name=cfg.secret_env_name)
+    ctx = Context(template_name=settings.template)
     if need_ci:
         bd = ado.get_build_definition(cfg.ci_definition)
         ctx.project_id = bd["project"]["id"]

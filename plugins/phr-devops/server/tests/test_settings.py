@@ -153,3 +153,34 @@ def test_unexpanded_placeholder_counts_as_missing(value):
         make().pat({"ADO_PAT": value})
     assert "ADO_PAT" in str(ei.value)
     assert "${" not in str(ei.value)
+
+
+# ------------------------------------------------------------- write guard
+def test_write_targets_default_is_zztest():
+    assert make().write_targets == ("PHR-ZZTEST",)
+    assert Settings.from_env(TARGET).write_targets == ("PHR-ZZTEST",)
+
+
+@pytest.mark.parametrize("raw", ["", "   ", "${PHR_WRITE_TARGETS}", " , ,, "])
+def test_write_targets_unset_blank_or_unexpanded_use_default(raw):
+    assert Settings.from_env({**TARGET, "PHR_WRITE_TARGETS": raw}).write_targets == ("PHR-ZZTEST",)
+
+
+def test_write_targets_parsed_upper_case_blank_entries_ignored():
+    s = Settings.from_env({**TARGET, "PHR_WRITE_TARGETS": " phr-zztest, ,PHR-Ril,phr-ril ,"})
+    assert s.write_targets == ("PHR-ZZTEST", "PHR-RIL")
+
+
+def test_can_write_is_case_insensitive():
+    s = make(write_targets=("PHR-ZZTEST", "PHR-RIL"))
+    assert s.can_write("PHR-ZZTEST") and s.can_write("phr-zztest") and s.can_write(" PHR-ril ")
+    assert not s.can_write("PHR-XYZ")
+    assert not s.can_write("")
+    assert not s.can_write(None)
+
+
+def test_can_write_never_allows_the_template():
+    s = Settings.from_env({**TARGET, "PHR_WRITE_TARGETS": "PHR-TPL,PHR-ZZTEST"})
+    assert not s.can_write("PHR-TPL")
+    assert not s.can_write("phr-tpl")
+    assert s.can_write("PHR-ZZTEST")

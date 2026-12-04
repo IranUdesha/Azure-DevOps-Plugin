@@ -232,5 +232,5 @@ def test_mcp_json_passes_every_setting_to_the_server():
     from phr_devops.core.settings import PAT_ENV, REQUIRED_ENV
     cfg = json.loads((Path(__file__).resolve().parents[2] / ".mcp.json").read_text(encoding="utf-8"))
     env = cfg["mcpServers"]["phr-devops"]["env"]
-    for name in (*REQUIRED_ENV, PAT_ENV, "PHR_DEVOPS_HOME"):
+    for name in (*REQUIRED_ENV, PAT_ENV, "PHR_DEVOPS_HOME", "PHR_WRITE_TARGETS"):
         assert env.get(name) == "${" + name + ":-}", name

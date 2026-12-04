@@ -164,3 +164,21 @@ def test_retry_after_date_header_does_not_crash(monkeypatch):
                 FakeResponse(body={"ok": 1})])
     assert c.get_json("https://x/a") == {"ok": 1}
     assert slept == [2, 30]
+
+
+def test_base_urls_quote_org_and_project_segments():
+    from phr_devops.core.ado import AdoClient, seg
+    c = AdoClient("PeoplesHR", "My Project/x", "dummy-not-a-token")
+    assert c.core == "https://dev.azure.com/PeoplesHR/My%20Project%2Fx/_apis"
+    assert c.rm == "https://vsrm.dev.azure.com/PeoplesHR/My%20Project%2Fx/_apis/release"
+    assert seg("a/b c") == "a%2Fb%20c" and seg(7) == "7"
+
+
+def test_preview_api_versions_defined_once():
+    from pathlib import Path
+    from phr_devops.core import ado
+    assert ado.GRAPH_API_VERSION == ado.PIPELINE_PERMISSIONS_API_VERSION == "7.1-preview.1"
+    pkg = Path(ado.__file__).resolve().parent.parent
+    offenders = [str(f.relative_to(pkg)) for f in pkg.rglob("*.py")
+                 if '"7.1-preview.1"' in f.read_text(encoding="utf-8") and f.name != "ado.py"]
+    assert offenders == []

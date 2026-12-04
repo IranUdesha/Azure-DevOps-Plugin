@@ -2,9 +2,8 @@
 from __future__ import annotations
 
 from typing import Any, Dict
-from urllib.parse import quote
 
-from ...core.ado import AdoError
+from ...core.ado import AdoError, seg
 from ...core.diff import masked
 from ...core.naming import client_name
 
@@ -15,7 +14,7 @@ def show_repo(ado: Any, name: str, full: bool = False) -> Dict[str, Any]:
     """Summary of client repo ``name`` (``RIL``/``PHR-RIL``). Raises ValueError if not found."""
     name = client_name(name)
     try:
-        repo = ado.get_json(f"{ado.core}/git/repositories/{quote(name, safe='')}")
+        repo = ado.get_json(f"{ado.core}/git/repositories/{seg(name)}")
     except AdoError as e:
         if e.status == 404:
             raise ValueError(f"Repository {name} not found") from None
@@ -24,7 +23,7 @@ def show_repo(ado: Any, name: str, full: bool = False) -> Dict[str, Any]:
     disabled = bool(repo.get("isDisabled", False))
     branches: list = []
     if not disabled:
-        refs = ado.get_paged(f"{ado.core}/git/repositories/{repo_id}/refs", {"filter": "heads/"})
+        refs = ado.get_paged(f"{ado.core}/git/repositories/{seg(repo_id)}/refs", {"filter": "heads/"})
         prefix = "refs/heads/"
         branches = sorted(r["name"][len(prefix):] for r in refs
                           if str(r.get("name", "")).startswith(prefix))

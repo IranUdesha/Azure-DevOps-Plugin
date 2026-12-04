@@ -41,7 +41,8 @@ def test_show_policies_summary():
     ado = FakeAdo()
     r = service.show_policies(ado, "ril")
     assert r["repo"] == "PHR-RIL" and r["count"] == 4
-    assert ado.paged_calls[0][1] == {"repositoryId": "repo-1", "refName": "refs/heads/main"}
+    assert ado.paged_calls == [(f"{FakeAdo.core}/git/policy/configurations",
+                                {"repositoryId": "repo-1", "refName": "refs/heads/main"})]
     p = {x["id"]: x for x in r["policies"]}
     assert p[1]["settings"] == {"minimumApproverCount": 2, "creatorVoteCounts": False,
                                 "resetOnSourcePush": True}
@@ -52,8 +53,10 @@ def test_show_policies_summary():
 
 def test_branch_prefix_accepted():
     ado = FakeAdo()
-    service.show_policies(ado, "PHR-RIL", "refs/heads/dev")
-    assert ado.paged_calls[0][1]["refName"] == "refs/heads/dev"
+    r = service.show_policies(ado, "PHR-RIL", "refs/heads/dev")
+    assert r["branch"] == "refs/heads/dev" and r["count"] == 0  # fake scopes are all main
+    assert ado.paged_calls[0][0] == f"{FakeAdo.core}/git/policy/configurations"
+    assert ado.paged_calls[0][1] == {"repositoryId": "repo-1", "refName": "refs/heads/dev"}
 
 
 def test_repo_not_found():
@@ -71,3 +74,31 @@ def test_no_display_name_and_truncation():
     r = service.show_policies(Many(), "ril")
     assert r["count"] == service.MAX_POLICIES and r["truncated"] is True
     assert r["policies"][0]["type"] == "tid-0"
+
+
+def _cfg(i, *scope):
+    return {"id": i, "isEnabled": True, "isBlocking": True, "type": {"displayName": "Build"},
+            "settings": {"scope": list(scope)}}
+
+
+def test_client_side_scope_filter():
+    class Scoped(FakeAdo):
+        def get_paged(self, url, params=None, key="value"):
+            self.paged_calls.append((url, params))
+            return [
+                _cfg(1, {"repositoryId": "repo-1", "refName": "refs/heads/main", "matchKind": "Exact"}),
+                _cfg(2, {"repositoryId": "REPO-1", "refName": "refs/heads/MAIN", "matchKind": "exact"}),
+                _cfg(3, {"repositoryId": None, "refName": "refs/heads/", "matchKind": "Prefix"}),
+                _cfg(4),                                                      # project-wide
+                _cfg(5, {"repositoryId": "repo-1"}),                          # repo-wide
+                _cfg(6, {"repositoryId": "other", "refName": "refs/heads/main", "matchKind": "Exact"}),
+                _cfg(7, {"repositoryId": "repo-1", "refName": "refs/heads/dev", "matchKind": "Exact"}),
+                _cfg(8, {"repositoryId": "repo-1", "refName": "refs/heads/rel", "matchKind": "Prefix"}),
+                _cfg(9, {"repositoryId": "repo-1", "refName": "refs/heads/main", "matchKind": "Exact"},
+                     {"repositoryId": "other", "refName": "refs/heads/x", "matchKind": "Exact"}),
+                _cfg(10, {"repositoryId": "repo-1", "matchKind": "DefaultBranch"}),
+            ]
+
+    r = service.show_policies(Scoped(), "ril")
+    assert [p["id"] for p in r["policies"]] == [1, 2, 3, 4, 5, 9, 10]
+    assert r["count"] == 7

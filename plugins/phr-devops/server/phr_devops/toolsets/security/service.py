@@ -4,13 +4,13 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List
 
-from ...core.ado import AdoError
+from ...core.ado import GRAPH_API_VERSION, AdoError, seg
 from ...core.naming import client_code, client_name
 
 MAX_MEMBERS = 50
 MAX_LOOKUPS = 200
 _GROUP_PREFIXES = ("vssgp.", "aadgp.")
-GRAPH_PARAMS = {"api-version": "7.1-preview.1"}  # Graph REST is preview-only at 7.1
+GRAPH_PARAMS = {"api-version": GRAPH_API_VERSION}  # Graph REST is preview-only at 7.1
 
 
 def _gp(extra: Dict[str, Any] | None = None) -> Dict[str, Any]:
@@ -28,7 +28,7 @@ def _resolve_member(ado, descriptor: str) -> Dict[str, Any]:
     kind = "group" if is_group else "user"
     path = "groups" if is_group else "users"
     try:
-        s = ado.get_json(f"{ado.vssps}/graph/{path}/{descriptor}", _gp())
+        s = ado.get_json(f"{ado.vssps}/graph/{path}/{seg(descriptor)}", _gp())
     except AdoError as e:
         if e.status in (401, 403):
             raise
@@ -44,7 +44,7 @@ def show_groups(ado, client: str) -> Dict[str, Any]:
     name = client_name(client)
     code = client_code(client)
     try:
-        proj = ado.get_json(f"{ado.org_api}/projects/{ado.project}")
+        proj = ado.get_json(f"{ado.org_api}/projects/{seg(ado.project)}")
     except AdoError as e:
         if e.status == 404:
             raise ValueError(f"Project {ado.project} not found") from None
@@ -52,7 +52,7 @@ def show_groups(ado, client: str) -> Dict[str, Any]:
     project_id = proj.get("id")
     if not project_id:
         raise ValueError(f"Project {ado.project} not found")
-    desc = ado.get_json(f"{ado.vssps}/graph/descriptors/{project_id}", _gp()).get("value")
+    desc = ado.get_json(f"{ado.vssps}/graph/descriptors/{seg(project_id)}", _gp()).get("value")
     if not desc:
         raise ValueError("Could not resolve the security scope of the project")
     groups = ado.get_paged(f"{ado.vssps}/graph/groups", _gp({"scopeDescriptor": desc}))
@@ -71,7 +71,7 @@ def show_groups(ado, client: str) -> Dict[str, Any]:
         total = 0
         if d:
             try:
-                mem = ado.get_json(f"{ado.vssps}/graph/memberships/{d}",
+                mem = ado.get_json(f"{ado.vssps}/graph/memberships/{seg(d)}",
                                    _gp({"direction": "down"}))
                 refs = mem.get("value") or []
             except AdoError as e:

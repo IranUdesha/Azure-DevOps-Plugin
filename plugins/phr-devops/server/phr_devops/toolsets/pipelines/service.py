@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 
-from ...core.ado import AdoError
+from ...core.ado import PIPELINE_PERMISSIONS_API_VERSION, AdoError, seg
 from ...core.naming import client_name
 from ...core.redact import mask_definition
 
@@ -35,13 +35,13 @@ def _authorized_for_pipelines_repo(ado: Any, defn: Dict[str, Any]) -> Dict[str, 
     """Whether definition ``defn`` may use the PHR-Pipelines repo: True/False/"unknown"."""
     project_id = (defn.get("project") or {}).get("id")
     try:
-        repo = ado.get_json(f"{ado.core}/git/repositories/{PIPELINES_REPO}")
+        repo = ado.get_json(f"{ado.core}/git/repositories/{seg(PIPELINES_REPO)}")
         if not project_id or not repo.get("id"):
             return {"pipelines_repo_authorized": "unknown",
                     "note": "Could not determine the project or repository id."}
         resource = f"{project_id}.{repo['id']}"
-        perms = ado.get_json(f"{ado.core}/pipelines/pipelinePermissions/repository/{resource}",
-                             {"api-version": "7.1-preview.1"})
+        perms = ado.get_json(f"{ado.core}/pipelines/pipelinePermissions/repository/{seg(resource)}",
+                             {"api-version": PIPELINE_PERMISSIONS_API_VERSION})
     except AdoError as e:
         if e.status in (400, 403, 404):
             return {"pipelines_repo_authorized": "unknown",
@@ -66,7 +66,7 @@ def show_ci(ado: Any, name: str, full: bool = False) -> Dict[str, Any]:
         listing = ", ".join(f"{d.get('id')} ({d.get('path', '')})" for d in matches)
         raise ValueError(f"{len(matches)} CI build definitions are named {name}: {listing}")
     try:
-        defn = ado.get_json(f"{ado.core}/build/definitions/{matches[0]['id']}")
+        defn = ado.get_json(f"{ado.core}/build/definitions/{seg(matches[0]['id'])}")
     except AdoError as e:
         if e.status == 404:
             raise ValueError(f"CI build definition {name} not found") from None

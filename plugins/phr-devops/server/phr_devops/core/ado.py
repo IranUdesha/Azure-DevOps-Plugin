@@ -8,7 +8,16 @@ from urllib.parse import quote
 import requests
 
 API_VERSION = "7.1"
+# Graph REST (groups, users, memberships, descriptors) exists only as 7.1-preview.1.
+GRAPH_API_VERSION = "7.1-preview.1"
+# Pipelines - Pipeline Permissions is preview-only at 7.1.
+PIPELINE_PERMISSIONS_API_VERSION = "7.1-preview.1"
 MAX_RETRY_SLEEP_S = 30
+
+
+def seg(value: Any) -> str:
+    """One URL path segment: ``value`` quoted with nothing left unescaped (``/`` too)."""
+    return quote(str(value), safe="")
 
 
 class AdoError(Exception):
@@ -28,11 +37,11 @@ class AdoClient:
         self.s = requests.Session()
         self.s.auth = ("", pat)
         self.s.headers.update({"Accept": "application/json"})
-        p = quote(project)
-        self.rm = f"https://vsrm.dev.azure.com/{org}/{p}/_apis/release"
-        self.core = f"https://dev.azure.com/{org}/{p}/_apis"
-        self.vssps = f"https://vssps.dev.azure.com/{org}/_apis"
-        self.org_api = f"https://dev.azure.com/{org}/_apis"
+        o, p = seg(org), seg(project)
+        self.rm = f"https://vsrm.dev.azure.com/{o}/{p}/_apis/release"
+        self.core = f"https://dev.azure.com/{o}/{p}/_apis"
+        self.vssps = f"https://vssps.dev.azure.com/{o}/_apis"
+        self.org_api = f"https://dev.azure.com/{o}/_apis"
 
     # ------------------------------------------------------------------ http
     def _req(self, method: str, url: str, *, params=None, json=None, retries: int = 3) -> requests.Response:
@@ -110,7 +119,7 @@ class AdoClient:
                 return out
 
     def get_release_definition(self, definition_id: int) -> Dict[str, Any]:
-        return self._req("GET", f"{self.rm}/definitions/{definition_id}").json()
+        return self._req("GET", f"{self.rm}/definitions/{seg(definition_id)}").json()
 
     def find_release_definition(self, name: str) -> Optional[Dict[str, Any]]:
         """Full definition by exact name, or None."""

@@ -8,11 +8,10 @@ never part of the output.
 from __future__ import annotations
 
 from typing import Any, Callable, Dict, Optional
-from urllib.parse import quote
 
 import requests
 
-from ...core.ado import AdoError
+from ...core.ado import GRAPH_API_VERSION, AdoError, seg
 
 # Git Repositories security namespace and its CreateRepository bit. Verified against
 # learn.microsoft.com: namespace-reference (id, token format) and the REST 7.1
@@ -21,8 +20,7 @@ GIT_NAMESPACE_ID = "2e9eb7ed-3c0a-47d4-87c1-0ffdd275fd87"
 GIT_CREATE_REPOSITORY_BIT = 256
 GIT_PROJECT_TOKEN = "repoV2/{project_id}"
 
-# Graph Groups - List exists only as 7.1-preview.1 (learn.microsoft.com).
-GRAPH_API_VERSION = "7.1-preview.1"
+# GRAPH_API_VERSION (7.1-preview.1, Graph Groups - List) comes from core.ado.
 # connectionData is not in the public REST reference: path, api-version and response
 # shape (authenticatedUser.id / providerDisplayName / properties.Account) are
 # UNVERIFIED until a live check.
@@ -79,7 +77,7 @@ def whoami(ado: Any, settings: Any) -> Dict[str, Any]:
             {"searchFilter": "General", "filterValue": display_name, "queryMembership": "None"}))
     else:
         scopes["identity"] = {"status": "skipped", "reason": "user display name unknown"}
-    scopes["project"], proj = _probe(lambda: ado.get_json(f"{ado.org_api}/projects/{quote(ado.project)}"))
+    scopes["project"], proj = _probe(lambda: ado.get_json(f"{ado.org_api}/projects/{seg(ado.project)}"))
     project_id = (proj or {}).get("id") if isinstance(proj, dict) else None
     scopes["deployment_groups"], _ = _probe(lambda: ado.get_json(
         f"{ado.core}/distributedtask/deploymentgroups", {"$top": 1}))

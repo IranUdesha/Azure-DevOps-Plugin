@@ -6,6 +6,7 @@ A private Claude Code plugin marketplace. Its first plugin, `phr-devops`, bundle
 
 - Design and phased plan: `docs/PLAN.md` (read it before starting any phase)
 - Diagrams (editable in draw.io): `docs/diagrams/*.drawio`
+- Architecture decisions: `docs/adr/`. Follow them; for any new architectural decision (or a change to one), add a new ADR and update `docs/adr/README.md`. Never rewrite an accepted ADR.
 
 ## Layout
 

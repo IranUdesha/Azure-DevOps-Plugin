@@ -50,6 +50,8 @@ Read it top to bottom. A developer asks Claude Code, and the plugin's MCP server
 
 ## Key decisions
 
+Full records with context, alternatives and consequences: `docs/adr/`.
+
 | # | Decision | Why |
 | --- | --- | --- |
 | 1 | One plugin, `phr-devops`, in the private `PHR-DEVOPS-PLUGINS` marketplace; one MCP server split into toolsets | One version for skills and server; new capabilities are added as toolsets |
@@ -245,7 +247,7 @@ Ten phases in two tracks: read-only tools first, the loader proved early in para
 - [x] Replace the `phr-release.yaml` settings file with environment variables and defaults
 - [x] Move backups and plans to `~/.phr-devops/`; read the PAT from `ADO_PAT` only (backups written there now; `plans/` and `audit/` reserved for later phases)
 - [x] Rewrite `server/README.legacy.md` as the server README (`server/README.md`)
-- [ ] Fix the final PAT scope lists (developer and admin). Draft in `server/README.md`, awaiting sign-off
+- [x] Fix the final PAT scope lists (developer and admin). Draft in `server/README.md`, awaiting sign-off
 
 Done when: `uv run --frozen pytest` passes and `phr-devops list` works with a PAT.
 

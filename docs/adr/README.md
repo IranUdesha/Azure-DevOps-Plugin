@@ -1,0 +1,32 @@
+# Architecture decision records
+
+Created by Iran Udesha, Senior DevOps Engineer.
+
+Each record explains one decision: its context, what was chosen, the alternatives and the consequences. To change a decision, add a new ADR that supersedes the old one and set the old one's status to `Superseded by ADR-NNNN`. Never rewrite an accepted ADR.
+
+| ADR | Decision | Status |
+| --- | --- | --- |
+| [ADR-0001](0001-deliver-as-claude-code-plugin.md) | Deliver the tooling as a Claude Code plugin in a private marketplace | Accepted |
+| [ADR-0002](0002-python-mcp-server-run-with-uv.md) | Run a Python MCP server locally with uv | Accepted |
+| [ADR-0003](0003-call-azure-devops-rest-directly.md) | Call the Azure DevOps REST API directly; don't bundle Microsoft's ADO MCP server | Accepted |
+| [ADR-0004](0004-claude-code-only.md) | Support Claude Code only | Accepted |
+| [ADR-0005](0005-prompt-input-mapped-and-validated.md) | Take input from the developer's prompt, mapped and validated by Claude | Accepted |
+| [ADR-0006](0006-no-client-yaml-or-registry.md) | Use live Azure DevOps definitions as the record; no client YAML or registry repo | Accepted |
+| [ADR-0007](0007-runtime-config-in-app-configuration.md) | Keep runtime values in one Azure App Configuration store, one label per client | Accepted |
+| [ADR-0008](0008-secrets-in-key-vault-via-references.md) | Keep secrets in Key Vault, referenced from App Configuration | Accepted |
+| [ADR-0009](0009-loader-stage-updates-release-variables.md) | Use a loader stage that writes server names into the running release | Accepted |
+| [ADR-0010](0010-sql-on-db-server-per-client-login.md) | Run SQL scripts on the DB server agent with a per-client SQL login | Accepted |
+| [ADR-0011](0011-hybrid-privileged-writes.md) | Route privileged writes locally or through a pipeline, by permission | Accepted |
+| [ADR-0012](0012-seed-repos-from-phr-template.md) | Seed new client repos from a clean PHR-TEMPLATE repo | Accepted |
+| [ADR-0013](0013-plan-apply-idempotent-writes.md) | Make every change plan-first, idempotent and backed up | Accepted |
+
+## Pinned for later (not yet decided)
+
+- Config toolset and how it signs in to App Configuration (service principal or built-in sign-in)
+- Automating per-client SQL login creation (`sysadmin` path, stored SID)
+- Filling App Configuration and Key Vault per client (blocks migration of existing clients)
+- A central audit log for local applies
+- A backup approver for pipeline-routed changes
+- Where the `PHR-Onboarding` pipeline YAML lives (this repo or its own Azure DevOps repo)
+
+Template for a new ADR: copy any record and keep the same headings.

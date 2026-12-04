@@ -51,7 +51,7 @@ docs/                                  PLAN.md, diagrams/
 - Branch `phase-0-foundations`: the server runs with `uv` (Python 3.12, `uv.lock`) and is split into `phr_devops/core/` (ado, backup, diff, settings) and `phr_devops/toolsets/release/` (client_config, transform, service); `cli.py` stays at the top. The CLI is `phr-devops`. 42 tests pass.
 - Settings come from environment variables only: `ADO_PAT`, `ADO_ORG`, `ADO_PROJECT`, `PHR_TEMPLATE`, `PHR_DEVOPS_HOME` (default `~/.phr-devops`; backups go to `<home>/backups/`). See `plugins/phr-devops/server/README.md`.
 - `tests/fixtures/client_example.yaml` and the CLI's `--clients-dir` keep the old YAML-based flow working until Phase 2 removes client YAML.
-- Remaining Phase 0 work: create the GitHub repo and push; sign off the draft PAT scope lists in the server README (two open questions there); confirm `phr-devops list` with a real PAT.
+- Remaining Phase 0 work: create the GitHub repo and push; the two PAT-scope open questions in the server README are answered by the Phase 1 `whoami` probe; confirm `phr-devops list` with a real PAT.
 - `phr-release-tool/` at the repo root holds the old local files (`.env`, `backups/`, `clients/`, `.venv`). It is git-ignored and will be deleted. **Never read from it or commit it.**
 
 ## Domain facts

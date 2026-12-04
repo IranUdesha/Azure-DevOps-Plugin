@@ -137,7 +137,7 @@ Runtime data lives in `~/.phr-devops/` (or `PHR_DEVOPS_HOME`), never inside the 
 
 ## PAT scopes
 
-> **Draft — awaiting sign-off by the Senior DevOps Engineer.** Verified against the Azure DevOps REST API 7.1 docs on 2026-12-04.
+> **Signed off by the Senior DevOps Engineer on 2026-12-04.** Verified against the Azure DevOps REST API 7.1 docs on 2026-12-04.
 
 Use organization-scoped PATs (organization `PeoplesHR`) with a short expiry.
 

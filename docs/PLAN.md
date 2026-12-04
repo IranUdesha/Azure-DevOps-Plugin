@@ -247,7 +247,7 @@ Ten phases in two tracks: read-only tools first, the loader proved early in para
 - [x] Replace the `phr-release.yaml` settings file with environment variables and defaults
 - [x] Move backups and plans to `~/.phr-devops/`; read the PAT from `ADO_PAT` only (backups written there now; `plans/` and `audit/` reserved for later phases)
 - [x] Rewrite `server/README.legacy.md` as the server README (`server/README.md`)
-- [x] Fix the final PAT scope lists (developer and admin). Draft in `server/README.md`, awaiting sign-off
+- [x] Fix the final PAT scope lists (developer and admin): in `server/README.md`, signed off 2026-12-04 by the Senior DevOps Engineer
 
 Done when: `uv run --frozen pytest` passes and `phr-devops list` works with a PAT.
 

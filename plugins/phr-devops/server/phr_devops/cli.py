@@ -1,8 +1,8 @@
 """phr-devops: read and restore PHR classic release pipelines.
 
-Commands: list, show, export (read-only) and rollback (dry run unless --apply is given).
-Release inputs come from tool arguments, not client files; the create, update and sync
-commands return with the plan/apply CLI in Phase 2.
+Read-only: list, show, export, plans, plan-show. plan-rollback saves a plan and changes
+nothing. Only `apply <plan id>` writes to Azure DevOps (it asks you to type the plan id
+unless --yes). Exit codes: 0 ok, 1 step failed/skipped or aborted, 2 config error.
 
 Environment variables (no built-in defaults for the first three):
   ADO_ORG          Azure DevOps organization (required)
@@ -17,76 +17,35 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import List
 
-from .core import backup
-from .core.ado import AdoClient, AdoError, RevisionConflict
-from .core.diff import masked, unified
+from .core.ado import AdoClient, AdoError
+from .core.diff import masked
+from .core.plans import PlanStore, mask_secret_keys
+from .core.redact import scrub
 from .core.settings import ConfigError, Settings
-from .toolsets.release import service
-from .toolsets.release.transform import Plan
+from .toolsets.release import plans
 
 
 def _client(settings: Settings) -> AdoClient:
     return AdoClient(settings.org, settings.project, settings.pat())
 
 
-def _print_plan(plan: Plan, show_diff: bool) -> None:
-    status = "ERRORS" if plan.errors else "ok"
-    print(f"\n=== {plan.mode.upper()} {plan.name}: {status}")
-    for e in plan.errors:
-        print(f"  ERROR   {e}")
-    for w in plan.warnings:
-        print(f"  WARN    {w}")
-    if plan.ok and show_diff:
-        d = unified(plan.current, plan.body, plan.name)
-        print(d if d else "  (no changes)")
+def _store(settings: Settings) -> PlanStore:
+    return PlanStore(settings.plans_dir)
 
 
-def _has_changes(plan: Plan) -> bool:
-    return plan.mode == "create" or bool(unified(plan.current, plan.body, plan.name))
+def _print_plan_text(plan) -> None:
+    print(plan.render_text())
 
 
-def _confirm(args, what: str, token: str) -> bool:
+def _confirm(args, plan) -> bool:
     if args.yes:
         return True
     try:
-        answer = input(f"\nAbout to {what}. These pipelines deploy to PRODUCTION.\nType '{token}' to continue: ")
+        answer = input(f"\nThese pipelines deploy to PRODUCTION.\nType the plan id ({plan.id}) to apply: ")
     except EOFError:
         return False
-    return answer.strip() == token
-
-
-def _apply(args, settings, ado, plans: List[Plan]) -> int:
-    todo = [p for p in plans if p.ok and _has_changes(p)]
-    blocked = [p for p in plans if not p.ok]
-    print(f"\nSummary: {len(todo)} to change, {len(plans) - len(todo) - len(blocked)} unchanged, "
-          f"{len(blocked)} with errors")
-    if not args.apply:
-        print("Dry run only. Re-run with --apply to make these changes.")
-        return 1 if blocked else 0
-    if not todo:
-        return 1 if blocked else 0
-    token = todo[0].name if len(todo) == 1 else f"APPLY {len(todo)}"
-    if not _confirm(args, f"{todo[0].mode} {', '.join(p.name for p in todo)}", token):
-        print("Aborted.")
-        return 1
-    failed = 0
-    for p in todo:
-        try:
-            res = service.apply_plan(ado, settings, p,
-                                     on_backup=lambda f: print(f"  backup: {f}"))
-            print(f"  {p.name}: done (id {res.get('id')}, revision {res.get('revision')})")
-        except RevisionConflict:
-            failed += 1
-            print(f"  {p.name}: CONFLICT - changed by someone else since plan. Re-run plan.")
-        except (AdoError, RuntimeError) as e:
-            failed += 1
-            print(f"  {p.name}: FAILED - {e}")
-            if not args.continue_on_error:
-                print("Stopping (use --continue-on-error for bulk runs).")
-                break
-    return 1 if (failed or blocked) else 0
+    return answer.strip() == plan.id
 
 
 # ---------------------------------------------------------------- commands
@@ -136,21 +95,71 @@ def cmd_export(args, settings):
     return 0
 
 
-def cmd_rollback(args, settings):
-    ado = _client(settings)
-    files = backup.list_backups(settings.backup_dir, args.name)
-    if args.list:
-        for f in files:
-            print(f)
-        return 0
-    file = Path(args.backup) if args.backup else (files[-1] if files else None)
-    if not file:
-        print(f"no backups for {args.name} in {settings.backup_dir}")
+def cmd_plans(args, settings):
+    rows = sorted(_store(settings).list(), reverse=True)
+    for plan_id, title, created in rows:
+        print(f"{plan_id}  {created}  {scrub(title, cap=200)}")
+    return 0
+
+
+def cmd_plan_show(args, settings):
+    try:
+        plan = _store(settings).load(args.id)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
         return 1
-    print(f"restoring from {file}")
-    plan = service.plan_rollback(ado, args.name, file)
-    _print_plan(plan, show_diff=not args.no_diff)
-    return _apply(args, settings, ado, [plan])
+    _print_plan_text(plan)
+    for s in plan.steps:
+        params = {k: v for k, v in s.params.items() if k != "inputs"}
+        print(f"\nStep {s.id} params ({s.kind}, inputs not shown):")
+        print(json.dumps(mask_secret_keys(params), indent=2, sort_keys=True))
+    return 0
+
+
+def cmd_plan_rollback(args, settings):
+    ado = _client(settings)
+    try:
+        plan, result = plans.plan_rollback(ado, settings, args.client, args.backup)
+    except ValueError as e:
+        print(f"error: {scrub(str(e), cap=500)}", file=sys.stderr)
+        return 1
+    print(f"plan id: {result['plan_id']}")
+    print(plan.render_text())
+    print(f"\nReview it, then run: phr-devops apply {result['plan_id']}")
+    return 0
+
+
+def cmd_apply(args, settings):
+    try:
+        plan = _store(settings).load(args.id)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    ado = _client(settings)
+    if not args.yes:
+        _print_plan_text(plan)
+    if not _confirm(args, plan):
+        print("Aborted.")
+        return 1
+    try:
+        results = plans.apply_plan_id(ado, settings, args.id,
+                                      continue_on_error=args.continue_on_error)
+    except ValueError as e:
+        print(f"error: {scrub(str(e), cap=500)}", file=sys.stderr)
+        return 1
+    bad = 0
+    for r in results:
+        line = f"  step {r['step_id']}: {r['status']}"
+        if r.get("detail"):
+            line += f" - {r['detail']}"
+        print(line)
+        backup_file = (r.get("result") or {}).get("backup")
+        if backup_file:
+            print(f"    backup: {backup_file}")
+        if r["status"] in ("failed", "skipped"):
+            bad += 1
+    print(f"\nSummary: {len(results) - bad} ok, {bad} failed or skipped")
+    return 1 if bad else 0
 
 
 # -------------------------------------------------------------------- main
@@ -179,12 +188,23 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-o", "--output", required=True)
     p.set_defaults(func=cmd_export)
 
-    p = sub.add_parser("rollback", help="restore a definition from a backup")
-    p.add_argument("name")
+    p = sub.add_parser("plans", help="list saved plans, newest first")
+    p.set_defaults(func=cmd_plans)
+
+    p = sub.add_parser("plan-show", help="show a saved plan (input values are not shown)")
+    p.add_argument("id")
+    p.set_defaults(func=cmd_plan_show)
+
+    p = sub.add_parser("plan-rollback", help="plan a restore from a backup (changes nothing)")
+    p.add_argument("client")
     p.add_argument("--backup", help="backup file (default: latest)")
-    p.add_argument("--list", action="store_true", help="list available backups")
-    write_flags(p)
-    p.set_defaults(func=cmd_rollback)
+    p.set_defaults(func=cmd_plan_rollback)
+
+    p = sub.add_parser("apply", help="apply a saved plan (writes to PRODUCTION)")
+    p.add_argument("id")
+    p.add_argument("--yes", action="store_true", help="skip the typed plan id (CI use)")
+    p.add_argument("--continue-on-error", action="store_true")
+    p.set_defaults(func=cmd_apply)
     return ap
 
 

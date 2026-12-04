@@ -243,7 +243,7 @@ Ten phases in two tracks: read-only tools first, the loader proved early in para
 - [x] Split the package into `core/` and `toolsets/release/`
 - [x] Switch to `uv`: `pyproject.toml` (`requires-python >=3.12`), `.python-version`, `uv.lock`
 - [x] Replace the `phr-release.yaml` settings file with environment variables and defaults
-- [x] Move backups and plans to `~/.phr-devops/`; read the PAT from `ADO_PAT` only
+- [x] Move backups and plans to `~/.phr-devops/`; read the PAT from `ADO_PAT` only (backups written there now; `plans/` and `audit/` reserved for later phases)
 - [x] Rewrite `server/README.legacy.md` as the server README (`server/README.md`)
 - [ ] Fix the final PAT scope lists (developer and admin). Draft in `server/README.md`, awaiting sign-off
 

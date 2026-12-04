@@ -92,3 +92,11 @@ def test_relative_home_becomes_absolute(monkeypatch, tmp_path):
     s = Settings.from_env({"PHR_DEVOPS_HOME": "rel/home"})
     assert s.home.is_absolute()
     assert s.home == (tmp_path / "rel" / "home").resolve()
+
+
+@pytest.mark.parametrize("value", ["${ADO_PAT}", "${ADO_PAT:-}", "${"])
+def test_unexpanded_placeholder_counts_as_missing(value):
+    with pytest.raises(ConfigError) as ei:
+        Settings().pat({"ADO_PAT": value})
+    assert "ADO_PAT" in str(ei.value)
+    assert "${" not in str(ei.value)

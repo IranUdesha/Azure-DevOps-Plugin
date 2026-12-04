@@ -9,6 +9,8 @@
 | ADO_PAT           | (none; needed only for Azure DevOps calls) |
 
 An empty variable counts as unset. The PAT is never stored on Settings.
+A PAT that starts with "${" also counts as unset: Claude Code passes an unexpanded
+"${ADO_PAT}" through literally when the variable is not defined.
 """
 from __future__ import annotations
 
@@ -68,6 +70,6 @@ class Settings:
     def pat(self, env: Optional[Mapping[str, str]] = None) -> str:
         env = os.environ if env is None else env
         value = env.get(PAT_ENV)
-        if not value:
+        if not value or value.startswith("${"):
             raise ConfigError(f"Environment variable {PAT_ENV} is not set (Azure DevOps PAT).")
         return value

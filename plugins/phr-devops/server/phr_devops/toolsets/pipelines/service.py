@@ -40,9 +40,10 @@ def _authorized_for_pipelines_repo(ado: Any, defn: Dict[str, Any]) -> Dict[str, 
             return {"pipelines_repo_authorized": "unknown",
                     "note": "Could not determine the project or repository id."}
         resource = f"{project_id}.{repo['id']}"
-        perms = ado.get_json(f"{ado.core}/pipelines/pipelinePermissions/repository/{resource}")
+        perms = ado.get_json(f"{ado.core}/pipelines/pipelinePermissions/repository/{resource}",
+                             {"api-version": "7.1-preview.1"})
     except AdoError as e:
-        if e.status in (403, 404):
+        if e.status in (400, 403, 404):
             return {"pipelines_repo_authorized": "unknown",
                     "note": f"Could not read pipeline permissions for {PIPELINES_REPO} (HTTP {e.status})."}
         raise

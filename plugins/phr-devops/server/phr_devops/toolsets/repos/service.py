@@ -21,20 +21,26 @@ def show_repo(ado: Any, name: str, full: bool = False) -> Dict[str, Any]:
             raise ValueError(f"Repository {name} not found") from None
         raise
     repo_id = repo.get("id")
-    refs = ado.get_paged(f"{ado.core}/git/repositories/{repo_id}/refs", {"filter": "heads/"})
-    prefix = "refs/heads/"
-    branches = sorted(r["name"][len(prefix):] for r in refs
-                      if str(r.get("name", "")).startswith(prefix))
+    disabled = bool(repo.get("isDisabled", False))
+    branches: list = []
+    if not disabled:
+        refs = ado.get_paged(f"{ado.core}/git/repositories/{repo_id}/refs", {"filter": "heads/"})
+        prefix = "refs/heads/"
+        branches = sorted(r["name"][len(prefix):] for r in refs
+                          if str(r.get("name", "")).startswith(prefix))
     out: Dict[str, Any] = {
         "id": repo_id,
         "name": repo.get("name", name),
         "defaultBranch": repo.get("defaultBranch"),
         "size": repo.get("size"),
-        "isDisabled": bool(repo.get("isDisabled", False)),
+        "isDisabled": disabled,
         "webUrl": repo.get("webUrl"),
         "branches": branches,
         "has_main": DEFAULT_BRANCH in branches,
     }
+    if disabled:
+        out["branches_note"] = "repository is disabled"
+        out["has_main"] = None
     if full:
         out["raw"] = masked(repo)
     return out

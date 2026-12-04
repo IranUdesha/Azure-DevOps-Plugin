@@ -54,3 +54,10 @@ def test_other_error_propagates():
 
 def test_full_has_raw():
     assert service.show_repo(_ado(), "ril", full=True)["raw"]["id"] == "r1"
+
+
+def test_disabled_repo_skips_refs():
+    ado = FakeAdo({f"{CORE}/git/repositories/PHR-OFF": {"id": "r2", "name": "PHR-OFF", "isDisabled": True}})
+    out = service.show_repo(ado, "off")  # get_paged would KeyError if called
+    assert out["branches"] == [] and out["branches_note"] == "repository is disabled"
+    assert out["isDisabled"] is True

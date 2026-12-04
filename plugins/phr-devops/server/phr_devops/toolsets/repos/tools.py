@@ -12,6 +12,6 @@ def register(mcp: MCPServer) -> None:
 
     @mcp.tool()
     def repo_show(client: str, full: bool = False) -> Dict[str, Any]:
-        """Show a client Git repository (PHR-<CODE>): id, default branch, size, disabled flag, web URL, branches and whether `main` exists. Read-only. Set full=true to include the masked raw repository JSON."""
+        """Show a client Git repository (PHR-<CODE>): id, default branch, size, disabled flag, web URL, branches and whether `main` exists. Read-only. Set full=true to include the raw (secret values masked) repository JSON."""
         s = get_settings()
         return run_tool(service.show_repo, get_ado(s), client, full)

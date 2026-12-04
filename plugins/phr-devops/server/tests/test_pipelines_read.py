@@ -13,9 +13,10 @@ class FakeAdo:
     core = CORE
 
     def __init__(self, json, paged):
-        self.json, self.paged = json, paged
+        self.json, self.paged, self.calls = json, paged, []
 
     def get_json(self, url, params=None):
+        self.calls.append((url, params))
         v = self.json.get(url)
         if v is None:
             raise AdoError(404, "nope", url)
@@ -65,7 +66,7 @@ def test_not_authorized():
     assert out["pipelines_repo_authorized"] is False
 
 
-@pytest.mark.parametrize("status", [403, 404])
+@pytest.mark.parametrize("status", [400, 403, 404])
 def test_unknown_on_forbidden(status):
     out = service.show_ci(_ado(AdoError(status, "x")), "ril")
     assert out["pipelines_repo_authorized"] == "unknown" and out["note"]
@@ -82,3 +83,9 @@ def test_multiple_matches():
                               {"id": 2, "name": "phr-ril", "path": "\\b"}]})
     with pytest.raises(ValueError, match="2 CI build definitions"):
         service.show_ci(ado, "PHR-RIL")
+
+
+def test_permissions_call_uses_preview_api_version():
+    ado = _ado({"allPipelines": {"authorized": True}})
+    service.show_ci(ado, "ril")
+    assert [p for u, p in ado.calls if u == PERM] == [{"api-version": "7.1-preview.1"}]

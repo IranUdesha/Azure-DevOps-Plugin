@@ -1,6 +1,13 @@
 """phr-devops: plan/apply for PHR classic release pipelines.
 
 Every write command is a dry run unless --apply is given.
+
+Environment variables:
+  ADO_PAT          Azure DevOps personal access token (required for any Azure DevOps call)
+  ADO_ORG          organization (default PeoplesHR)
+  ADO_PROJECT      project (default Production-Customizations)
+  PHR_TEMPLATE     template release definition (default PHR-ABC)
+  PHR_DEVOPS_HOME  runtime data folder: backups, plans, audit (default ~/.phr-devops)
 """
 from __future__ import annotations
 
@@ -10,11 +17,13 @@ import sys
 from pathlib import Path
 from typing import List
 
-from . import backup, service
-from .ado import AdoClient, AdoError, RevisionConflict
-from .config import ConfigError, Settings, client_files, load_client
-from .diff import masked, unified
-from .transform import Plan
+from .core import backup
+from .core.ado import AdoClient, AdoError, RevisionConflict
+from .core.diff import masked, unified
+from .core.settings import ConfigError, Settings
+from .toolsets.release import service
+from .toolsets.release.client_config import client_files, load_client
+from .toolsets.release.transform import Plan
 
 
 def _client(settings: Settings) -> AdoClient:
@@ -78,9 +87,9 @@ def _apply(args, settings, ado, plans: List[Plan]) -> int:
     return 1 if (failed or blocked) else 0
 
 
-def _client_paths(args, settings) -> List[Path]:
+def _client_paths(args) -> List[Path]:
     if getattr(args, "all", False):
-        return client_files(settings)
+        return client_files(args.clients_dir)
     return [Path(p) for p in args.clients]
 
 
@@ -153,7 +162,7 @@ def cmd_update(args, settings):
 
 def cmd_sync(args, settings):
     ado = _client(settings)
-    paths = _client_paths(args, settings)
+    paths = _client_paths(args)
     if not paths:
         print("no client configs selected (pass files or --all)")
         return 1
@@ -192,8 +201,8 @@ def cmd_rollback(args, settings):
 
 # -------------------------------------------------------------------- main
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(prog="phr-devops", description=__doc__)
-    ap.add_argument("--settings", type=Path, default=None, help="settings file (default phr-release.yaml)")
+    ap = argparse.ArgumentParser(prog="phr-devops", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def write_flags(p):
@@ -229,7 +238,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("sync", help="push template structure to client pipeline(s), keeping client values")
     p.add_argument("clients", nargs="*")
-    p.add_argument("--all", action="store_true", help="every YAML in clients_dir")
+    p.add_argument("--all", action="store_true", help="every YAML in --clients-dir")
+    p.add_argument("--clients-dir", type=Path, default=Path("clients"),
+                   help="folder of client YAML used with --all (removed in Phase 2)")
     p.add_argument("--allow-stage-removal", action="store_true")
     write_flags(p)
     p.set_defaults(func=cmd_sync)
@@ -246,7 +257,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        settings = Settings.load(args.settings)
+        settings = Settings.from_env()
         return args.func(args, settings)
     except (ConfigError, AdoError) as e:
         print(f"error: {e}", file=sys.stderr)

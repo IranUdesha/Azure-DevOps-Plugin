@@ -17,7 +17,7 @@ plugins/phr-devops/
   skills/                              (Phase 6) one folder per skill, each with SKILL.md
   standards/                           (Phase 4) what a correct client looks like
   server/                              Python project (uv)
-    phr_devops/                        package; Phase 0 splits it into core/ and toolsets/
+    phr_devops/                        package: core/ (no MCP code), toolsets/release/, cli.py
     tests/                             pytest; fixtures hold no real secrets
 pipelines/                             (Phase 7) phr-onboarding.yml
 docs/                                  PLAN.md, diagrams/
@@ -27,7 +27,7 @@ docs/                                  PLAN.md, diagrams/
 
 - Work one phase at a time from `docs/PLAN.md`. Start in plan mode and show the plan before editing files.
 - One branch per phase (e.g. `phase-0-foundations`), small commits, PR to `main`. Never push to `main` directly.
-- Run the tests after every change: `cd plugins/phr-devops/server && uv run pytest` (`uv run --frozen pytest` once `uv.lock` exists).
+- Run the tests after every change: `cd plugins/phr-devops/server && uv run --frozen pytest`.
 - Tick the phase checklist in `docs/PLAN.md` as items are finished.
 - Before committing plugin or marketplace changes, run `claude plugin validate .` from the repo root.
 
@@ -47,9 +47,10 @@ docs/                                  PLAN.md, diagrams/
 
 ## Current state (2026-12-04)
 
-- The old `phr-release-tool` code now lives in `plugins/phr-devops/server/phr_devops/` as one flat package, renamed from `phr_release`. The CLI is `phr-devops`. 21 tests pass.
-- `tests/fixtures/client_example.yaml` keeps the old YAML-based tests working until Phase 2 removes client YAML.
-- Remaining Phase 0 work: split into `core/` + `toolsets/release/`; `uv` (`.python-version` 3.12, `requires-python >=3.12`, `uv.lock`); replace the `phr-release.yaml` settings file with environment variables and defaults; move backups to `~/.phr-devops/`; rewrite `server/README.legacy.md`; confirm PAT scope lists.
+- Branch `phase-0-foundations`: the server runs with `uv` (Python 3.12, `uv.lock`) and is split into `phr_devops/core/` (ado, backup, diff, settings) and `phr_devops/toolsets/release/` (client_config, transform, service); `cli.py` stays at the top. The CLI is `phr-devops`. 42 tests pass.
+- Settings come from environment variables only: `ADO_PAT`, `ADO_ORG`, `ADO_PROJECT`, `PHR_TEMPLATE`, `PHR_DEVOPS_HOME` (default `~/.phr-devops`; backups go to `<home>/backups/`). See `plugins/phr-devops/server/README.md`.
+- `tests/fixtures/client_example.yaml` and the CLI's `--clients-dir` keep the old YAML-based flow working until Phase 2 removes client YAML.
+- Remaining Phase 0 work: create the GitHub repo and push; sign off the draft PAT scope lists in the server README (two open questions there); confirm `phr-devops list` with a real PAT.
 - `phr-release-tool/` at the repo root holds the old local files (`.env`, `backups/`, `clients/`, `.venv`). It is git-ignored and will be deleted. **Never read from it or commit it.**
 
 ## Domain facts

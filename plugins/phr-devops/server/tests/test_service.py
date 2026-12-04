@@ -2,8 +2,9 @@
 import json
 from pathlib import Path
 
-from phr_devops import service
-from phr_devops.config import Settings, load_client
+from phr_devops.toolsets.release import service
+from phr_devops.core.settings import Settings
+from phr_devops.toolsets.release.client_config import load_client
 
 FIXTURE = Path(__file__).parent / "fixtures" / "PHR-ABC.json"
 
@@ -46,7 +47,7 @@ class FakeAdo:
 def test_create_then_sync_roundtrip(tmp_path, monkeypatch):
     for k, v in {"PHR_XYZ_DB_USER_PW": "a", "PHR_XYZ_DAB_DB_USER_PW": "b", "PHR_XYZ_API_KEY": "c"}.items():
         monkeypatch.setenv(k, v)
-    settings = Settings(backup_dir=tmp_path / "bk")
+    settings = Settings(home=tmp_path / "home")
     ado = FakeAdo()
     cfg = load_client(Path(__file__).parent / "fixtures" / "client_example.yaml")
 
@@ -69,15 +70,15 @@ def test_create_then_sync_roundtrip(tmp_path, monkeypatch):
     assert plan.ok, plan.errors
     service.apply_plan(ado, settings, plan)
     assert ado.puts[-1]["id"] == 77
-    assert list((tmp_path / "bk" / "PHR-XYZ").glob("*.json"))      # backup written
+    assert list((tmp_path / "home" / "backups" / "PHR-XYZ").glob("*.json"))      # backup written
 
-    backup_file = next((tmp_path / "bk" / "PHR-XYZ").glob("*.json"))
+    backup_file = next((tmp_path / "home" / "backups" / "PHR-XYZ").glob("*.json"))
     rb = service.plan_rollback(ado, "PHR-XYZ", backup_file)
     assert rb.body["revision"] == ado.defs["PHR-XYZ"]["revision"]
 
 
 def test_sync_refuses_template_itself(tmp_path):
-    settings = Settings(backup_dir=tmp_path)
+    settings = Settings(home=tmp_path / "home")
     cfg = load_client(Path(__file__).parent / "fixtures" / "client_example.yaml")
     cfg.name = "PHR-ABC"
     assert not service.plan_sync(FakeAdo(), settings, cfg).ok

@@ -4,9 +4,10 @@ from pathlib import Path
 
 import pytest
 
-from phr_devops.config import ClientConfig, ConfigError, StageApprovals, load_client
-from phr_devops.diff import unified
-from phr_devops.transform import Context, primary_alias, render
+from phr_devops.core.settings import ConfigError
+from phr_devops.toolsets.release.client_config import ClientConfig, StageApprovals, load_client
+from phr_devops.core.diff import unified
+from phr_devops.toolsets.release.transform import Context, primary_alias, render
 
 FIXTURE = Path(__file__).parent / "fixtures" / "PHR-ABC.json"
 SECRETS = {"db_user_pw": "s3cret", "dab_db_user_pw": "dabpw", "api_key": "k"}

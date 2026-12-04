@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-from .config import ClientConfig
+from .client_config import ClientConfig
 
 # Azure DevOps enums: the REST API returns names ("artifact"), UI exports use numbers (4).
 DEPLOYMENT_GROUP_PHASE = (4, "machinegroupbaseddeployment")

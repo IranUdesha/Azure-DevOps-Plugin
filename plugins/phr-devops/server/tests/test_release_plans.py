@@ -119,7 +119,7 @@ VARS = {"client_name": "zztest", "site_name": "zztest.peopleshr.com", "port": 40
 
 def inputs(client="zztest", **kw):
     d = {"client": client, "secrets": ["db_user_pw", "dab_db_user_pw", "api_key"],
-         "trigger_branch": "main", "variables": dict(VARS)}
+         "trigger_branch": "main", "variables": dict(VARS), "deployment_group": 480}
     d.update(kw)
     return d
 
@@ -241,7 +241,9 @@ def test_sync_plan_apply_backup_before_put_and_rerun_unchanged(ado, settings):
     [step] = plan.steps
     assert step.kind == "ensure_release_synced" and step.target == "PHR-ZZTEST"
     assert set(step.params) == {"client", "org", "project", "template", "inputs", "allow_stage_removal",
-                                "template_revision", "target_revision", "body_hash"}
+                                "template_revision", "target_revision", "body_hash", "changes"}
+    assert step.params["changes"] == ["stage Deploy DB: task New template step added"]
+    assert res["steps"][0]["changes"] == step.params["changes"]
     assert step.params["template_revision"] == 141 and step.params["target_revision"] == 1
     assert "task New template step added" in step.summary and "1 change" in step.summary
     assert plan.title == "Release sync: 1 client(s)"
@@ -422,7 +424,7 @@ def test_update_plan_apply_and_rerun(ado, settings):
     [step] = plan.steps
     assert step.kind == "ensure_release_updated"
     assert set(step.params) == {"client", "org", "project", "template", "inputs",
-                                "target_revision", "body_hash"}
+                                "target_revision", "body_hash", "changes"}
     assert "variable port changed" in step.summary and "4020" not in step.summary
     out = plans.apply_plan_id(ado, settings, res["plan_id"])
     assert out[0]["status"] == "changed" and Path(out[0]["result"]["backup"]).is_file()
@@ -456,7 +458,7 @@ def test_rollback_newest_backup_apply_and_rerun(ado, settings):
     [step] = plan.steps
     assert step.kind == "ensure_release_restored"
     assert set(step.params) == {"client", "org", "project", "template", "backup_file",
-                                "backup_sha256", "target_revision", "body_hash"}
+                                "backup_sha256", "target_revision", "body_hash", "changes"}
     assert step.params["backup_file"] == str(bfile.resolve())
     assert "task New template step removed" in step.summary
     out = plans.apply_plan_id(ado, settings, res["plan_id"])
@@ -535,9 +537,13 @@ def test_update_with_approvals_is_idempotent(ado, settings):
     assert res2["steps"] == [] and res2["unchanged"] == ["PHR-ZZTEST"]
     again = plans.apply_plan_id(ado, settings, res["plan_id"])
     assert [r["status"] for r in again] == ["unchanged"] and len(ado.puts) == 1
-    # a different approver order is a change
+    # mode all (any order): a different approver order is NOT a change
     swapped = {"client": "zztest", "approvals": {"Deploy DB": {"pre": ["lead@example.com", "dba@example.com"]}}}
-    assert plans.plan_update(ado, settings, swapped)[1]["steps"]
+    assert plans.plan_update(ado, settings, swapped)[1]["steps"] == []
+    # mode sequence: the order is part of the definition
+    seq = {"client": "zztest", "approvals": {"Deploy DB": {"pre": ["lead@example.com", "dba@example.com"],
+                                                           "mode": "sequence"}}}
+    assert plans.plan_update(ado, settings, seq)[1]["steps"]
 
 
 def test_sync_and_rollback_put_the_right_id(ado, tmp_path):
@@ -688,3 +694,116 @@ def test_sync_warns_without_own_trigger_and_not_about_existing_secrets(ado, sett
     w = res["warnings"]["PHR-ZZTEST"]
     assert any("no trigger branch of its own" in x for x in w)
     assert not any("will be converted to a SECRET" in x for x in w)
+
+
+# ------------------------------------------------- final review fixes (I1, I3, I4, guard)
+def test_plan_create_refuses_without_deployment_group(ado, settings):
+    bad = inputs()
+    del bad["deployment_group"]
+    with pytest.raises(ValueError, match="explicit deployment_group") as ei:
+        plans.plan_create(ado, settings, bad)
+    assert "template's deployment group" in str(ei.value)
+    assert not settings.plans_dir.exists() or not list(settings.plans_dir.glob("*.json"))
+    for blank in ("", "   "):
+        with pytest.raises(ValueError, match="explicit deployment_group"):
+            plans.plan_create(ado, settings, inputs(deployment_group=blank))
+
+
+@pytest.mark.parametrize("dg", [0, "0", -3, " -1 "])
+def test_plan_create_refuses_non_positive_deployment_group(ado, settings, dg):
+    """0 would be falsy in render and silently keep the template's deployment group."""
+    with pytest.raises(ValueError, match="positive id"):
+        plans.plan_create(ado, settings, inputs(deployment_group=dg))
+    assert not settings.plans_dir.exists() or not list(settings.plans_dir.glob("*.json"))
+
+
+def test_create_step_without_deployment_group_fails_at_apply(ado, settings):
+    """A hand-edited plan that drops deployment_group is refused at apply (re-render)."""
+    plan, res = plans.plan_create(ado, settings, inputs())
+    p = PlanStore(settings.plans_dir).load(res["plan_id"])
+    del p.steps[0].params["inputs"]["deployment_group"]
+    (settings.plans_dir / f"{p.id}.json").write_text(json.dumps(p.to_dict()), encoding="utf-8")
+    out = plans.apply_plan_id(ado, settings, res["plan_id"])
+    assert out[0]["status"] == "failed" and "explicit deployment_group" in out[0]["detail"]
+    assert not ado.posts
+
+
+def test_plan_create_warns_about_template_server_names(ado, settings):
+    ado.defs["PHR-ABC"]["variables"]["job_server_name"] = {"value": "abc-job01"}
+    variables = {k: v for k, v in VARS.items() if k != "job_server_name"}
+    _plan, res = plans.plan_create(ado, settings, inputs(variables=variables))
+    w = [x for x in res["warnings"]["PHR-ZZTEST"] if "machine-tag" in x]
+    assert w and "job_server_name" in w[0] and "abc-job01" not in w[0]
+    _plan, res = plans.plan_create(ado, settings, inputs())
+    assert not any("machine-tag" in x for x in res["warnings"].get("PHR-ZZTEST", []))
+
+
+@pytest.mark.parametrize("target", [123, None, ["PHR-ZZTEST"], " "])
+def test_guard_refuses_non_string_target_cleanly(settings, target):
+    with pytest.raises(PermissionError, match="not a client name"):
+        plans._guard(settings, target)
+
+
+def test_apply_with_non_string_target_fails_cleanly(ado, settings):
+    plan, res = plans.plan_create(ado, settings, inputs())
+    raw = json.loads(plan_file(settings, res["plan_id"]))
+    raw["steps"][0]["target"] = 123
+    (settings.plans_dir / f"{res['plan_id']}.json").write_text(json.dumps(raw), encoding="utf-8")
+    out = plans.apply_plan_id(ado, settings, res["plan_id"])
+    assert out[0]["status"] == "failed" and not ado.posts
+
+
+def test_canon_ignores_server_order_of_same_rank_approvers_and_null_count():
+    def body(order, count):
+        appr = [{"rank": 1, "isAutomated": False, "isNotificationOn": False, "id": i,
+                 "approver": {"id": a, "displayName": a.upper()}} for i, a in enumerate(order, 1)]
+        return {"name": "PHR-X", "environments": [{"name": "S", "preDeployApprovals": {
+            "approvals": appr, "approvalOptions": {"requiredApproverCount": count}}}]}
+    sent = body(["id-a", "id-b"], 0)
+    back = body(["id-b", "id-a"], None)
+    assert plans.describe_changes(back, sent) == []
+    assert plans.body_hash(back) == plans.body_hash(sent)
+    # the sent body itself is not changed by hashing (canon runs on a copy)
+    plans.body_hash(sent)
+    assert sent["environments"][0]["preDeployApprovals"]["approvals"][0]["approver"]["displayName"] == "ID-A"
+    assert sent["environments"][0]["preDeployApprovals"]["approvalOptions"]["requiredApproverCount"] == 0
+    # a different required count is still a change
+    assert plans.describe_changes(body(["id-a", "id-b"], 1), sent)
+
+
+def test_update_any_mode_is_idempotent(ado, settings):
+    created(ado, settings)
+    appr = {"client": "zztest", "approvals": {"Deploy DB": {"pre": ["dba@example.com", "lead@example.com"],
+                                                            "mode": "any"}}}
+    _p, res = plans.plan_update(ado, settings, appr)
+    assert plans.apply_plan_id(ado, settings, res["plan_id"])[0]["status"] == "changed"
+    stored = ado.find_release_definition("PHR-ZZTEST")["environments"][0]["preDeployApprovals"]
+    assert [a["rank"] for a in stored["approvals"]] == [1, 1]
+    assert stored["approvalOptions"]["requiredApproverCount"] == 1
+    # the server returns same-rank approvers in another order: still unchanged
+    stored["approvals"].reverse()
+    ado.defs["PHR-ZZTEST"]["environments"][0]["preDeployApprovals"] = stored
+    assert plans.plan_update(ado, settings, appr)[1]["steps"] == []
+
+
+def test_sync_summary_names_stage_settings_that_change(ado, settings):
+    created(ado, settings)
+    live = ado.defs["PHR-ZZTEST"]
+    db = live["environments"][0]
+    db["variables"] = {"site_port": {"value": "8443"},
+                       "stage_pw": {"value": SECRET_VALUE, "isSecret": True}}
+    db.setdefault("environmentOptions", {})["badgeEnabled"] = True
+    live["variableGroups"] = [55]
+    _p, res = plans.plan_sync(ado, settings, ["zztest"], False, False)
+    [step] = res["steps"]
+    changes = step["changes"]
+    assert "stage Deploy DB: variable site_port removed" in changes
+    assert "stage Deploy DB: variable stage_pw removed" in changes
+    assert "stage Deploy DB: environmentOptions.badgeEnabled changed" in changes
+    assert "variableGroups [55] -> []" in changes
+    assert not any("settings changed" in c for c in changes)
+    from phr_devops.toolsets.core_tools.tools import _show_plan
+    shown = _show_plan(settings, res["plan_id"])
+    assert shown["steps"][0]["params"]["changes"] == changes
+    text = json.dumps(res) + plan_file(settings, res["plan_id"]) + json.dumps(shown)
+    assert "8443" not in text and SECRET_VALUE not in text

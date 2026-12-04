@@ -24,7 +24,8 @@ INSTRUCTIONS = (
     "*_plan_* tools change nothing: a plan tool only reads Azure DevOps and saves a plan. "
     "apply is the only tool that changes PRODUCTION: show the plan to the user first and "
     "call apply only after the user explicitly approves that plan id in the conversation, "
-    "with confirm repeating the plan id. Secrets are never accepted as values: give secret "
+    "with confirm repeating the plan id. confirm must come from the user typing the plan id "
+    "in the conversation; never fill it in on your own. Secrets are never accepted as values: give secret "
     "names only; their values are set in Azure DevOps. Clients may be named RIL, ril or PHR-RIL."
 )
 

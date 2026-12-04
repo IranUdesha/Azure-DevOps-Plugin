@@ -221,11 +221,25 @@ def build_variables(base_vars: Dict[str, Any], cfg: ClientConfig, ctx: Context, 
 
 
 # ------------------------------------------------------------------- approvals
-def _approval_block(emails: List[str], ctx: Context) -> List[Dict[str, Any]]:
+# Azure DevOps REST 7.1: approvers with the same rank approve in parallel ("Same rank
+# denotes parallel approval", ReleaseApproval.rank); ranks 1..n approve in sequence.
+# ApprovalOptions.requiredApproverCount: "'0' means all approvals required".
+# So: all (any order) = every rank 1, count 0; any (any one user) = every rank 1,
+# count 1; sequence = ranks 1..n, count 0. isNotificationOn is False, as for the
+# manual approver in the REST 7.1 GET sample (the fixture has automated steps only);
+# approver e-mails come from project notification subscriptions.
+def _approval_block(emails: List[str], ctx: Context, mode: str = "all") -> List[Dict[str, Any]]:
     if not emails:
         return [{"rank": 1, "isAutomated": True, "isNotificationOn": False, "id": 0}]
-    return [{"rank": i + 1, "isAutomated": False, "isNotificationOn": True, "id": 0,
+    return [{"rank": i + 1 if mode == "sequence" else 1, "isAutomated": False,
+             "isNotificationOn": False, "id": 0,
              "approver": {"id": ctx.approver_ids[e]}} for i, e in enumerate(emails)]
+
+
+def _required_approver_count(emails: List[str], mode: str) -> Optional[int]:
+    if not emails:
+        return None        # automated: as Azure DevOps returns it (fixture)
+    return 1 if mode == "any" else 0
 
 
 def apply_approvals(d, cfg: ClientConfig, ctx: Context, keep_from: Optional[Dict[str, Any]]) -> List[str]:
@@ -241,14 +255,55 @@ def apply_approvals(d, cfg: ClientConfig, ctx: Context, keep_from: Optional[Dict
             emails = getattr(sa, kind) if sa else None
             if emails is not None:
                 block = env.setdefault(key, {"approvals": [], "approvalOptions": {}})
-                block["approvals"] = _approval_block(emails, ctx)
+                block["approvals"] = _approval_block(emails, ctx, sa.mode)
                 opts = block.setdefault("approvalOptions", {}) or {}
-                opts["requiredApproverCount"] = 1 if (sa.mode == "any" and emails) else None
+                opts["requiredApproverCount"] = _required_approver_count(emails, sa.mode)
                 block["approvalOptions"] = opts
             elif name in keep_envs:
                 # Not managed by config: keep what the client pipeline already has.
                 env[key] = copy.deepcopy(keep_envs[name].get(key))
     return errors
+
+
+# ------------------------------------------------------ template's deployment target
+def machine_tag_variables(d: Dict[str, Any]) -> List[str]:
+    """Names of the variables used as machine tags ``$(name)`` in deployment-group phases."""
+    out: List[str] = []
+    for _env, ph in _phases(d):
+        if not _is_deployment_group_phase(ph):
+            continue
+        for tag in (ph.get("deploymentInput") or {}).get("tags") or []:
+            for ref in VAR_REF.findall(str(tag)):
+                if ref not in out:
+                    out.append(ref)
+    return out
+
+
+def template_target_warnings(template: Dict[str, Any], d: Dict[str, Any], ctx: Context) -> List[str]:
+    """Create: warn (names only) when the new pipeline would deploy to the template's
+    machines: machine-tag variables that keep the template's value, or the template's
+    deployment group."""
+    warnings: List[str] = []
+    tvars = {k.lower(): v for k, v in (template.get("variables") or {}).items()}
+    dvars = {k.lower(): v for k, v in (d.get("variables") or {}).items()}
+    same = []
+    for ref in machine_tag_variables(d):
+        t, n = tvars.get(ref.lower()), dvars.get(ref.lower())
+        if not isinstance(t, dict) or not isinstance(n, dict) or t.get("isSecret") or n.get("isSecret"):
+            continue
+        value = str(t.get("value") or "").strip()
+        if value and str(n.get("value") or "").strip() == value:
+            same.append(ref)
+    if same:
+        warnings.append(f"machine-tag variable(s) {same} keep the template's value: this pipeline "
+                        f"would deploy to the template's ({ctx.template_name}) servers; pass the "
+                        "client's server names in variables")
+    tqueues = {(ph.get("deploymentInput") or {}).get("queueId") for _e, ph in _phases(template)
+               if _is_deployment_group_phase(ph)} - {None}
+    if ctx.deployment_group_id is not None and ctx.deployment_group_id in tqueues:
+        warnings.append(f"deployment group {ctx.deployment_group_id} is the template's "
+                        f"({ctx.template_name}) deployment group")
+    return warnings
 
 
 # -------------------------------------------------------------------- validate
@@ -328,6 +383,8 @@ def render(base: Dict[str, Any], cfg: ClientConfig, ctx: Context, mode: Mode,
     d["variables"], w, e = build_variables(base.get("variables") or {}, cfg, ctx, mode, existing)
     plan.warnings += w
     plan.errors += e
+    if mode == "create":
+        plan.warnings += template_target_warnings(base, d, ctx)
 
     # variable groups
     for stage in cfg.variable_groups:

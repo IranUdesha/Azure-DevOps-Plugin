@@ -305,6 +305,20 @@ def test_apply_write_guard_refuses_whole_plan(srv, monkeypatch, target, why):
     assert "write guard" in msg and target in msg and why in msg and "nothing was applied" in msg
 
 
+@pytest.mark.parametrize("target", [123, None])
+def test_apply_non_string_target_is_a_clean_refusal(srv, monkeypatch, target):
+    """A hand-edited plan file with a non-string target: a write-guard refusal, not an
+    unmapped exception, and nothing is applied."""
+    plan_id = _save_plan(["PHR-ZZTEST"])
+    path = Settings.from_env().plans_dir / f"{plan_id}.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["steps"][0]["target"] = target
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    monkeypatch.setattr(release_plans, "apply_plan_id", lambda *a, **k: pytest.fail("must not apply"))
+    msg = _err(srv, "apply", {"plan_id": plan_id, "confirm": plan_id})
+    assert "write guard" in msg and "not a client name" in msg and "nothing was applied" in msg
+
+
 def test_apply_unknown_plan(srv, monkeypatch):
     monkeypatch.setattr(release_plans, "apply_plan_id", lambda *a, **k: pytest.fail("must not apply"))
     pid = "20261204-000000-000000"
@@ -358,4 +372,11 @@ def test_instructions_state_the_apply_rule():
     assert "apply is the only tool that changes PRODUCTION" in text
     assert "explicitly approves that plan id" in text
     assert "never accepted as values" in text
+    assert "confirm must come from the user typing the plan id" in text
     assert "no write tools" not in text
+
+
+def test_create_docstring_requires_deployment_group():
+    tools = {t.name: t.description or "" for t in anyio.run(server.build_server().list_tools)}
+    assert "deployment_group" in tools["release_plan_create"]
+    assert "refused" in tools["release_plan_create"]

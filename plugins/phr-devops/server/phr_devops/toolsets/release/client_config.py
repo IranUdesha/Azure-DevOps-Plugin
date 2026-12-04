@@ -9,11 +9,16 @@ from ...core.naming import client_name
 from ...core.redact import SECRET_NAME_STRICT
 
 
+# Approval order, as in the Azure DevOps UI: all = "Any order", any = "Any one user",
+# sequence = "In sequence".
+APPROVAL_MODES = ("all", "any", "sequence")
+
+
 @dataclass
 class StageApprovals:
     pre: Optional[List[str]] = None   # None = not managed by config; [] = automated
     post: Optional[List[str]] = None
-    mode: str = "all"                 # all | any
+    mode: str = "all"                 # all (any order) | any (any one user) | sequence (in order)
 
 
 @dataclass
@@ -55,8 +60,10 @@ def _build_approvals(approvals: Optional[Mapping[str, Any]]) -> Dict[str, StageA
         if unknown:
             raise ValueError(f"approvals.{stage}: unknown keys {sorted(unknown)} (allowed: pre, post, mode)")
         mode = str(a.get("mode", "all")).lower()
-        if mode not in ("all", "any"):
-            raise ValueError(f"approvals.{stage}.mode must be 'all' or 'any', got {a.get('mode')!r}")
+        if mode not in APPROVAL_MODES:
+            raise ValueError(f"approvals.{stage}.mode must be one of {list(APPROVAL_MODES)} "
+                             f"(all: every approver, any order; any: any one approver; "
+                             f"sequence: every approver, in the listed order), got {a.get('mode')!r}")
         out[str(stage)] = StageApprovals(
             pre=None if a.get("pre") is None else _email_list(a["pre"], f"approvals.{stage}.pre"),
             post=None if a.get("post") is None else _email_list(a["post"], f"approvals.{stage}.post"),
@@ -124,6 +131,11 @@ def make_client_config(client: str, *, ci_definition: Optional[str] = None, path
     dg = deployment_group
     if isinstance(dg, bool) or (dg is not None and not isinstance(dg, (int, str))):
         raise ValueError(f"deployment_group must be a name or an integer id, got {dg!r}")
+    if isinstance(dg, str):
+        dg = dg.strip() or None
+    if isinstance(dg, int) or (isinstance(dg, str) and dg.lstrip("-").isdigit()):
+        if int(dg) <= 0:
+            raise ValueError(f"deployment_group must be a positive id or a name, got {deployment_group!r}")
     for label, val in (("ci_definition", ci_definition), ("path", path), ("trigger_branch", trigger_branch)):
         if val is not None and not isinstance(val, str):
             raise ValueError(f"{label} must be a string, got {val!r}")

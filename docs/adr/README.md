@@ -21,6 +21,7 @@ Each record explains one decision: its context, what was chosen, the alternative
 | [ADR-0013](0013-plan-apply-idempotent-writes.md) | Make every change plan-first, idempotent and backed up | Accepted |
 | [ADR-0014](0014-azure-devops-target-from-environment.md) | Take the Azure DevOps target only from environment variables | Accepted |
 | [ADR-0015](0015-saved-plans-and-write-guard.md) | Save release plans as inputs and a hash, and guard writes by target | Accepted |
+| [ADR-0016](0016-sync-scope-approval-modes-and-cli-guard.md) | What sync replaces, approval modes, and how the CLI applies the write guard | Accepted |
 
 ## Pinned for later (not yet decided)
 

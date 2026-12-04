@@ -52,6 +52,9 @@ CLIENT_RE = re.compile(r"^PHR-")
 INPUT_KEYS = frozenset({"client", "ci_definition", "path", "deployment_group", "trigger_branch",
                         "variables", "secrets", "approvals", "variable_groups"})
 _TARGET_KEYS = ("org", "project", "template")
+NO_DEPLOYMENT_GROUP = ("{name}: create needs an explicit deployment_group (a name or id). Without one "
+                       "the new pipeline would deploy to the template's deployment group and servers; "
+                       "nothing was planned")
 # Stale-check keys every step of a kind must carry; a missing one fails the step (closed).
 REQUIRED_PARAMS: Dict[str, Tuple[str, ...]] = {
     CREATE: ("client", *_TARGET_KEYS, "inputs", "template_revision", "body_hash"),
@@ -62,10 +65,21 @@ REQUIRED_PARAMS: Dict[str, Tuple[str, ...]] = {
 
 
 # ------------------------------------------------------------------- helpers
+def _approval_sort_key(a: Any) -> Tuple[int, str, str]:
+    if not isinstance(a, dict):
+        return (0, "", json.dumps(a, sort_keys=True, default=str))
+    rank = a.get("rank")
+    return (rank if isinstance(rank, int) else 0, str(a.get("approver") or ""),
+            json.dumps(a, sort_keys=True, default=str))
+
+
 def _canon_approvals(d: Any) -> Any:
-    """Drop server-assigned approval ids and reduce each approver to its id, so a
-    definition read back from Azure DevOps compares equal to the body that was sent
-    (the server assigns ids to new approvals and expands the approver identity)."""
+    """Make approval blocks comparable, so a definition read back from Azure DevOps
+    compares equal to the body that was sent: drop server-assigned approval ids,
+    reduce each approver to its id, sort approvals by (rank, approver id) (approvers
+    of the same rank approve in parallel and may come back in any order), and treat
+    ``requiredApproverCount`` null as 0 ("0 means all approvals required").
+    Mutates ``d``: call it on a copy."""
     if not isinstance(d, dict):
         return d
     for env in d.get("environments") or []:
@@ -85,7 +99,10 @@ def _canon_approvals(d: Any) -> Any:
                     ap = a["approver"]
                     c["approver"] = ap.get("id") if isinstance(ap, dict) else ap
                 out.append(c)
-            block["approvals"] = out
+            block["approvals"] = sorted(out, key=_approval_sort_key)
+            opts = block.get("approvalOptions")
+            if isinstance(opts, dict) and opts.get("requiredApproverCount") is None:
+                opts["requiredApproverCount"] = 0
     return d
 
 
@@ -106,7 +123,10 @@ def _file_sha256(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def _guard(settings: Settings, name: str) -> None:
+def _guard(settings: Settings, name: Any) -> None:
+    if not isinstance(name, str) or not name.strip():
+        raise PermissionError(f"write guard: step target {name!r} is not a client name; "
+                              "the plan file is invalid, create a new plan")
     if not settings.can_write(name):
         why = (f"it is the template, never a write target (even if listed in {WRITE_TARGETS_ENV})"
                if name.strip().upper() == settings.template.strip().upper()
@@ -182,20 +202,70 @@ def describe_changes(current: Optional[Mapping[str, Any]], body: Mapping[str, An
                 task_changes.append(f"stage {n}: task {t} added")
         task_changes += [f"stage {n}: task {t} removed" for t in ta]
         out += task_changes
-        if _without_tasks(ae[n]) != _without_tasks(be[n]):
-            out.append(f"stage {n}: settings changed")
-        elif not task_changes:
+        settings_changes = _stage_setting_changes(n, ae[n], be[n])
+        out += settings_changes
+        if not task_changes and not settings_changes:
             out.append(f"stage {n}: tasks changed")
     if list(ae) != list(be) and set(ae) == set(be):
         out.append("stage order changed")
-    va, vb = a.get("variables") or {}, b.get("variables") or {}
-    out += [f"variable {k} added" for k in sorted(set(vb) - set(va))]
-    out += [f"variable {k} removed" for k in sorted(set(va) - set(vb))]
-    out += [f"variable {k} changed" for k in sorted(set(va) & set(vb)) if va[k] != vb[k]]
-    for k in sorted((set(a) | set(b)) - {"environments", "variables"}):
-        if a.get(k) != b.get(k):
-            out.append(f"{k} changed")
+    out += _variable_changes("", a.get("variables"), b.get("variables"))
+    out += _group_changes("", a.get("variableGroups"), b.get("variableGroups"))
+    out += _key_changes("", a, b, skip=("environments", "variables", "variableGroups"))
     return out or ["definition changed"]
+
+
+def _variable_changes(prefix: str, va: Any, vb: Any) -> List[str]:
+    """Variable NAMES added, removed or changed (never values)."""
+    va = va if isinstance(va, Mapping) else {}
+    vb = vb if isinstance(vb, Mapping) else {}
+    out = [f"{prefix}variable {k} added" for k in sorted(set(vb) - set(va))]
+    out += [f"{prefix}variable {k} removed" for k in sorted(set(va) - set(vb))]
+    out += [f"{prefix}variable {k} changed" for k in sorted(set(va) & set(vb)) if va[k] != vb[k]]
+    return out
+
+
+def _group_changes(prefix: str, ga: Any, gb: Any) -> List[str]:
+    """Variable group ids (ids are not secret)."""
+    if (ga or []) == (gb or []):
+        return []
+    return [f"{prefix}variableGroups {list(ga or [])} -> {list(gb or [])}"]
+
+
+def _key_changes(prefix: str, a: Mapping[str, Any], b: Mapping[str, Any],
+                 skip: Tuple[str, ...] = ()) -> List[str]:
+    """Differing keys by name, one level of sub-keys for mappings (never values)."""
+    out: List[str] = []
+    for k in sorted((set(a) | set(b)) - set(skip)):
+        x, y = a.get(k), b.get(k)
+        if x == y:
+            continue
+        if isinstance(x, Mapping) and isinstance(y, Mapping):
+            subs = sorted(s for s in set(x) | set(y) if x.get(s) != y.get(s))
+            out += [f"{prefix}{k}.{s} changed" for s in subs] or [f"{prefix}{k} changed"]
+        else:
+            out.append(f"{prefix}{k} changed")
+    return out
+
+
+def _stage_setting_changes(n: str, ea: Mapping[str, Any], eb: Mapping[str, Any]) -> List[str]:
+    """What changes in one stage apart from its task list: variable names, variable
+    groups, and the names of other differing settings (conditions, options ...)."""
+    a, b = _without_tasks(ea), _without_tasks(eb)
+    if a == b:
+        return []
+    p = f"stage {n}: "
+    out = _variable_changes(p, a.get("variables"), b.get("variables"))
+    out += _group_changes(p, a.get("variableGroups"), b.get("variableGroups"))
+    out += _key_changes(p, a, b, skip=("variables", "variableGroups", "deployPhases"))
+    pa = {ph.get("name", "?"): ph for ph in a.get("deployPhases") or []}
+    pb = {ph.get("name", "?"): ph for ph in b.get("deployPhases") or []}
+    out += [f"{p}phase {x} added" for x in pb if x not in pa]
+    out += [f"{p}phase {x} removed" for x in pa if x not in pb]
+    for x in (x for x in pb if x in pa):
+        out += _key_changes(f"{p}phase {x}: ", pa[x], pb[x])
+    if not out:
+        out.append(f"{p}settings changed")
+    return out
 
 
 def _summary(text: str) -> str:
@@ -276,6 +346,8 @@ def _render(ado: Any, settings: Settings, kind: str, params: Mapping[str, Any]) 
         if cfg.name != name:
             raise ValueError(f"plan inputs name {cfg.name}, but the step targets {name}")
         if kind == CREATE:
+            if cfg.deployment_group is None:
+                raise ValueError(NO_DEPLOYMENT_GROUP.format(name=name))
             tpl = _load_template(ado, settings)
             sp = service.plan_create(ado, settings, cfg)
             r = _Rendered(sp, template_revision=tpl.get("revision"))
@@ -344,7 +416,9 @@ def _finish(settings: Settings, mode: str, steps: List[Step], warnings: Dict[str
     result = {
         "plan_id": plan.id,
         "title": plan.title,
-        "steps": [{"id": s.id, "kind": s.kind, "target": s.target, "summary": s.summary} for s in steps],
+        "steps": [{"id": s.id, "kind": s.kind, "target": s.target, "summary": s.summary,
+                   **({"changes": s.params["changes"]} if s.params.get("changes") else {})}
+                  for s in steps],
         "warnings": {k: [scrub(w) for w in v] for k, v in warnings.items() if v},
         "unchanged": unchanged,
         "step_errors": {k: [scrub(e) for e in v] for k, v in step_errors.items()},
@@ -394,7 +468,7 @@ def plan_update(ado: Any, settings: Settings, inputs: Mapping[str, Any]) -> Tupl
     _raise_errors(name, r.plan.errors)
     if not r.changes:
         return _finish(settings, "update", [], {name: r.plan.warnings}, [name], {})
-    params.update(target_revision=r.target_revision, body_hash=r.hash)
+    params.update(target_revision=r.target_revision, body_hash=r.hash, changes=r.changes)
     step = _step(1, UPDATE, name, _changes_summary("update", name, r.changes), params)
     return _finish(settings, "update", [step], {name: r.plan.warnings}, [], {})
 
@@ -449,7 +523,7 @@ def plan_sync(ado: Any, settings: Settings, clients: Optional[List[str]], all_cl
                 unchanged.append(name)
                 continue
             params.update(template_revision=r.template_revision,
-                          target_revision=r.target_revision, body_hash=r.hash)
+                          target_revision=r.target_revision, body_hash=r.hash, changes=r.changes)
             steps.append(_step(len(steps) + 1, SYNC, name, _changes_summary("sync", name, r.changes), params))
         except (ValueError, AdoError) as e:
             step_errors[key] = [scrub(str(e))]
@@ -471,7 +545,8 @@ def plan_rollback(ado: Any, settings: Settings, client: str,
     _raise_errors(name, r.plan.errors)
     if not r.changes:
         return _finish(settings, "rollback", [], {name: r.plan.warnings}, [name], {})
-    params.update(backup_sha256=r.backup_sha256, target_revision=r.target_revision, body_hash=r.hash)
+    params.update(backup_sha256=r.backup_sha256, target_revision=r.target_revision, body_hash=r.hash,
+                  changes=r.changes)
     step = _step(1, RESTORE, name, _changes_summary("rollback", name, r.changes, f" to {path.name}"), params)
     return _finish(settings, "rollback", [step], {name: r.plan.warnings}, [], {})
 

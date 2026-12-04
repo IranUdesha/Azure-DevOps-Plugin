@@ -84,7 +84,14 @@ def register(mcp: MCPServer) -> None:
 
         It reads Azure DevOps, renders the new definition and saves a plan; nothing
         is created until the user approves the plan id and ``apply`` runs it.
-        ``client`` is a code (RIL) or name (PHR-RIL). ``variables`` maps name to a
+        ``client`` is a code (RIL) or name (PHR-RIL). ``deployment_group`` (a name
+        or id) is REQUIRED: without it the plan is refused, because the new pipeline
+        would otherwise deploy to the template's deployment group and servers. Pass
+        the client's server-name variables too (e.g. db_server_name); a warning names
+        any machine-tag variable that keeps the template's value. ``approvals`` maps a
+        stage to {pre, post, mode}: mode all (every approver, any order; default),
+        any (any one approver) or sequence (every approver, in the listed order).
+        ``variables`` maps name to a
         non-secret value. ``secrets`` is a list of variable NAMES only: secrets are
         never accepted as values; they are created EMPTY and set in Azure DevOps.
         A value that looks like a credential is refused. Returns the plan id, one
@@ -108,8 +115,11 @@ def register(mcp: MCPServer) -> None:
         template no longer has are only removed with ``allow_stage_removal=True``.
         Clients that cannot be planned (not in PHR_WRITE_TARGETS, missing, errors)
         are listed in ``step_errors`` and get no step. Secrets are never accepted as
-        values and never shown. Returns the plan id, one summary per step, the
-        unchanged clients and the next step.
+        values and never shown. Sync REPLACES each client's stage variables, release
+        variable groups and other stage settings with the template's; each step's
+        ``changes`` lists, by name only, the variables, variable groups and settings
+        that change. Returns the plan id, one summary per step, the unchanged clients
+        and the next step.
         """
         s = get_settings()
         return _with_next(run_tool(
@@ -127,8 +137,11 @@ def register(mcp: MCPServer) -> None:
         Changes the deployment group, trigger branch, variables, approvals or
         variable groups. ``secrets`` is a list of variable NAMES only: secrets are
         never accepted as values; new ones are created EMPTY and set in Azure
-        DevOps. A value that looks like a credential is refused. Returns the plan
-        id (no steps when nothing would change) and the next step.
+        DevOps. A value that looks like a credential is refused. ``approvals`` maps a
+        stage to {pre, post, mode}: mode all (every approver, any order; default), any
+        (any one approver) or sequence (in the listed order). Returns the plan id (no
+        steps when nothing would change), each step's summary and its full list of
+        changes (names only), and the next step.
         """
         s = get_settings()
         inputs = {"client": client, "deployment_group": deployment_group,
@@ -141,7 +154,8 @@ def register(mcp: MCPServer) -> None:
         """Plan to restore a client release pipeline from a backup (PRODUCTION). This tool changes nothing.
 
         ``backup`` is a file name from ``available_backups`` (the newest when
-        omitted). Backups are saved before every change apply makes, under
+        omitted). Backups are saved before every overwrite apply makes (sync, update,
+        rollback; a create has nothing to back up), under
         ~/.phr-devops/backups/<PHR-CODE>/. Returns the available backups, the plan
         id, the step summary and the next step. Secrets are never accepted as values
         and never shown.

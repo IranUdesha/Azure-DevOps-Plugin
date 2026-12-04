@@ -53,7 +53,7 @@ def test_approvals_valid():
 
 
 @pytest.mark.parametrize("approvals, match", [
-    ({"S": {"mode": "some"}}, "mode must be 'all' or 'any'"),
+    ({"S": {"mode": "some"}}, "mode must be one of"),
     ({"S": {"pre": "a@x.com"}}, "list of email"),
     ({"S": {"pre": [1]}}, "email strings"),
     ({"S": {"pr": []}}, "unknown keys"),

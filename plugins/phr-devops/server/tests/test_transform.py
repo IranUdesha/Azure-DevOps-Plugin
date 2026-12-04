@@ -117,6 +117,54 @@ def test_approvals(template):
     assert appr["approvalOptions"]["requiredApproverCount"] == 1
 
 
+@pytest.mark.parametrize("mode, ranks, count", [
+    ("any", [1, 1, 1], 1),          # "Any one user": same rank, one approval needed
+    ("all", [1, 1, 1], 0),          # "Any order": same rank, 0 = all approvals required
+    ("sequence", [1, 2, 3], 0),     # "In sequence": ranks 1..n, all required
+])
+def test_approval_modes_rank_and_count(template, mode, ranks, count):
+    ids = {"a@x.com": "id-a", "b@x.com": "id-b", "c@x.com": "id-c"}
+    c = cfg(approvals={"Deploy DB": StageApprovals(pre=list(ids), post=list(ids), mode=mode)})
+    tenv = copy.deepcopy(next(e for e in template["environments"] if e["name"] == "Deploy DB"))
+    plan = render(template, c, ctx(approver_ids=ids), "create")
+    env = next(e for e in plan.body["environments"] if e["name"] == "Deploy DB")
+    for key in ("preDeployApprovals", "postDeployApprovals"):
+        block = env[key]
+        assert [a["rank"] for a in block["approvals"]] == ranks
+        assert all(a["isNotificationOn"] is False and a["isAutomated"] is False for a in block["approvals"])
+        assert block["approvalOptions"]["requiredApproverCount"] == count
+        # executionOrder is about gates, never touched by the approval mode
+        assert block["approvalOptions"]["executionOrder"] == tenv[key]["approvalOptions"]["executionOrder"]
+
+
+def test_automated_approvals_keep_null_count(template):
+    plan = render(template, cfg(approvals={"Deploy DB": StageApprovals(pre=[], mode="any")}), ctx(), "create")
+    block = next(e for e in plan.body["environments"] if e["name"] == "Deploy DB")["preDeployApprovals"]
+    assert block["approvals"] == [{"rank": 1, "isAutomated": True, "isNotificationOn": False, "id": 0}]
+    assert block["approvalOptions"]["requiredApproverCount"] is None
+
+
+def test_create_warns_when_machine_tags_keep_template_values(template):
+    template["variables"]["web_server_name"] = {"value": "abc-web01"}
+    template["variables"]["db_server_name"] = {"value": "abc-db01"}
+    variables = {k: v for k, v in cfg().variables.items() if k != "web_server_name"}
+    plan = render(template, cfg(variables=variables), ctx(deployment_group_id=900), "create")
+    [w] = [w for w in plan.warnings if "machine-tag" in w]
+    assert "web_server_name" in w and "db_server_name" not in w and "PHR-ABC" in w
+    assert "abc-web01" not in w     # names only
+    assert not any("deployment group" in w for w in plan.warnings)
+
+
+def test_create_no_machine_tag_warning_when_all_server_names_given(template):
+    plan = render(template, cfg(), ctx(deployment_group_id=900), "create")
+    assert not any("machine-tag" in w for w in plan.warnings)
+
+
+def test_create_warns_when_deployment_group_is_the_templates(template):
+    plan = render(template, cfg(), ctx(deployment_group_id=470), "create")
+    assert any("deployment group 470 is the template's (PHR-ABC)" in w for w in plan.warnings)
+
+
 def test_unknown_stage_in_approvals_is_error(template):
     c = cfg(approvals={"Nope": StageApprovals(pre=[])})
     assert not render(template, c, ctx(), "create").ok

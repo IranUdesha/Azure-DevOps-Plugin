@@ -73,7 +73,8 @@ def _apply(args, settings, ado, plans: List[Plan]) -> int:
     failed = 0
     for p in todo:
         try:
-            res = service.apply_plan(ado, settings, p)
+            res = service.apply_plan(ado, settings, p,
+                                     on_backup=lambda f: print(f"  backup: {f}"))
             print(f"  {p.name}: done (id {res.get('id')}, revision {res.get('revision')})")
         except RevisionConflict:
             failed += 1

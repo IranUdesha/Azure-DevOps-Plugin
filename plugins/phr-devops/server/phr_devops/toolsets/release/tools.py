@@ -27,7 +27,7 @@ def register(mcp: MCPServer) -> None:
 
         ``client`` is a code (RIL), a name (PHR-RIL) or the template name (PHR-ABC).
         Returns a compact summary: artifact, triggers, stages, approvals, variables.
-        Variables that are secret, or whose name ends in _pw/pwd/password/secret/token/apikey, show no value.
+        Secret variables, variables whose name looks secret (password, secret, token, PAT, api key, connection string ...), and values that look like credentials show as masked.
         ``full=True`` also returns the whole definition JSON (large); secret variables and
         task inputs that look like passwords, tokens or keys are masked.
         """

@@ -18,10 +18,10 @@ plugins/phr-devops/
   skills/                              (Phase 6) one folder per skill, each with SKILL.md
   standards/                           (Phase 4) what a correct client looks like
   server/                              Python project (uv)
-    phr_devops/                        package: core/ (no MCP code), toolsets/release/, cli.py
+    phr_devops/                        package: core/ (no MCP code), toolsets/<area>/ (service.py + tools.py), server.py, mcp_support.py, cli.py
     tests/                             pytest; fixtures hold no real secrets
 pipelines/                             (Phase 7) phr-onboarding.yml
-docs/                                  PLAN.md, diagrams/
+docs/                                  PLAN.md, adr/, diagrams/
 ```
 
 ## How to work

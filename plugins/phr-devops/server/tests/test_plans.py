@@ -159,19 +159,19 @@ def test_dry_run_reports_unchanged():
     assert ens.apply_calls == 0
 
 
-def test_apply_then_rerun_is_idempotent():
+def test_apply_then_rerun_is_idempotent(tmp_path):
     ens = FlipEnsurer()
     p = new_plan("t", [_step(1), _step(2)])
-    first = execute(p, {"ensure_thing": ens}, ado=None, apply=True)
+    first = execute(p, {"ensure_thing": ens}, ado=None, apply=True, audit_dir=tmp_path)
     assert [r.status for r in first] == ["changed", "changed"]
-    second = execute(p, {"ensure_thing": ens}, ado=None, apply=True)
+    second = execute(p, {"ensure_thing": ens}, ado=None, apply=True, audit_dir=tmp_path)
     assert [r.status for r in second] == ["unchanged", "unchanged"]
     assert ens.apply_calls == 2
 
 
-def test_unknown_kind_fails_and_stops():
+def test_unknown_kind_fails_and_stops(tmp_path):
     p = new_plan("t", [_step(1, kind="ensure_mystery"), _step(2)])
-    res = execute(p, {"ensure_thing": FlipEnsurer()}, ado=None, apply=True)
+    res = execute(p, {"ensure_thing": FlipEnsurer()}, ado=None, apply=True, audit_dir=tmp_path)
     assert [r.status for r in res] == ["failed", "skipped"]
     assert "ensure_mystery" in res[0].detail
 
@@ -215,8 +215,9 @@ def test_audit_appends(tmp_path):
     assert len(f.read_text(encoding="utf-8").splitlines()) == 2
 
 
-def test_step_result_to_dict_is_json():
-    res = execute(new_plan("t", [_step(1)]), {"ensure_thing": FlipEnsurer()}, ado=None, apply=True)
+def test_step_result_to_dict_is_json(tmp_path):
+    res = execute(new_plan("t", [_step(1)]), {"ensure_thing": FlipEnsurer()}, ado=None, apply=True,
+                  audit_dir=tmp_path)
     json.dumps([r.to_dict() for r in res])
 
 
@@ -245,6 +246,7 @@ def test_audit_write_failure_mid_run_keeps_results(tmp_path, monkeypatch):
                   ado=None, apply=True, audit_dir=tmp_path / "audit")
     assert [r.status for r in res] == ["changed", "skipped", "skipped"]
     assert "audit write failed: PermissionError" in res[0].detail
+    assert [r.detail for r in res[1:]] == ["skipped: audit log unavailable"] * 2
     assert ens.apply_calls == 1
 
 
@@ -279,9 +281,9 @@ class SecretReturningEnsurer(FlipEnsurer):
         return {"id": 7, "nested": {"clientSecret": "s3", "items": [{"token": "t"}]}}
 
 
-def test_apply_result_secret_keys_masked():
+def test_apply_result_secret_keys_masked(tmp_path):
     res = execute(new_plan("t", [_step(1)]), {"ensure_thing": SecretReturningEnsurer()},
-                  ado=None, apply=True)
+                  ado=None, apply=True, audit_dir=tmp_path)
     r = res[0].result
     assert r["id"] == 7
     assert r["nested"]["clientSecret"] == "<masked>"
@@ -301,3 +303,23 @@ def test_failed_detail_masks_pat(monkeypatch):
     res = execute(new_plan("t", [_step(1)]), {"ensure_thing": Leaky()}, ado=None)
     assert res[0].status == "failed"
     assert "dummy-not-a-token" not in res[0].detail
+
+
+def test_apply_without_audit_dir_raises_before_any_step():
+    ens = FlipEnsurer()
+    with pytest.raises(ValueError, match="apply requires an audit_dir"):
+        execute(new_plan("t", [_step(1)]), {"ensure_thing": ens}, ado=None, apply=True)
+    assert ens.check_calls == 0 and ens.apply_calls == 0
+
+
+@pytest.mark.parametrize("value", [["a", "b"], "created", 42, ("t",)])
+def test_non_mapping_apply_result_is_wrapped_not_failed(tmp_path, value):
+    class Odd(FlipEnsurer):
+        def apply(self, step, ado):
+            super().apply(step, ado)
+            return value
+
+    (res,) = execute(new_plan("t", [_step(1)]), {"ensure_thing": Odd()}, ado=None,
+                     apply=True, audit_dir=tmp_path)
+    assert res.status == "changed"
+    assert res.result == {"value": repr(value)}

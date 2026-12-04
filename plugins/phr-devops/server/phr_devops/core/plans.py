@@ -227,16 +227,20 @@ def execute(plan: Plan, registry: Mapping[str, Ensurer], ado: Any, *, apply: boo
 
     Status per step: unchanged (already right), would_change (dry run), changed
     (applied), failed (unknown kind or an exception), skipped (after a failure,
-    unless ``continue_on_error``). With ``apply=True`` and ``audit_dir``, one JSON
-    line per step goes to ``audit_dir/audit-YYYYMMDD.jsonl`` (no param values).
+    unless ``continue_on_error``). With ``apply=True``, one JSON line per step goes
+    to ``audit_dir/audit-YYYYMMDD.jsonl`` (no param values).
 
-    Audit safety: with ``apply=True`` and ``audit_dir``, the audit file is opened
-    for append before any step runs; if that fails, OSError propagates and nothing
-    is applied. If an audit write fails after a step, that step's result keeps its
-    status, its detail notes the failure, and every later step is ``skipped``.
+    Audit safety: every apply is logged, so ``apply=True`` without ``audit_dir``
+    raises ValueError before any step runs. The audit file is opened for append
+    before any step runs; if that fails, OSError propagates and nothing is
+    applied. If an audit write fails after a step, that step's result keeps its
+    status, its detail notes the failure, and every later step is ``skipped``
+    ("skipped: audit log unavailable").
     """
     plan.validate()
-    auditing = apply and audit_dir is not None
+    if apply and audit_dir is None:
+        raise ValueError("apply requires an audit_dir")
+    auditing = apply
     if auditing:
         Path(audit_dir).mkdir(parents=True, exist_ok=True)
         with _audit_file(audit_dir).open("a", encoding="utf-8"):
@@ -257,7 +261,7 @@ def execute(plan: Plan, registry: Mapping[str, Ensurer], ado: Any, *, apply: boo
             except OSError as e:
                 note = f"audit write failed: {type(e).__name__}"
                 res.detail = f"{res.detail}; {note}" if res.detail else note
-                stop_reason = note
+                stop_reason = "skipped: audit log unavailable"
                 auditing = False  # the log is broken; later steps are skipped anyway
     return results
 
@@ -272,7 +276,13 @@ def _run_step(step: Step, registry: Mapping[str, Ensurer], ado: Any, apply: bool
         if not apply:
             return StepResult(step.id, "would_change", step.summary)
         out = ensurer.apply(step, ado)
-        return StepResult(step.id, "changed", step.summary,
-                          mask_secret_keys(dict(out)) if out is not None else {})
     except Exception as e:  # each step reports its own failure
         return StepResult(step.id, "failed", scrub(f"{type(e).__name__}: {e}", cap=MAX_DETAIL_CHARS))
+    # apply() succeeded: shaping its result must never turn the step into "failed".
+    if out is None:
+        result: Dict[str, Any] = {}
+    elif isinstance(out, Mapping):
+        result = mask_secret_keys(dict(out))
+    else:
+        result = {"value": scrub(repr(out), cap=MAX_DETAIL_CHARS)}
+    return StepResult(step.id, "changed", step.summary, result)

@@ -24,7 +24,7 @@ from .core.ado import AdoClient, AdoError
 from .core.redact import scrub
 from .core.settings import PAT_ENV, ConfigError, Settings
 
-__all__ = ["MCPServer", "ToolError", "ToolAnnotations", "READ_ONLY", "PAT_MISSING_MESSAGE", "configure_logging",
+__all__ = ["MCPServer", "ToolError", "ToolAnnotations", "READ_ONLY", "WRITE", "PAT_MISSING_MESSAGE", "configure_logging",
            "get_settings", "get_ado", "run_tool"]
 
 PAT_MISSING_MESSAGE = "ADO_PAT is not set. Set it as a user environment variable and restart Claude Code."
@@ -33,6 +33,12 @@ MAX_ERROR_CHARS = 500
 # Every Phase 1 tool only reads (readOnlyHint) from Azure DevOps, an external system
 # (openWorldHint). Pass as @mcp.tool(annotations=READ_ONLY).
 READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=True)
+
+# The one tool that changes PRODUCTION Azure DevOps (``apply``): it writes
+# (not read-only), may overwrite definitions (destructive), re-running the same
+# plan changes nothing (idempotent), and the target is external (open world).
+WRITE = ToolAnnotations(read_only_hint=False, destructive_hint=True, idempotent_hint=True,
+                        open_world_hint=True)
 
 log = logging.getLogger("phr_devops")
 T = TypeVar("T")
@@ -79,8 +85,9 @@ def get_ado(settings: Optional[Settings] = None) -> AdoClient:
 def run_tool(fn: Callable[..., T], *args: Any, **kw: Any) -> T:
     """Call ``fn(*args, **kw)``; turn expected failures into a short ToolError.
 
-    AdoError, ConfigError, ValueError and requests network errors become a
-    ToolError whose message has no stack trace and no PAT. KeyError and TypeError
+    AdoError, ConfigError, ValueError, PermissionError (the write guard, or a
+    folder under ~/.phr-devops that cannot be written) and requests network errors
+    become a ToolError whose message has no stack trace and no PAT. KeyError and TypeError
     (a response missing a field or of the wrong type) become "Unexpected response
     shape from Azure DevOps: <exception type>". A ToolError passes
     through unchanged. Anything else propagates (the SDK reports it to the model
@@ -90,6 +97,8 @@ def run_tool(fn: Callable[..., T], *args: Any, **kw: Any) -> T:
         return fn(*args, **kw)
     except ToolError:
         raise
+    except PermissionError as e:   # before the others: an OSError, never a network error
+        msg = scrub(str(e) or "Permission denied", cap=MAX_ERROR_CHARS)
     except AdoError as e:
         msg = scrub(str(e), cap=MAX_ERROR_CHARS)
     except ConfigError as e:

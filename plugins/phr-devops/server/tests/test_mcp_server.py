@@ -22,11 +22,15 @@ PKG = Path(__file__).resolve().parent.parent / "phr_devops"
 SERVER_DIR = PKG.parent
 DUMMY = "dummy-not-a-token"
 
-# Tools the server must expose (Phase 1: read-only, no write tools).
+# Tools the server must expose: 9 read-only (Phase 1) + 4 release plan tools,
+# plan_show and apply (Phase 2). Only apply writes.
 EXPECTED_TOOLS: list[str] = [
     "whoami", "release_list", "release_show", "release_diff", "repo_show",
     "ci_show", "policy_show", "group_show", "client_inspect",
+    "release_plan_create", "release_plan_sync", "release_plan_update", "release_plan_rollback",
+    "plan_show", "apply",
 ]
+WRITE_TOOLS = {"apply"}
 
 STARTUP_TIMEOUT_S = 60
 
@@ -65,11 +69,14 @@ def test_server_starts_without_pat_and_lists_tools(tmp_path):
     assert init.server_info.name == "phr-devops"
     names = {t.name for t in tools.tools}
     assert names == set(EXPECTED_TOOLS)
-    # Annotations survive the wire: every tool is read-only and open-world.
+    # Annotations survive the wire: every tool but apply is read-only; all are open-world.
     for t in tools.tools:
         assert t.annotations is not None, t.name
-        assert t.annotations.read_only_hint is True, t.name
+        assert t.annotations.read_only_hint is (t.name not in WRITE_TOOLS), t.name
         assert t.annotations.open_world_hint is True, t.name
+    apply = next(t for t in tools.tools if t.name == "apply")
+    assert apply.annotations.destructive_hint is True
+    assert apply.annotations.idempotent_hint is True
 
 
 def test_toolset_modules_all_register():
@@ -220,10 +227,13 @@ def test_run_tool_maps_shape_errors(exc):
     assert str(ei.value) == f"Unexpected response shape from Azure DevOps: {type(exc).__name__}"
 
 
-def test_all_tools_annotated_read_only():
+def test_all_tools_but_apply_annotated_read_only():
     tools = anyio.run(server.build_server().list_tools)
+    assert len(EXPECTED_TOOLS) == 15
     assert {t.name for t in tools} == set(EXPECTED_TOOLS)
-    assert all(t.annotations and t.annotations.read_only_hint is True for t in tools)
+    for t in tools:
+        assert t.annotations is not None, t.name
+        assert t.annotations.read_only_hint is (t.name not in WRITE_TOOLS), t.name
 
 
 def test_mcp_json_passes_every_setting_to_the_server():
@@ -232,5 +242,5 @@ def test_mcp_json_passes_every_setting_to_the_server():
     from phr_devops.core.settings import PAT_ENV, REQUIRED_ENV
     cfg = json.loads((Path(__file__).resolve().parents[2] / ".mcp.json").read_text(encoding="utf-8"))
     env = cfg["mcpServers"]["phr-devops"]["env"]
-    for name in (*REQUIRED_ENV, PAT_ENV, "PHR_DEVOPS_HOME"):
+    for name in (*REQUIRED_ENV, PAT_ENV, "PHR_DEVOPS_HOME", "PHR_WRITE_TARGETS"):
         assert env.get(name) == "${" + name + ":-}", name

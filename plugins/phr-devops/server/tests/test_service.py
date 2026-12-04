@@ -4,7 +4,7 @@ from pathlib import Path
 
 from phr_devops.toolsets.release import service
 from phr_devops.core.settings import Settings
-from phr_devops.toolsets.release.client_config import load_client
+from phr_devops.toolsets.release.client_config import make_client_config
 
 FIXTURE = Path(__file__).parent / "fixtures" / "PHR-ABC.json"
 
@@ -44,12 +44,18 @@ class FakeAdo:
         return body
 
 
-def test_create_then_sync_roundtrip(tmp_path, monkeypatch, capsys):
-    for k, v in {"PHR_XYZ_DB_USER_PW": "a", "PHR_XYZ_DAB_DB_USER_PW": "b", "PHR_XYZ_API_KEY": "c"}.items():
-        monkeypatch.setenv(k, v)
+def _cfg():
+    return make_client_config(
+        "xyz", secrets=["db_user_pw", "dab_db_user_pw", "api_key"], trigger_branch="main",
+        variables={"client_name": "xyz", "site_name": "xyz.peopleshr.com", "port": 4010,
+                   "db_name": "PHR_XYZ_PROD", "db_server_name": "xyz-db01", "dab_server_name": "xyz-dab01",
+                   "web_server_name": "xyz-web01", "job_server_name": "xyz-job01"})
+
+
+def test_create_then_sync_roundtrip(tmp_path, capsys):
     settings = Settings(org="test-org", project="Test Project", template="PHR-ABC", home=tmp_path / "home")
     ado = FakeAdo()
-    cfg = load_client(Path(__file__).parent / "fixtures" / "client_example.yaml")
+    cfg = _cfg()
 
     plan = service.plan_create(ado, settings, cfg)
     assert plan.ok, plan.errors
@@ -63,8 +69,6 @@ def test_create_then_sync_roundtrip(tmp_path, monkeypatch, capsys):
     for v in ado.defs["PHR-XYZ"]["variables"].values():
         if v.get("isSecret"):
             v["value"] = None
-    for k in ("PHR_XYZ_DB_USER_PW", "PHR_XYZ_DAB_DB_USER_PW", "PHR_XYZ_API_KEY"):
-        monkeypatch.delenv(k)
 
     plan = service.plan_sync(ado, settings, cfg)
     assert plan.ok, plan.errors
@@ -83,6 +87,6 @@ def test_create_then_sync_roundtrip(tmp_path, monkeypatch, capsys):
 
 def test_sync_refuses_template_itself(tmp_path):
     settings = Settings(org="test-org", project="Test Project", template="PHR-ABC", home=tmp_path / "home")
-    cfg = load_client(Path(__file__).parent / "fixtures" / "client_example.yaml")
+    cfg = _cfg()
     cfg.name = "PHR-ABC"
     assert not service.plan_sync(FakeAdo(), settings, cfg).ok

@@ -48,10 +48,9 @@ docs/                                  PLAN.md, adr/, diagrams/
 
 ## Current state (2026-12-04)
 
-- Branch `phase-1-read-only-mcp` (on top of Phase 0): the MCP server (`phr_devops/server.py`, stdio, started by `.mcp.json`) exposes 9 read-only tools: `whoami`, `release_list`, `release_show`, `release_diff`, `repo_show`, `ci_show`, `policy_show`, `group_show`, `client_inspect`. The core plan/apply engine exists as a library only; secret masking lives in `core/redact.py`. Plugin version 0.3.0. 318 tests pass.
+- Branch `phase-2-release-writes` (on top of Phase 1): the MCP server (`phr_devops/server.py`, stdio, started by `.mcp.json`) exposes 15 tools. Read-only: `whoami`, `release_list`, `release_show`, `release_diff`, `repo_show`, `ci_show`, `policy_show`, `group_show`, `client_inspect`, `plan_show`. Plan tools (save a plan, change nothing): `release_plan_create`, `release_plan_sync`, `release_plan_update`, `release_plan_rollback`. `apply` is the only write tool; it needs the plan id typed back as `confirm`. Writes are limited to `PHR_WRITE_TARGETS` (default `PHR-ZZTEST`; ADR-0015). Plugin version 0.4.0.
 - The CLI is `phr-devops`. Settings come from environment variables only. `ADO_ORG`, `ADO_PROJECT` and `PHR_TEMPLATE` are required, with no built-in defaults (ADR-0014); `ADO_PAT` is needed for Azure DevOps calls; `PHR_DEVOPS_HOME` defaults to `~/.phr-devops`. See `plugins/phr-devops/server/README.md`.
-- `tests/fixtures/client_example.yaml` and the CLI's `--clients-dir` keep the old YAML-based flow working until Phase 2 removes client YAML.
-- Remaining Phase 1 work: the user installs the plugin from the marketplace and runs the "Done when" live check (show a client, diff it against the template) with a real PAT. Phase 0 leftovers: create the GitHub repo and push; the two PAT-scope open questions will be answered by the live `whoami` run.
+- Phase 2 is code-complete on this branch. The live "Done when" (create, sync and rollback on `PHR-ZZTEST`) is left for the user, with a real PAT. Phase 1's live check and the Phase 0 leftovers (create the GitHub repo and push; the two PAT-scope open questions, answered by the live `whoami` run) are still open.
 - `phr-release-tool/` at the repo root holds the old local files (`.env`, `backups/`, `clients/`, `.venv`). It is git-ignored and will be deleted. **Never read from it or commit it.**
 
 ## Domain facts

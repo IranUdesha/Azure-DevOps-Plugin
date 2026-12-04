@@ -159,6 +159,19 @@ def test_dry_run_reports_unchanged():
     assert ens.apply_calls == 0
 
 
+class DetailCheck(FlipEnsurer):
+    def check(self, step, ado):
+        return "exists; not created by this apply"
+
+
+def test_check_string_becomes_unchanged_detail(tmp_path):
+    ens = DetailCheck()
+    res = execute(new_plan("t", [_step(1)]), {"ensure_thing": ens}, ado=None, apply=True, audit_dir=tmp_path)
+    assert (res[0].status, res[0].detail) == ("unchanged", "exists; not created by this apply")
+    assert ens.apply_calls == 0
+    assert FlipEnsurer().check(_step(1), None) is False   # plain bools still give no detail
+
+
 def test_apply_then_rerun_is_idempotent(tmp_path):
     ens = FlipEnsurer()
     p = new_plan("t", [_step(1), _step(2)])

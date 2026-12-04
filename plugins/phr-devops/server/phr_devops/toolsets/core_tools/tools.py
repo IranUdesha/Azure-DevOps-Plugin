@@ -1,10 +1,65 @@
-"""MCP tool wrappers for the core toolset (thin layer over service functions)."""
+"""MCP tool wrappers for the core toolset (thin layer over service functions).
+
+``apply`` is the only MCP tool that changes PRODUCTION Azure DevOps. It runs a saved
+plan made by a ``*_plan_*`` tool, and only after the user approved that plan id.
+"""
 from __future__ import annotations
 
-from typing import Any, Dict
+from collections import Counter
+from typing import Any, Dict, List
 
-from ...mcp_support import READ_ONLY, MCPServer, get_ado, get_settings, run_tool
+from ...core.plans import PlanStore, mask_secret_keys
+from ...core.redact import scrub
+from ...mcp_support import READ_ONLY, WRITE, MCPServer, ToolError, get_ado, get_settings, run_tool
+from ..release import plans as release_plans
 from . import service
+
+CONFIRM_MESSAGE = "confirm must repeat the plan id after the user explicitly approved this plan"
+
+
+def _show_plan(settings, plan_id: str) -> Dict[str, Any]:
+    """The saved plan without input values (``params.inputs`` may hold variable values)."""
+    plan = PlanStore(settings.plans_dir).load(plan_id)
+    steps: List[Dict[str, Any]] = []
+    for st in plan.steps:
+        params = {k: v for k, v in st.params.items() if k != "inputs"}
+        steps.append({"id": st.id, "kind": st.kind, "target": st.target, "summary": scrub(st.summary),
+                      "permission": st.permission, "params": mask_secret_keys(params)})
+    return {"plan_id": plan.id, "title": plan.title, "created": plan.created, "route": plan.route,
+            "route_reason": plan.route_reason, "steps": steps, "text": scrub(plan.render_text(), cap=20000)}
+
+
+def _preflight(settings, plan_id: str):
+    """Load the plan and refuse it whole when any step target fails the write guard."""
+    plan = PlanStore(settings.plans_dir).load(plan_id)
+    for st in plan.steps:
+        try:
+            release_plans._guard(settings, st.target)
+        except PermissionError as e:
+            raise PermissionError(f"{e}; nothing was applied") from None
+    return plan
+
+
+def _apply(ado, settings, plan_id: str, continue_on_error: bool) -> Dict[str, Any]:
+    plan = _preflight(settings, plan_id)
+    by_id = {st.id: st for st in plan.steps}
+    results = release_plans.apply_plan_id(ado, settings, plan_id, continue_on_error=continue_on_error)
+    steps: List[Dict[str, Any]] = []
+    backups: List[str] = []
+    for r in results:
+        st = by_id.get(str(r.get("step_id")))
+        res = mask_secret_keys(dict(r.get("result") or {}))
+        entry = {"step_id": r.get("step_id"), "target": st.target if st else None,
+                 "kind": st.kind if st else None, "status": r.get("status"),
+                 "detail": scrub(str(r.get("detail") or ""))}
+        if res.get("backup"):
+            backups.append(str(res["backup"]))
+        entry.update({k: res[k] for k in ("id", "revision", "backup") if k in res})
+        steps.append(entry)
+    counts = dict(Counter(e["status"] for e in steps))
+    return {"plan_id": plan_id, "title": plan.title, "counts": counts, "steps": steps,
+            "backups": backups, "audit_dir": str(settings.audit_dir),
+            "ok": not any(e["status"] in ("failed", "skipped") for e in steps)}
 
 
 def register(mcp: MCPServer) -> None:
@@ -22,3 +77,33 @@ def register(mcp: MCPServer) -> None:
         """
         s = get_settings()
         return run_tool(service.whoami, get_ado(s), s)
+
+    @mcp.tool(annotations=READ_ONLY)
+    def plan_show(plan_id: str) -> Dict[str, Any]:
+        """Show a saved plan (local file only). This tool changes nothing.
+
+        Returns the title, the steps (target, summary, required permission) and the
+        plan as text. Input values are left out and secrets are never shown: secrets
+        are never accepted as values in a plan.
+        """
+        s = get_settings()
+        return run_tool(_show_plan, s, plan_id)
+
+    @mcp.tool(annotations=WRITE)
+    def apply(plan_id: str, confirm: str, continue_on_error: bool = False) -> Dict[str, Any]:
+        """APPLY a saved plan: this CHANGES PRODUCTION Azure DevOps.
+
+        Only call it after the user explicitly approved this exact plan id in the
+        conversation; never on your own initiative and never for a plan the user has
+        not seen. ``confirm`` must repeat ``plan_id``. Every target must be in
+        PHR_WRITE_TARGETS (default PHR-ZZTEST), or nothing is applied. Each step is
+        re-checked against live Azure DevOps and aborted (never forced) when anything
+        changed since the plan was made; a definition is backed up before every
+        overwrite. Stops at the first failed step unless ``continue_on_error``.
+        Returns each step's status (changed, unchanged, failed, skipped) and detail,
+        and the backup paths. Secrets are never accepted as values or shown.
+        """
+        if confirm != plan_id:
+            raise ToolError(CONFIRM_MESSAGE)
+        s = get_settings()
+        return run_tool(lambda: _apply(get_ado(s), s, plan_id, continue_on_error))

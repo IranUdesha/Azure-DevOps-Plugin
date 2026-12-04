@@ -17,6 +17,7 @@
         "PHR_TEMPLATE": "${PHR_TEMPLATE:-}",
         "ADO_PAT": "${ADO_PAT:-}",
         "PHR_DEVOPS_HOME": "${PHR_DEVOPS_HOME:-}",
+        "PHR_WRITE_TARGETS": "${PHR_WRITE_TARGETS:-}",
         "UV_LINK_MODE": "copy"
       }
     }

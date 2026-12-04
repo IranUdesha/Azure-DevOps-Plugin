@@ -4,13 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "phr-devops"
-version = "0.3.0"
-description = "PHR-DEVOPS: create, update and bulk-sync PHR Azure DevOps resources (release pipelines first)"
+version = "0.4.0"
+description = "PHR-DEVOPS: plan and apply changes to PHR Azure DevOps resources (release pipelines first)"
 authors = [{ name = "Iran Udesha", email = "iran.u@hsenidbiz.com" }]
 requires-python = ">=3.12"
 dependencies = [
     "requests>=2.31",
-    "PyYAML>=6.0",
     "mcp>=2.3.0,<3",
 ]
 

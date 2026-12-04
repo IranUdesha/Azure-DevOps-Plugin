@@ -1,15 +1,31 @@
-"""MCP tool wrappers for the release toolset (thin layer over service functions)."""
+"""MCP tool wrappers for the release toolset (thin layer over service functions).
+
+The ``release_plan_*`` tools only read Azure DevOps and save a plan under
+``~/.phr-devops/plans``; they change nothing. Only the core ``apply`` tool writes.
+"""
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Dict, List, Optional, Union
 
+from ...core import backup as backups
 from ...core.naming import client_name
 from ...mcp_support import READ_ONLY, MCPServer, get_ado, get_settings, run_tool
-from . import read
+from . import plans, read
+
+NEXT_STEP = ("Show this plan to the user. It changes nothing until the user explicitly approves "
+             "plan id {plan_id}; only then call apply(plan_id, confirm=plan_id).")
+NO_STEPS = "Nothing to change: this plan has no steps, so there is nothing to apply."
+
+
+def _with_next(result: Dict[str, Any]) -> Dict[str, Any]:
+    """Add the approval reminder for the model (or say there is nothing to apply)."""
+    out = dict(result)
+    out["next"] = NEXT_STEP.format(plan_id=out.get("plan_id")) if out.get("steps") else NO_STEPS
+    return out
 
 
 def register(mcp: MCPServer) -> None:
-    """Register the read-only release tools on ``mcp``."""
+    """Register the release tools on ``mcp``: read-only views and plan builders."""
 
     @mcp.tool(annotations=READ_ONLY)
     def release_list(search: Optional[str] = None) -> dict:
@@ -51,3 +67,106 @@ def register(mcp: MCPServer) -> None:
         """
         s = get_settings()
         return run_tool(lambda: read.diff_definition(get_ado(s), client_name(client), s.template))
+
+    # ------------------------------------------------------------ plan builders
+    # Each one reads Azure DevOps, saves a plan and returns it. None of them writes
+    # to Azure DevOps, so they keep the READ_ONLY annotations.
+
+    @mcp.tool(annotations=READ_ONLY)
+    def release_plan_create(client: str, ci_definition: Optional[str] = None, path: Optional[str] = None,
+                            deployment_group: Optional[Union[int, str]] = None,
+                            trigger_branch: Optional[str] = None,
+                            variables: Optional[Dict[str, Any]] = None,
+                            secrets: Optional[List[str]] = None,
+                            approvals: Optional[Dict[str, Any]] = None,
+                            variable_groups: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Plan a new client release pipeline from the template (PRODUCTION). This tool changes nothing.
+
+        It reads Azure DevOps, renders the new definition and saves a plan; nothing
+        is created until the user approves the plan id and ``apply`` runs it.
+        ``client`` is a code (RIL) or name (PHR-RIL). ``deployment_group`` (a name
+        or id) is REQUIRED: without it the plan is refused, because the new pipeline
+        would otherwise deploy to the template's deployment group and servers. Pass
+        the client's server-name variables too (e.g. db_server_name); a warning names
+        any machine-tag variable that keeps the template's value. ``approvals`` maps a
+        stage to {pre, post, mode}: mode all (every approver, any order; default),
+        any (any one approver) or sequence (every approver, in the listed order).
+        ``variables`` maps name to a
+        non-secret value. ``secrets`` is a list of variable NAMES only: secrets are
+        never accepted as values; they are created EMPTY and set in Azure DevOps.
+        A value that looks like a credential is refused. Returns the plan id, one
+        summary per step, warnings and the next step. The client must be in
+        PHR_WRITE_TARGETS (default PHR-ZZTEST), or no plan is saved.
+        """
+        s = get_settings()
+        inputs = {"client": client, "ci_definition": ci_definition, "path": path,
+                  "deployment_group": deployment_group, "trigger_branch": trigger_branch,
+                  "variables": variables, "secrets": secrets, "approvals": approvals,
+                  "variable_groups": variable_groups}
+        return _with_next(run_tool(lambda: plans.plan_create(get_ado(s), s, inputs)[1]))
+
+    @mcp.tool(annotations=READ_ONLY)
+    def release_plan_sync(clients: Optional[List[str]] = None, all_clients: bool = False,
+                          allow_stage_removal: bool = False) -> Dict[str, Any]:
+        """Plan to push the template onto client release pipelines (PRODUCTION). This tool changes nothing.
+
+        Give either ``clients`` (codes or names) or ``all_clients=True``. Each client
+        keeps its own CI artifact, trigger branch, values and secrets; stages the
+        template no longer has are only removed with ``allow_stage_removal=True``.
+        Clients that cannot be planned (not in PHR_WRITE_TARGETS, missing, errors)
+        are listed in ``step_errors`` and get no step. Secrets are never accepted as
+        values and never shown. Sync REPLACES each client's stage variables, release
+        variable groups and other stage settings with the template's; each step's
+        ``changes`` lists, by name only, the variables, variable groups and settings
+        that change. Returns the plan id, one summary per step, the unchanged clients
+        and the next step.
+        """
+        s = get_settings()
+        return _with_next(run_tool(
+            lambda: plans.plan_sync(get_ado(s), s, clients, all_clients, allow_stage_removal)[1]))
+
+    @mcp.tool(annotations=READ_ONLY)
+    def release_plan_update(client: str, deployment_group: Optional[Union[int, str]] = None,
+                            trigger_branch: Optional[str] = None,
+                            variables: Optional[Dict[str, Any]] = None,
+                            secrets: Optional[List[str]] = None,
+                            approvals: Optional[Dict[str, Any]] = None,
+                            variable_groups: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Plan to change one client's values on its live release pipeline (PRODUCTION). This tool changes nothing.
+
+        Changes the deployment group, trigger branch, variables, approvals or
+        variable groups. ``secrets`` is a list of variable NAMES only: secrets are
+        never accepted as values; new ones are created EMPTY and set in Azure
+        DevOps. A value that looks like a credential is refused. ``approvals`` maps a
+        stage to {pre, post, mode}: mode all (every approver, any order; default), any
+        (any one approver) or sequence (in the listed order). Returns the plan id (no
+        steps when nothing would change), each step's summary and its full list of
+        changes (names only), and the next step.
+        """
+        s = get_settings()
+        inputs = {"client": client, "deployment_group": deployment_group,
+                  "trigger_branch": trigger_branch, "variables": variables, "secrets": secrets,
+                  "approvals": approvals, "variable_groups": variable_groups}
+        return _with_next(run_tool(lambda: plans.plan_update(get_ado(s), s, inputs)[1]))
+
+    @mcp.tool(annotations=READ_ONLY)
+    def release_plan_rollback(client: str, backup: Optional[str] = None) -> Dict[str, Any]:
+        """Plan to restore a client release pipeline from a backup (PRODUCTION). This tool changes nothing.
+
+        ``backup`` is a file name from ``available_backups`` (the newest when
+        omitted). Backups are saved before every overwrite apply makes (sync, update,
+        rollback; a create has nothing to back up), under
+        ~/.phr-devops/backups/<PHR-CODE>/. Returns the available backups, the plan
+        id, the step summary and the next step. Secrets are never accepted as values
+        and never shown.
+        """
+        s = get_settings()
+
+        def build() -> Dict[str, Any]:
+            name = client_name(client)
+            files = [f.name for f in backups.list_backups(s.backup_dir, name)]
+            if not files:
+                raise ValueError(f"no backups for {name}; apply saves one before every change")
+            result = plans.plan_rollback(get_ado(s), s, name, backup)[1]
+            return {**result, "available_backups": files}
+        return _with_next(run_tool(build))

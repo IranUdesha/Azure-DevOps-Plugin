@@ -1,14 +1,19 @@
 # phr-devops server
 
-Python MCP server and CLI for the `phr-devops` plugin. The MCP server (Phase 1) is read-only. The CLI creates, updates and bulk-syncs the **PHR classic release pipelines** in Azure DevOps, using a template release definition (PHR-ABC at PeoplesHR). The organization, project and template come from required environment variables; there are no built-in defaults.
+Python MCP server and CLI for the `phr-devops` plugin. The MCP server plans and applies changes to the **PHR classic release pipelines** in Azure DevOps (create, update, bulk sync, rollback), using a template release definition (PHR-ABC at PeoplesHR). The CLI lists, shows, and applies or rolls back saved plans. The organization, project and template come from required environment variables; there are no built-in defaults.
 
 Created by Iran Udesha, Senior DevOps Engineer.
 
-> **Every target is PRODUCTION Azure DevOps.** Every write command is a **dry run** unless you pass `--apply` and type the confirmation token. Test writes only against `PHR-ZZTEST`.
+> **Every target is PRODUCTION Azure DevOps.** Planning changes nothing. Only `apply` writes, after you confirm a saved plan, and only to targets in `PHR_WRITE_TARGETS` (default `PHR-ZZTEST`).
+
+> **WARNING: the Claude Code permission prompt on `apply` is the human gate.**
+> - **Never allowlist the `apply` tool** (`mcp__plugin_phr-devops_phr-devops__apply`, or any wildcard that matches it, such as `mcp__plugin_phr-devops_phr-devops__*`) in any settings file.
+> - **Never run a session that writes in auto-accept or bypass permission modes** (`acceptEdits`/auto, `bypassPermissions`, `--dangerously-skip-permissions`).
+> - Claude reads the plan id from the plan tool's output, so `confirm=plan_id` alone does not prove that you approved. Approve only by answering the permission prompt for `apply` yourself, after you read the plan, and type the plan id yourself; Claude must never fill it in on its own.
 
 ## MCP server
 
-`phr-devops-mcp` is a stdio MCP server that the plugin's `.mcp.json` starts with `uv`. It gives Claude Code nine **read-only** tools for the PRODUCTION Azure DevOps organization and project set in `ADO_ORG` and `ADO_PROJECT`. It has no write tools and changes nothing. Clients may be named `RIL`, `ril` or `PHR-RIL`.
+`phr-devops-mcp` is a stdio MCP server that the plugin's `.mcp.json` starts with `uv`. It gives Claude Code 15 tools for the PRODUCTION Azure DevOps organization and project set in `ADO_ORG` and `ADO_PROJECT`. Fourteen are read-only or only save a plan; `apply` is the one tool that writes. Clients may be named `RIL`, `ril` or `PHR-RIL`.
 
 | Tool | What it does |
 |---|---|
@@ -21,6 +26,25 @@ Created by Iran Udesha, Senior DevOps Engineer.
 | `policy_show` | Shows the branch policies on a client repo's branch (default `main`). |
 | `group_show` | Shows the client's security groups and members. |
 | `client_inspect` | Runs the repo, CI, policy, group, release and release-diff checks in one call. Reports facts, no pass/fail. |
+| `release_plan_create` | Plans a new client release pipeline from the template. Secrets are passed as names only and are created empty. |
+| `release_plan_sync` | Plans pushing the template structure to one, several or all clients. Keeps each client's CI definition, trigger branch and secret names. |
+| `release_plan_update` | Plans a change to a client's own values: variables, secret names, approvals, branch, deployment group. |
+| `release_plan_rollback` | Plans a restore from a backup (default: the latest). Lists the available backups. |
+| `plan_show` | Shows a saved plan: steps, summaries and masked parameters. |
+| `apply` | Applies a saved plan. The only write tool. |
+
+### Plan and apply
+
+1. Ask for a `release_plan_*` tool. It saves a plan in `~/.phr-devops/plans/` and returns the plan id and a one-line summary per step (names only, never values). It changes nothing.
+2. Review the plan with `plan_show`. Warnings and clients with nothing to change are listed with it.
+3. Call `apply` with `plan_id` and `confirm` set to the same plan id. Claude must ask you first and must not apply a plan you did not approve. A wrong `confirm` stops the call before any file or Azure DevOps access.
+4. `apply` re-renders each step and refuses it as stale if the target or template changed since the plan. A create then POSTs the new definition (there is nothing to back up, so no backup is made). A sync, update or rollback saves a backup of the current definition and then PUTs. A 409 revision conflict fails that step and is never forced. Pass `continue_on_error` to carry on after a failed step in a bulk run.
+
+The result lists each step as `changed`, `unchanged`, `failed` or `skipped`, with the backup paths and the audit log folder. Re-running a finished plan changes nothing. See ADR-0015.
+
+### Write guard (`PHR_WRITE_TARGETS`)
+
+`PHR_WRITE_TARGETS` is an optional comma-separated list of client names that may be written, for example `PHR-ZZTEST,PHR-ABCD`. It defaults to `PHR-ZZTEST`. The template is never writable. Planning refuses a target that is not listed. The MCP `apply` tool refuses the whole plan, before any step runs, if any step targets a client that is not listed. The CLI `apply` has no such up-front check: it guards each step as it runs (see "CLI commands"). Neither writes a disallowed target. With `release_plan_sync` and `all_clients`, clients that are not listed appear under `step_errors`.
 
 Tools return compact summaries because Claude Code limits MCP output to 25,000 tokens by default (`MAX_MCP_OUTPUT_TOKENS`). The `full` flag on the show tools returns the whole JSON, with secrets masked.
 
@@ -54,7 +78,7 @@ Tools return compact summaries because Claude Code limits MCP output to 25,000 t
 
 ## What it is
 
-A CLI, `phr-devops`, for the release-pipeline toolset (`toolsets/release/`), built on a shared `core/` (Azure DevOps client, settings, backups, diff). The same CLI is what the `PHR-Onboarding` pipeline will run in a later phase.
+A CLI, `phr-devops`, and the MCP server for the release-pipeline toolset (`toolsets/release/`), built on a shared `core/` (Azure DevOps client, settings, backups, diff). The same CLI is what the `PHR-Onboarding` pipeline will run in a later phase.
 
 ## Requirements
 
@@ -86,6 +110,7 @@ The Azure DevOps target has **no built-in defaults**: every user sets `ADO_ORG`,
 | `PHR_TEMPLATE` | yes | `PHR-ABC` | Template release definition. |
 | `ADO_PAT` | for any Azure DevOps call | your PAT | Azure DevOps personal access token. |
 | `PHR_DEVOPS_HOME` | no (default `~/.phr-devops`) | | Runtime data folder (backups, plans, audit). |
+| `PHR_WRITE_TARGETS` | no (default `PHR-ZZTEST`) | `PHR-ZZTEST` | Comma-separated clients that `apply` may write (ADR-0015). |
 
 Set the non-secret variables persistently, for your user (PowerShell):
 
@@ -125,64 +150,50 @@ Run as `uv run --frozen phr-devops <command>` from `plugins/phr-devops/server`.
 | `list [--search X]` | Lists release definitions. |
 | `show NAME [--json]` | Shows stages, deployment groups, approvals and variables, with secrets masked. |
 | `export NAME -o FILE` | Saves the raw definition as JSON. |
-| `create CLIENT.yaml [...] [--show-body]` | Creates new client pipeline(s) from the template. |
-| `update CLIENT.yaml [...]` | Changes **only** config values: variables, secrets, approvals, branch and deployment group. |
-| `sync CLIENT.yaml [...]` or `sync --all [--clients-dir DIR]` | Pushes the template **structure** (stages, tasks, artifacts) to clients and keeps each client's own values. `--clients-dir` defaults to `clients` and is removed in Phase 2. |
-| `rollback NAME [--list] [--backup FILE]` | Restores a definition from a backup (default: the latest). |
+| `plans` | Lists saved plans, newest first. |
+| `plan-show ID` | Shows a saved plan (input values are not shown). |
+| `plan-rollback CLIENT [--backup FILE]` | Plans a restore from a backup (default: the latest). Changes nothing. |
+| `apply ID [--yes] [--continue-on-error]` | Applies a saved plan to PRODUCTION. |
 
-Flags for the write commands (`create`, `update`, `sync`, `rollback`):
+Create, update and sync plans are made with the MCP tools; the CLI applies them. `apply` prints the plan and asks you to type the plan id; `--yes` skips that (for CI). It exits 0 when every step is `changed` or `unchanged`, and 1 when any step fails or is skipped. The CLI does not refuse a plan as a whole for a target outside `PHR_WRITE_TARGETS`; it checks each step as it runs. A disallowed step that would change something is reported as `failed` (write guard) and writes nothing; one that is already current is reported as `unchanged`. Steps before it that are allowed are applied. Without `--continue-on-error` the steps after a failed one are `skipped`; with it they run. Neither path writes a disallowed target. A 409 revision conflict fails that step and is never forced.
 
-- `--apply`: make the change. Without it the command is a dry run.
-- `--yes`: skip the typed confirmation (for CI).
-- `--continue-on-error`: keep going after a failed item in a bulk run.
-- `--no-diff` (`update`, `sync`, `rollback`): don't print the diff.
-- `--show-body` (`create` only): print the proposed definition as a diff.
-- `--allow-stage-removal` (`sync` only): allow removing a stage that exists only in the client pipeline.
-
-Before any write you type the pipeline name (one item) or `APPLY <n>` (several items).
-
-Example flow. Start with the test client `PHR-ZZTEST`. Copy `tests/fixtures/client_example.yaml` to a folder **outside the plugin** (the installed plugin cache is replaced on every update), for example `~/phr-clients/PHR-ZZTEST.yaml`, set `name: PHR-ZZTEST` in it, and pass that path. For `sync --all`, point `--clients-dir` at a folder outside the plugin too.
+Example flow, starting with the test client `PHR-ZZTEST`:
 
 ```powershell
 uv run --frozen phr-devops show PHR-ABC
-uv run --frozen phr-devops create ~/phr-clients/PHR-ZZTEST.yaml              # dry run
-uv run --frozen phr-devops create ~/phr-clients/PHR-ZZTEST.yaml --apply      # type PHR-ZZTEST to confirm
+# ask Claude: release_plan_create client=PHR-ZZTEST deployment_group=<ZZTEST group>
+#   variables={db_server_name, dab_server_name, web_server_name, job_server_name: ZZTEST servers, ...}
+#   (saves a plan, changes nothing; refused without deployment_group)
+uv run --frozen phr-devops plans
+uv run --frozen phr-devops plan-show <plan id>
+uv run --frozen phr-devops apply <plan id>        # type the plan id to confirm
 uv run --frozen phr-devops show PHR-ZZTEST
+uv run --frozen phr-devops plan-rollback PHR-ZZTEST
 ```
 
-Read all errors and warnings in the dry run first. Check values inherited from the template, including deployment targets and approvals. Creating a pipeline is not the same as running a release.
+Read all warnings in the plan first. Check values inherited from the template, including deployment targets and approvals. `release_plan_create` refuses to plan without an explicit `deployment_group`, and warns by name about any machine-tag variable (such as `db_server_name`) that keeps the template's value, because the new pipeline would then deploy to the template's servers. Creating a pipeline is not the same as running a release.
 
-### What each mode changes
+Approvals are given per stage as `{pre, post, mode}`. `mode` is `all` (every approver, any order; the default), `any` (any one approver) or `sequence` (every approver, in the listed order). These match the Azure DevOps "Any order", "Any one user" and "In sequence" options.
+
+### What each plan does
 
 | | create | sync | update |
 |---|---|---|---|
 | Starts from | template | template | the client's current definition |
-| Name, path, CI artifact, alias `_PHR-<CLIENT>` | set | set | unchanged |
-| Stages, tasks, artifacts, trigger tag filters | from template | **from template** | unchanged |
-| Variables not in the YAML | template value, with a warning | client's current value; new template variables are added with the template value (with a warning) | client's current value |
-| Template secret with no env var set | **error** | sends `null`, so Azure DevOps keeps the stored value | same as sync |
-| Approvals, deployment group, variable groups not in the YAML | from template | client's current | client's current |
-| Stage that exists only in the client pipeline | n/a | **blocked** unless `--allow-stage-removal` | unchanged |
+| Stages, tasks, artifacts | from template | **from template** | unchanged |
+| CI definition | from the inputs | kept from the client's live definition | unchanged (not an input) |
+| Trigger branch, secret names | from the inputs | kept from the client's live definition | kept, unless passed |
+| Deployment group | from the inputs (**required**) | kept from the client | kept, unless passed |
+| Release-level variables | template values, plus those passed | client's values; new template variables are added | client's values, plus those passed |
+| Stage-scoped variables | from template | **replaced by the template's** (client-only ones, including stage secrets, are removed) | unchanged |
+| Release-level variable groups | from template | **replaced by the template's** | unchanged |
+| Stage variable groups | from template, unless passed | kept from the client | kept, unless passed |
+| Approvals | from template, unless passed | kept from the client | kept, unless passed |
+| Other stage settings (conditions, options, gates, schedules, retention) | from template | **replaced by the template's** | unchanged |
+| Secrets | created empty | kept; Azure DevOps keeps the stored value | kept |
+| Stage that exists only in the client pipeline | n/a | **blocked** unless `allow_stage_removal` | unchanged |
 
-## Client YAML (until Phase 2)
-
-Phase 2 removes client YAML. Until then each client pipeline is one YAML file, named `PHR-<CLIENT>.yaml`. A full example is [`tests/fixtures/client_example.yaml`](tests/fixtures/client_example.yaml). Files whose name starts with `_` are ignored by `sync --all`.
-
-Keys:
-
-- `name` (required): must look like `PHR-<CLIENTCODE>` and must equal the client's repo **and** CI build definition name. The template uses `_$(Build.Repository.Name)` in paths, so a mismatch means the DB/DAB/report steps find no files.
-- `ci_definition`, `path`: optional overrides; default to `name` and `\<name>`.
-- `deployment_group`: name or id. Omit to keep the template's (on `create`) or the client's own (on `sync`).
-- `trigger.branch`: the branch filter. Stage tag filters come from the template.
-- `variables`: plain values. A template variable not listed here is inherited from the template on `create` (with a warning) or left as the client's current value on `sync`/`update`.
-- `secrets`: **names only**. Unknown keys and credential-looking variable names under `variables` are rejected.
-- `approvals`, `variable_groups`: optional, per stage.
-
-Secret values come from environment variables named `PHR_<CLIENTCODE>_<VARNAME>`: the `PHR-` prefix is stripped from the client name, non-alphanumeric characters become `_`, and everything is upper-cased. Client `PHR-HNBA` with secret `db_user_pw` reads `PHR_HNBA_DB_USER_PW`; client `PHR-HNBA-UAT` reads `PHR_HNBA_UAT_DB_USER_PW`.
-
-```powershell
-$env:PHR_ZZTEST_DB_USER_PW = "<database password>"
-```
+Secrets are passed as names only. Do not pass credentials as plain variables: plain values are stored in the plan inputs, and values that look like credentials are rejected. A trigger-branch change in the template does not reach clients through sync; use `release_plan_update` with `trigger_branch`.
 
 ## Runtime data
 
@@ -191,8 +202,8 @@ Runtime data lives in `~/.phr-devops/` (or `PHR_DEVOPS_HOME`), never inside the 
 | Path | Content |
 |---|---|
 | `backups/<definition name>/<timestamp>_rev<N>.json` | Full definition saved before every PUT. |
-| `plans/` | Reserved for later phases. |
-| `audit/` | Reserved for later phases. |
+| `plans/<plan id>.json` | Saved plans: inputs, revisions and a body hash, never a definition body. |
+| `audit/` | One audit line per applied step. |
 
 ## PAT scopes
 
@@ -245,13 +256,13 @@ phr_devops/
     ado.py                  Azure DevOps REST client (paging, retries, 409 handling, api-versions)
     settings.py             environment-variable settings
     naming.py               client names: RIL / ril / PHR-RIL -> PHR-RIL
-    plans.py                plan/apply engine (dry run by default, audit log on apply)
+    plans.py                plan/apply engine (saved plans, audit log on apply)
     redact.py               secret name/value patterns, message scrubbing, definition masking
     backup.py               backups before every PUT
     diff.py                 masked diffs
   toolsets/                 each: service.py (pure functions) + tools.py (MCP wrappers)
-    core_tools/             whoami
-    release/                release_list, release_show, release_diff (+ client YAML, transform)
+    core_tools/             whoami, plan_show, apply
+    release/                release_list, release_show, release_diff, release_plan_* (service, plans, transform)
     repos/                  repo_show
     pipelines/              ci_show
     policies/               policy_show
@@ -262,16 +273,27 @@ tests/                      pytest; fixtures hold no real secrets
 
 ## Safety rules
 
-- **Production target:** dry run by default; a write needs `--apply` plus the typed confirmation token.
-- **Backups:** the full definition JSON is saved before every PUT. `rollback` restores it with the current revision.
-- **Conflicts:** a 409 revision conflict (someone edited the pipeline after the plan) aborts that item. It is never forced.
+- **Production target:** planning changes nothing; only `apply` writes, after the plan id is typed back.
+- **Write guard:** only clients in `PHR_WRITE_TARGETS` (default `PHR-ZZTEST`) can be written; the template never.
+- **Stale plans:** apply re-renders and refuses a step if the target or template revision changed, or a required value is missing.
+- **Backups:** the full definition JSON is saved before every PUT. `plan-rollback` plans a restore with the current revision.
+- **Conflicts:** a 409 revision conflict (someone edited the pipeline after the plan) fails that item. It is never forced.
 - **Retries:** GET and PUT retry on 429/5xx. POST is never retried, so a timeout cannot create a duplicate pipeline.
-- **Secrets:** the PAT comes only from `ADO_PAT`. Tokens and secret variable values are masked in output, never stored in YAML, and never committed.
-- **Validation:** unknown YAML keys are rejected. Credential-looking variables (`*_pw`, `*password`, `api_key` and similar) must be listed under `secrets:`.
+- **Secrets:** the PAT comes only from `ADO_PAT`. Tokens and secret variable values are masked in output and never committed. Secrets are passed as names only and are created empty.
 - **Empty machine tags:** the plan fails if a machine-tag variable such as `$(db_server_name)` is empty, because that stage would deploy to no servers.
 - **Leftover template name:** you get a warning if the template name is still referenced after rendering.
 
 ### Before first production use
 
-1. Create a throw-away `PHR-ZZTEST` with `create --apply` and check it in the Azure DevOps UI.
-2. On `PHR-ZZTEST`, set a secret, run `sync --apply` **without** its environment variable, then run a release and confirm the secret still works. `sync` and `update` send `null` for unset secrets and rely on Azure DevOps keeping the stored value, so verify that behaviour once before trusting it on a real client.
+A rollback needs a backup, and a backup exists only after a PUT that changed something, so follow this order on `PHR-ZZTEST`. Never edit the template (`PHR-ABC`).
+
+1. **Create:** plan and apply `release_plan_create` with an explicit `deployment_group` and the ZZTEST server-name variables. Check it in the Azure DevOps UI. Then plan `release_plan_sync` and expect it to be unchanged; if it never is, Azure DevOps returns fields that differ from what was sent, and the step's `changes` list names them.
+2. **Change:** edit `PHR-ZZTEST` in the UI (for example, change a task setting) and set a secret value there.
+3. **Sync or update that writes (and backs up):** plan and apply `release_plan_sync`. It writes, saves a backup and restores the template's structure. Plan the sync again and expect unchanged. Run a release and confirm the secret still works: sync sends `null` for secrets and relies on Azure DevOps keeping the stored value. Optionally, apply a `release_plan_update` of one variable (or of approvals, then re-plan and expect unchanged).
+4. **Rollback:** run `plan-rollback` (or `release_plan_rollback`) and `apply`, and confirm the definition is restored.
+
+### Known limits
+
+- If a PUT is applied by the server but the response is lost, the step is reported as failed. Re-running the plan then reports a stale plan or no change. It never double-writes, because the revision is checked.
+- Plain variable values are stored in plan inputs. Pass secrets as secret names only.
+- **What sync replaces (ADR-0016):** sync replaces each client's stage-scoped variables (including stage secret variables) and release-level variable groups with the template's, keeping only the client's identity fields: name, ids, path, CI definition, trigger branch, deployment group, approvals, stage variable groups, release-level variable values and secret names. Other stage settings (conditions, options, gates, schedules, retention) also come from the template. Each sync or update step lists what changes in `changes` (in the plan tool result and in `plan_show`), by name only: per stage, the variables added, removed or changed, the variable groups, and the names of the settings keys that differ. Read it before you approve a sync. Values are never shown; for a secret, only its name.

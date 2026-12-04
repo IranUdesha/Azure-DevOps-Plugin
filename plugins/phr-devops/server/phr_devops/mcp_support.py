@@ -68,7 +68,9 @@ def run_tool(fn: Callable[..., T], *args: Any, **kw: Any) -> T:
     """Call ``fn(*args, **kw)``; turn expected failures into a short ToolError.
 
     AdoError, ConfigError, ValueError and requests network errors become a
-    ToolError whose message has no stack trace and no PAT. A ToolError passes
+    ToolError whose message has no stack trace and no PAT. KeyError and TypeError
+    (a response missing a field or of the wrong type) become "Unexpected response
+    shape from Azure DevOps: <exception type>". A ToolError passes
     through unchanged. Anything else propagates (the SDK reports it to the model
     only as "Error executing tool <name>" and logs the traceback to stderr).
     """
@@ -83,6 +85,8 @@ def run_tool(fn: Callable[..., T], *args: Any, **kw: Any) -> T:
                else scrub(f"Configuration error: {e}", cap=MAX_ERROR_CHARS))
     except ValueError as e:
         msg = scrub(str(e), cap=MAX_ERROR_CHARS)
+    except (KeyError, TypeError) as e:
+        msg = f"Unexpected response shape from Azure DevOps: {type(e).__name__}"
     except requests.RequestException as e:
         msg = scrub(f"Could not reach Azure DevOps ({type(e).__name__}).",
                     cap=MAX_ERROR_CHARS)

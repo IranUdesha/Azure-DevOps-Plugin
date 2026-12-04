@@ -61,3 +61,13 @@ def test_disabled_repo_skips_refs():
     out = service.show_repo(ado, "off")  # get_paged would KeyError if called
     assert out["branches"] == [] and out["branches_note"] == "repository is disabled"
     assert out["isDisabled"] is True
+    assert out["has_main"] is None
+
+
+def test_branches_capped_but_has_main_uses_full_list():
+    names = [f"refs/heads/feature/{i:04d}" for i in range(300)] + ["refs/heads/main"]
+    out = service.show_repo(_ado(names), "ril")
+    assert len(out["branches"]) == service.MAX_BRANCHES == 200
+    assert "main" not in out["branches"] and out["has_main"] is True
+    assert out["truncated"] == {"shown": 200, "total": 301}
+    assert "truncated" not in service.show_repo(_ado(), "ril")

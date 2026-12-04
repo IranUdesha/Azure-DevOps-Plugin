@@ -86,7 +86,8 @@ def show_groups(ado, client: str) -> Dict[str, Any]:
                     continue
                 if lookups >= MAX_LOOKUPS:
                     truncated = True
-                    members.append({"descriptor": md, "unresolved": True,
+                    kind = "group" if md.lower().startswith(_GROUP_PREFIXES) else "user"
+                    members.append({"descriptor": md, "kind": kind, "unresolved": True,
                                     "unresolvedReason": "lookup budget"})
                     continue
                 lookups += 1

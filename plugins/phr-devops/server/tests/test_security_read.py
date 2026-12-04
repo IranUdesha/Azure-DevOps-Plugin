@@ -104,6 +104,7 @@ def test_lookup_budget():
     members = [m for g in r["groups"] for m in g["members"]]
     assert sum(1 for m in members if m.get("unresolvedReason") == "lookup budget") == 50
     assert len(members) == 250
+    assert all(m.get("kind") in ("user", "group") for m in members)
 
 
 def test_memberships_error_per_group():

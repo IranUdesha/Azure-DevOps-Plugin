@@ -262,3 +262,33 @@ def test_diff_still_compares_path_inputs():
     _tasks(c)[0]["inputs"]["scriptPath"] = "b.ps1"
     out = read.diff_definition(FakeAdo(tpl, c), "PHR-XYZ", "PHR-ABC")
     assert any(d["path"].endswith("input[scriptPath]") for d in out["differences"])
+
+
+def test_list_capped_with_total_count():
+    tpl = _template()
+    defs = [{**copy.deepcopy(tpl), "id": i, "name": f"PHR-C{i:04d}"} for i in range(read.MAX_DEFINITIONS + 3)]
+    out = read.list_definitions(FakeAdo(*defs))
+    assert out["count"] == read.MAX_DEFINITIONS + 3
+    assert len(out["definitions"]) == read.MAX_DEFINITIONS == 500
+    assert out["truncated"] == {"shown": 500, "total": 503}
+    assert "truncated" not in read.list_definitions(FakeAdo(tpl))
+
+
+def test_diff_capped():
+    tpl = _template()
+    c = _client(tpl)
+    for i in range(read.MAX_DIFFERENCES + 10):
+        c["variables"][f"extra_{i:04d}"] = {"value": "v"}
+    out = read.diff_definition(FakeAdo(tpl, c), "PHR-XYZ", "PHR-ABC")
+    assert out["identical"] is False
+    assert len(out["differences"]) == read.MAX_DIFFERENCES == 200
+    assert out["truncated"] == {"shown": 200, "total": 210}
+
+
+def test_diff_tolerates_missing_stage_and_phase_names():
+    tpl = _template()
+    c = _client(tpl)
+    del c["environments"][0]["name"]
+    del c["environments"][1]["deployPhases"][0]["name"]
+    out = read.diff_definition(FakeAdo(tpl, c), "PHR-XYZ", "PHR-ABC")
+    assert ("stage[?]", "stage extra in client") in {(d["path"], d["kind"]) for d in out["differences"]}

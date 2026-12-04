@@ -19,13 +19,18 @@ from .transform import primary_alias
 
 SECRET_MARK = "<secret>"
 # Unverified until the live check: phaseType may come back as a number or a name.
+MAX_DEFINITIONS = 500
+MAX_DIFFERENCES = 200
 _PHASE_TYPES = {"1": "agentbaseddeployment", "2": "runonserver", "4": "machinegroupbaseddeployment"}
 
 
 def list_definitions(ado, search: Optional[str] = None) -> Dict[str, Any]:
     defs = ado.list_release_definitions(search)
     out = [{"id": d.get("id"), "name": d.get("name"), "path": d.get("path")} for d in defs]
-    return {"count": len(out), "definitions": out}
+    result: Dict[str, Any] = {"count": len(out), "definitions": out[:MAX_DEFINITIONS]}
+    if len(out) > MAX_DEFINITIONS:
+        result["truncated"] = {"shown": MAX_DEFINITIONS, "total": len(out)}
+    return result
 
 
 def _load(ado, name: str) -> Dict[str, Any]:
@@ -114,7 +119,8 @@ def _diff_task(path: str, t: Optional[Dict], c: Optional[Dict], out: List[Dict])
         return add(path, "task removed", t.get("name"), None)
     if t is None:
         return add(path, "task added", None, c.get("name"))
-    for f in ("taskId", "version", "enabled", "name"):
+    # taskId and name are the alignment key (_diff_tasks), so only these can differ here.
+    for f in ("version", "enabled"):
         if t.get(f) != c.get(f):
             add(f"{path}/{f}", "task changed", t.get(f), c.get(f))
     ti, ci = t.get("inputs") or {}, c.get("inputs") or {}
@@ -158,8 +164,8 @@ def diff_definition(ado, name: str, template: str) -> Dict[str, Any]:
     def add(path, kind, tv=None, cv=None):
         diffs.append({"path": path, "kind": kind, "template": tv, "client": cv})
 
-    te = {e["name"]: e for e in tpl.get("environments", [])}
-    ce = {e["name"]: e for e in client.get("environments", [])}
+    te = {e.get("name", "?"): e for e in tpl.get("environments", [])}
+    ce = {e.get("name", "?"): e for e in client.get("environments", [])}
     for n in te:
         if n not in ce:
             add(f"stage[{n}]", "stage missing in client")
@@ -173,8 +179,8 @@ def diff_definition(ado, name: str, template: str) -> Dict[str, Any]:
         add("stages", "stage order differs", to, co)
 
     for n in to:
-        tp = {p["name"]: p for p in te[n].get("deployPhases", []) or []}
-        cp = {p["name"]: p for p in ce[n].get("deployPhases", []) or []}
+        tp = {p.get("name", "?"): p for p in te[n].get("deployPhases", []) or []}
+        cp = {p.get("name", "?"): p for p in ce[n].get("deployPhases", []) or []}
         for pn in tp:
             if pn not in cp:
                 add(f"stage[{n}]/phase[{pn}]", "phase missing in client")
@@ -202,4 +208,8 @@ def diff_definition(ado, name: str, template: str) -> Dict[str, Any]:
         if a != b:
             add(f"variable[{k}]/isSecret", "secret flag differs", a, b)
 
-    return {"template": template, "client": name, "identical": not diffs, "differences": diffs}
+    out: Dict[str, Any] = {"template": template, "client": name, "identical": not diffs,
+                           "differences": diffs[:MAX_DIFFERENCES]}
+    if len(diffs) > MAX_DIFFERENCES:
+        out["truncated"] = {"shown": MAX_DIFFERENCES, "total": len(diffs)}
+    return out

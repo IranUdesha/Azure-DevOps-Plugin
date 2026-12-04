@@ -78,3 +78,12 @@ def test_invalid_client_raises(patched):
     patched()
     with pytest.raises(ValueError):
         service.inspect_client(object(), SETTINGS, "bad name!")
+
+
+def test_key_error_section_isolated(patched):
+    patched(policies=KeyError("name"))
+    out = service.inspect_client(object(), SETTINGS, "ril")
+    assert "error" in out["policies"]
+    for k in SECTIONS:
+        if k != "policies":
+            assert out[k] == {"ok": k}

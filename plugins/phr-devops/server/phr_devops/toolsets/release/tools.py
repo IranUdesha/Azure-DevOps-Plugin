@@ -15,7 +15,8 @@ def register(mcp: MCPServer) -> None:
     def release_list(search: Optional[str] = None) -> dict:
         """List classic release pipelines in the PRODUCTION Azure DevOps project (read-only).
 
-        Optional ``search`` filters by name. Returns id, name and path of each.
+        Optional ``search`` filters by name. Returns id, name and path of each (up to
+        500; ``count`` is the total and ``truncated`` says when more exist).
         """
         s = get_settings()
         return run_tool(read.list_definitions, get_ado(s), search)
@@ -31,16 +32,20 @@ def register(mcp: MCPServer) -> None:
         task inputs that look like passwords, tokens or keys are masked.
         """
         s = get_settings()
-        name = client_name(client)
-        if name.lower() == s.template.lower():
-            name = s.template  # the template itself: show it as named in settings
-        return run_tool(lambda: read.show_definition(get_ado(s), name, full))
+
+        def show() -> dict:
+            name = client_name(client)
+            if name.lower() == s.template.lower():
+                name = s.template  # the template itself: show it as named in settings
+            return read.show_definition(get_ado(s), name, full)
+        return run_tool(show)
 
     @mcp.tool()
     def release_diff(client: str) -> dict:
         """Compare a client's release pipeline with the template (read-only, PRODUCTION).
 
         Structure only: stages, phases, tasks, input keys and variable names.
+        Up to 200 differences are listed (``truncated`` says when there are more).
         Client-specific values are ignored and secrets are never shown.
         ``client`` is a code (RIL) or name (PHR-RIL).
         """

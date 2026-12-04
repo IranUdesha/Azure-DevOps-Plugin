@@ -218,3 +218,86 @@ def test_audit_appends(tmp_path):
 def test_step_result_to_dict_is_json():
     res = execute(new_plan("t", [_step(1)]), {"ensure_thing": FlipEnsurer()}, ado=None, apply=True)
     json.dumps([r.to_dict() for r in res])
+
+
+# ------------------------------------------------------------ fix round 1
+
+def test_unwritable_audit_dir_raises_before_any_apply(tmp_path):
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x", encoding="utf-8")
+    ens = FlipEnsurer()
+    with pytest.raises(OSError):
+        execute(new_plan("t", [_step(1), _step(2)]), {"ensure_thing": ens}, ado=None,
+                apply=True, audit_dir=blocker / "audit")
+    assert ens.apply_calls == 0
+    assert ens.check_calls == 0
+
+
+def test_audit_write_failure_mid_run_keeps_results(tmp_path, monkeypatch):
+    from phr_devops.core import plans
+
+    def broken(*a, **k):
+        raise PermissionError("disk says no")
+
+    monkeypatch.setattr(plans, "_audit", broken)
+    ens = FlipEnsurer()
+    res = execute(new_plan("t", [_step(1), _step(2), _step(3)]), {"ensure_thing": ens},
+                  ado=None, apply=True, audit_dir=tmp_path / "audit")
+    assert [r.status for r in res] == ["changed", "skipped", "skipped"]
+    assert "audit write failed: PermissionError" in res[0].detail
+    assert ens.apply_calls == 1
+
+
+def test_save_is_atomic_and_refuses_overwrite(tmp_path):
+    store = PlanStore(tmp_path / "plans")
+    p = new_plan("t", [_step(1)])
+    store.save(p)
+    assert not list((tmp_path / "plans").glob("*.tmp"))
+    with pytest.raises(FileExistsError):
+        store.save(p)
+
+
+def test_plan_id_must_fully_match(tmp_path):
+    # "$" would accept a trailing newline; fullmatch must not.
+    with pytest.raises(ValueError, match="Invalid plan id"):
+        PlanStore(tmp_path).load("20261204-153012-abcdef\n")
+
+
+def test_load_rejects_id_mismatch(tmp_path):
+    store = PlanStore(tmp_path)
+    p = new_plan("t", [_step(1)])
+    path = store.save(p)
+    other = "20000101-000000-000000"
+    path.rename(tmp_path / f"{other}.json")
+    with pytest.raises(ValueError):
+        store.load(other)
+
+
+class SecretReturningEnsurer(FlipEnsurer):
+    def apply(self, step, ado):
+        super().apply(step, ado)
+        return {"id": 7, "nested": {"clientSecret": "s3", "items": [{"token": "t"}]}}
+
+
+def test_apply_result_secret_keys_masked():
+    res = execute(new_plan("t", [_step(1)]), {"ensure_thing": SecretReturningEnsurer()},
+                  ado=None, apply=True)
+    r = res[0].result
+    assert r["id"] == 7
+    assert r["nested"]["clientSecret"] == "<masked>"
+    assert r["nested"]["items"][0]["token"] == "<masked>"
+
+
+def test_failed_detail_masks_pat(monkeypatch):
+    monkeypatch.setenv("ADO_PAT", "dummy-not-a-token")
+
+    class Leaky:
+        def check(self, step, ado):
+            raise RuntimeError("auth header was dummy-not-a-token")
+
+        def apply(self, step, ado):  # pragma: no cover
+            raise AssertionError
+
+    res = execute(new_plan("t", [_step(1)]), {"ensure_thing": Leaky()}, ado=None)
+    assert res[0].status == "failed"
+    assert "dummy-not-a-token" not in res[0].detail

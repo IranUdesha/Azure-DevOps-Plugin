@@ -16,7 +16,7 @@ def register(mcp: MCPServer) -> None:
 
         Returns the org, project and template names, the authenticated user, and one
         result per scope probe (code, build, release, graph, identity, project,
-        deployment_groups, permission_evaluation): ok, missing (401/403), error or
+        deployment_groups, permission_evaluation): ok, missing (401/203/403), error or
         skipped. permission_evaluation also reports create_repository (true/false),
         i.e. whether the caller may create repositories in the project. Changes nothing.
         """

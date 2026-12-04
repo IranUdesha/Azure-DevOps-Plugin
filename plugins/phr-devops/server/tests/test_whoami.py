@@ -121,7 +121,15 @@ def test_only_one_post_with_exact_body_rest_are_gets():
     assert gets[URLS["build"]] == {"$top": 1}
     assert gets[URLS["release"]] == {"$top": 1}
     assert gets[URLS["deployment_groups"]] == {"$top": 1}
-    assert gets[URLS["graph"]]["api-version"] == "7.1-preview.1"
+    # Graph REST is preview-only at 7.1 (learn.microsoft.com); plain 7.1 would 400.
+    assert gets[URLS["graph"]] == {"api-version": "7.1-preview.1"}
+    assert service.GRAPH_API_VERSION == "7.1-preview.1"
+    # connectionData is undocumented: its version lives in an UNVERIFIED constant.
+    assert gets[URLS["connection"]] == {"api-version": service.CONNECTION_DATA_API_VERSION}
+    # Identities, projects, git, build, release and deployment groups are GA 7.1:
+    # no override, so AdoClient's default api-version=7.1 applies.
+    for key in ("code", "build", "release", "identity", "project", "deployment_groups"):
+        assert "api-version" not in gets[URLS[key]], key
     assert gets[URLS["identity"]] == {"searchFilter": "General", "filterValue": "Dev Example",
                                       "queryMembership": "None"}
 

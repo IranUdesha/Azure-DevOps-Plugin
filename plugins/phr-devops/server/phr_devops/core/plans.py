@@ -12,6 +12,7 @@ never param values.
 from __future__ import annotations
 
 import json
+import os
 import re
 import secrets
 from dataclasses import asdict, dataclass, field
@@ -19,13 +20,15 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
+from .settings import PAT_ENV
+
 __all__ = [
     "SECRET_KEY_RE", "PLAN_ID_RE", "STATUSES", "Step", "Plan", "PlanStore", "Ensurer",
-    "StepResult", "new_plan", "new_plan_id", "validate_params", "execute",
+    "StepResult", "new_plan", "new_plan_id", "validate_params", "mask_secret_keys", "execute",
 ]
 
 SECRET_KEY_RE = re.compile(r"(_pw|pwd|password|passwd|secret|token|api_?key)$", re.I)
-PLAN_ID_RE = re.compile(r"^\d{8}-\d{6}-[0-9a-f]{6}$")
+PLAN_ID_RE = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")   # always used with fullmatch
 STATUSES = ("unchanged", "would_change", "changed", "failed", "skipped")
 
 
@@ -50,6 +53,33 @@ def validate_params(params: Any, path: str = "params") -> None:
     elif isinstance(params, (list, tuple)):
         for i, v in enumerate(params):
             validate_params(v, f"{path}[{i}]")
+
+
+MASK = "<masked>"
+MAX_DETAIL_CHARS = 500
+
+
+def mask_secret_keys(obj: Any) -> Any:
+    """Deep copy of ``obj`` with the values of secret-looking keys replaced by MASK."""
+    if isinstance(obj, Mapping):
+        return {k: (MASK if isinstance(k, str) and SECRET_KEY_RE.search(k) else mask_secret_keys(v))
+                for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [mask_secret_keys(v) for v in obj]
+    return obj
+
+
+def _scrub(message: str) -> str:
+    """Mask the PAT if it appears and cap the length. core has no shared scrub helper
+    (mcp_support._scrub is MCP-side and core must not import it), so this mirrors it."""
+    pat = os.environ.get(PAT_ENV) or ""
+    if len(pat) >= 4 and pat in message:
+        message = message.replace(pat, "***")
+    return message[:MAX_DETAIL_CHARS]
+
+
+def _is_plan_id(value: Any) -> bool:
+    return isinstance(value, str) and PLAN_ID_RE.fullmatch(value) is not None
 
 
 @dataclass
@@ -125,22 +155,31 @@ class PlanStore:
         self.plans_dir = Path(plans_dir)
 
     def _path(self, plan_id: str) -> Path:
-        if not isinstance(plan_id, str) or not PLAN_ID_RE.match(plan_id):
+        if not _is_plan_id(plan_id):
             raise ValueError(f"Invalid plan id {plan_id!r}")
         return self.plans_dir / f"{plan_id}.json"
 
     def save(self, plan: Plan) -> Path:
+        """Write the plan atomically. Plans are immutable once shown: an existing id
+        raises FileExistsError."""
         plan.validate()
         path = self._path(plan.id)
+        if path.exists():
+            raise FileExistsError(f"Plan {plan.id} already exists")
         self.plans_dir.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(plan.to_dict(), indent=2), encoding="utf-8")
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(plan.to_dict(), indent=2), encoding="utf-8")
+        os.replace(tmp, path)
         return path
 
     def load(self, plan_id: str) -> Plan:
         path = self._path(plan_id)
         if not path.is_file():
             raise ValueError(f"Plan {plan_id} not found")
-        return Plan.from_dict(json.loads(path.read_text(encoding="utf-8")))
+        plan = Plan.from_dict(json.loads(path.read_text(encoding="utf-8")))
+        if plan.id != plan_id:
+            raise ValueError(f"Plan file {path.name} holds plan id {plan.id!r}, not {plan_id!r}")
+        return plan
 
     def list(self) -> List[Tuple[str, str, str]]:
         """(id, title, created) for every readable plan, sorted by id."""
@@ -148,7 +187,7 @@ class PlanStore:
         if not self.plans_dir.is_dir():
             return out
         for f in sorted(self.plans_dir.glob("*.json")):
-            if not PLAN_ID_RE.match(f.stem):
+            if not _is_plan_id(f.stem):
                 continue
             try:
                 d = json.loads(f.read_text(encoding="utf-8"))
@@ -177,13 +216,17 @@ class StepResult:
         return asdict(self)
 
 
+def _audit_file(audit_dir: Path, now: Optional[datetime] = None) -> Path:
+    return Path(audit_dir) / f"audit-{(now or _utc_now()):%Y%m%d}.jsonl"
+
+
 def _audit(audit_dir: Path, plan: Plan, step: Step, status: str) -> None:
     now = _utc_now()
-    audit_dir.mkdir(parents=True, exist_ok=True)
     line = {"time": now.isoformat(timespec="seconds").replace("+00:00", "Z"),
             "plan_id": plan.id, "step_id": step.id, "kind": step.kind,
             "target": step.target, "status": status}
-    with (audit_dir / f"audit-{now:%Y%m%d}.jsonl").open("a", encoding="utf-8") as fh:
+    Path(audit_dir).mkdir(parents=True, exist_ok=True)
+    with _audit_file(audit_dir, now).open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(line) + "\n")
 
 
@@ -195,20 +238,36 @@ def execute(plan: Plan, registry: Mapping[str, Ensurer], ado: Any, *, apply: boo
     (applied), failed (unknown kind or an exception), skipped (after a failure,
     unless ``continue_on_error``). With ``apply=True`` and ``audit_dir``, one JSON
     line per step goes to ``audit_dir/audit-YYYYMMDD.jsonl`` (no param values).
+
+    Audit safety: with ``apply=True`` and ``audit_dir``, the audit file is opened
+    for append before any step runs; if that fails, OSError propagates and nothing
+    is applied. If an audit write fails after a step, that step's result keeps its
+    status, its detail notes the failure, and every later step is ``skipped``.
     """
     plan.validate()
+    auditing = apply and audit_dir is not None
+    if auditing:
+        Path(audit_dir).mkdir(parents=True, exist_ok=True)
+        with _audit_file(audit_dir).open("a", encoding="utf-8"):
+            pass
     results: List[StepResult] = []
-    stopped = False
+    stop_reason: Optional[str] = None
     for step in plan.steps:
-        if stopped:
-            res = StepResult(step.id, "skipped", "an earlier step failed")
+        if stop_reason:
+            res = StepResult(step.id, "skipped", stop_reason)
         else:
             res = _run_step(step, registry, ado, apply)
             if res.status == "failed" and not continue_on_error:
-                stopped = True
+                stop_reason = "an earlier step failed"
         results.append(res)
-        if apply and audit_dir is not None:
-            _audit(Path(audit_dir), plan, step, res.status)
+        if auditing:
+            try:
+                _audit(Path(audit_dir), plan, step, res.status)
+            except OSError as e:
+                note = f"audit write failed: {type(e).__name__}"
+                res.detail = f"{res.detail}; {note}" if res.detail else note
+                stop_reason = note
+                auditing = False  # the log is broken; later steps are skipped anyway
     return results
 
 
@@ -222,6 +281,7 @@ def _run_step(step: Step, registry: Mapping[str, Ensurer], ado: Any, apply: bool
         if not apply:
             return StepResult(step.id, "would_change", step.summary)
         out = ensurer.apply(step, ado)
-        return StepResult(step.id, "changed", step.summary, dict(out or {}))
+        return StepResult(step.id, "changed", step.summary,
+                          mask_secret_keys(dict(out)) if out is not None else {})
     except Exception as e:  # each step reports its own failure
-        return StepResult(step.id, "failed", f"{type(e).__name__}: {e}"[:500])
+        return StepResult(step.id, "failed", _scrub(f"{type(e).__name__}: {e}"))

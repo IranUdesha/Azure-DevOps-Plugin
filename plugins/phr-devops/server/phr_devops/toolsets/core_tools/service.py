@@ -27,7 +27,7 @@ GRAPH_API_VERSION = "7.1-preview.1"
 # shape (authenticatedUser.id / providerDisplayName / properties.Account) are
 # UNVERIFIED until a live check.
 CONNECTION_DATA_PATH = "connectionData"
-CONNECTION_DATA_API_VERSION = "7.1-preview"
+CONNECTION_DATA_API_VERSION = "7.1-preview"  # UNVERIFIED until live check
 
 MISSING_STATUSES = (401, 203, 403)
 

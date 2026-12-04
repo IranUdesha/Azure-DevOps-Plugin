@@ -19,6 +19,7 @@ Each record explains one decision: its context, what was chosen, the alternative
 | [ADR-0011](0011-hybrid-privileged-writes.md) | Route privileged writes locally or through a pipeline, by permission | Accepted |
 | [ADR-0012](0012-seed-repos-from-phr-template.md) | Seed new client repos from a clean PHR-TEMPLATE repo | Accepted |
 | [ADR-0013](0013-plan-apply-idempotent-writes.md) | Make every change plan-first, idempotent and backed up | Accepted |
+| [ADR-0014](0014-azure-devops-target-from-environment.md) | Take the Azure DevOps target only from environment variables | Accepted |
 
 ## Pinned for later (not yet decided)
 

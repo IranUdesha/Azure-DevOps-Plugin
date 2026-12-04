@@ -1,6 +1,6 @@
 # phr-devops server
 
-Python MCP server and CLI for the `phr-devops` plugin. The MCP server (Phase 1) is read-only. The CLI creates, updates and bulk-syncs the **PHR classic release pipelines** in Azure DevOps (org `PeoplesHR`, project `Production-Customizations`), using the `PHR-ABC` release definition as the template.
+Python MCP server and CLI for the `phr-devops` plugin. The MCP server (Phase 1) is read-only. The CLI creates, updates and bulk-syncs the **PHR classic release pipelines** in Azure DevOps, using a template release definition (PHR-ABC at PeoplesHR). The organization, project and template come from required environment variables; there are no built-in defaults.
 
 Created by Iran Udesha, Senior DevOps Engineer.
 
@@ -8,7 +8,7 @@ Created by Iran Udesha, Senior DevOps Engineer.
 
 ## MCP server
 
-`phr-devops-mcp` is a stdio MCP server that the plugin's `.mcp.json` starts with `uv`. It gives Claude Code nine **read-only** tools for PeoplesHR's PRODUCTION Azure DevOps. It has no write tools and changes nothing. Clients may be named `RIL`, `ril` or `PHR-RIL`.
+`phr-devops-mcp` is a stdio MCP server that the plugin's `.mcp.json` starts with `uv`. It gives Claude Code nine **read-only** tools for the PRODUCTION Azure DevOps organization and project set in `ADO_ORG` and `ADO_PROJECT`. It has no write tools and changes nothing. Clients may be named `RIL`, `ril` or `PHR-RIL`.
 
 | Tool | What it does |
 |---|---|
@@ -34,15 +34,20 @@ Tools return compact summaries because Claude Code limits MCP output to 25,000 t
    ```
 
    Inside a Claude Code session you can use `/plugin marketplace add` and `/plugin install` instead.
-2. Set `ADO_PAT` as a persistent **user** environment variable (Windows: Settings, search "environment variables", User variables). Use a developer PAT (see "PAT scopes"). Never type the PAT into a Claude Code prompt.
-3. Fully restart Claude Code so it sees the variable. `.mcp.json` passes it on with `${ADO_PAT:-}`.
+2. Set these persistent **user** environment variables (Windows: Settings, search "environment variables", User variables). See "Environment variables" below.
+   - `ADO_ORG` (for PeoplesHR: `PeoplesHR`)
+   - `ADO_PROJECT` (for PeoplesHR: `Production-Customizations`)
+   - `PHR_TEMPLATE` (for PeoplesHR: `PHR-ABC`)
+   - `ADO_PAT`: a developer PAT (see "PAT scopes"). Never type the PAT into a Claude Code prompt.
+3. Fully restart Claude Code so it sees the variables. `.mcp.json` passes each one on as `${NAME:-}`.
 4. After a plugin change, run `/reload-plugins`. Check the server with `/mcp` or `claude mcp list`.
 5. Ask Claude to run `whoami` first. It reports the PAT's identity and missing scopes.
 
 ### Troubleshooting
 
 - **Server missing or "failed" in `/mcp`:** the first start installs the server's dependencies with `uv`, which can exceed the startup timeout. Run `uv sync --frozen` once in `plugins/phr-devops/server`, or raise `MCP_TIMEOUT` (milliseconds).
-- **"ADO_PAT is not set":** the variable was not set before Claude Code started. Set it as a user variable and restart Claude Code fully.
+- **"ADO_PAT is not set" or "Missing required environment variable(s): ...":** the variables were not set before Claude Code started. Set them as user variables and restart Claude Code fully.
+- **Wrong organization or project:** run `whoami`; it shows the org, project and template in use.
 - **401/403 from one tool:** the PAT lacks that scope. Run `whoami`. `client_inspect` lists such sections under `warnings`.
 - **OneDrive or cross-drive hardlink warning:** `.mcp.json` already sets `UV_LINK_MODE=copy`.
 - **Logs:** the server writes only to stderr; stdout is the MCP channel.
@@ -72,28 +77,43 @@ If the repo is on OneDrive, or the uv cache is on another drive than the repo, u
 
 ## Environment variables
 
-An empty value counts as unset, so the default applies.
+The Azure DevOps target has **no built-in defaults**: every user sets `ADO_ORG`, `ADO_PROJECT` and `PHR_TEMPLATE` (ADR-0014). A value that is empty, blank or an unexpanded `${...}` counts as unset. A missing variable is reported by name: the CLI exits with code 2, and each MCP tool returns the error (the server itself still starts).
 
-| Variable | Default | Purpose |
-|---|---|---|
-| `ADO_PAT` | none | Azure DevOps personal access token. Required for any Azure DevOps call. |
-| `ADO_ORG` | `PeoplesHR` | Azure DevOps organization. |
-| `ADO_PROJECT` | `Production-Customizations` | Azure DevOps project. |
-| `PHR_TEMPLATE` | `PHR-ABC` | Template release definition. |
-| `PHR_DEVOPS_HOME` | `~/.phr-devops` | Runtime data folder (backups, plans, audit). |
+| Variable | Required | PeoplesHR value | Purpose |
+|---|---|---|---|
+| `ADO_ORG` | yes | `PeoplesHR` | Azure DevOps organization. |
+| `ADO_PROJECT` | yes | `Production-Customizations` | Azure DevOps project. |
+| `PHR_TEMPLATE` | yes | `PHR-ABC` | Template release definition. |
+| `ADO_PAT` | for any Azure DevOps call | your PAT | Azure DevOps personal access token. |
+| `PHR_DEVOPS_HOME` | no (default `~/.phr-devops`) | | Runtime data folder (backups, plans, audit). |
 
-Set the PAT in your session, replacing the placeholder. Never put it in a file or commit it. Typing secrets into a terminal can expose them in its history.
-
-PowerShell:
+Set the non-secret variables persistently, for your user (PowerShell):
 
 ```powershell
-$env:ADO_PAT = "<your-PAT>"
+[Environment]::SetEnvironmentVariable('ADO_ORG', 'PeoplesHR', 'User')
+[Environment]::SetEnvironmentVariable('ADO_PROJECT', 'Production-Customizations', 'User')
+[Environment]::SetEnvironmentVariable('PHR_TEMPLATE', 'PHR-ABC', 'User')
 ```
 
-bash:
+bash (add to `~/.bashrc` or `~/.profile`):
 
 ```bash
-export ADO_PAT="<your-PAT>"
+export ADO_ORG=PeoplesHR ADO_PROJECT=Production-Customizations PHR_TEMPLATE=PHR-ABC
+```
+
+Set the PAT without it landing in your shell history. Never put it in a file or commit it.
+
+PowerShell (persistent, user scope):
+
+```powershell
+$s = Read-Host 'ADO PAT' -AsSecureString
+[Environment]::SetEnvironmentVariable('ADO_PAT', [Net.NetworkCredential]::new('', $s).Password, 'User')
+```
+
+bash (this session only):
+
+```bash
+read -rs ADO_PAT && export ADO_PAT
 ```
 
 ## CLI commands

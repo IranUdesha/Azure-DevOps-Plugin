@@ -240,12 +240,12 @@ Ten phases in two tracks: read-only tools first, the loader proved early in para
 - [x] Lay out the marketplace repo: `.claude-plugin/marketplace.json`, `plugins/phr-devops/.claude-plugin/plugin.json`, `.gitignore`, `CLAUDE.md`, `docs/`
 - [x] Move `phr-release-tool` into `plugins/phr-devops/server/` as package `phr_devops` (tests pass)
 - [ ] Create the private GitHub repo `PHR-DEVOPS-PLUGINS` and push the first commit
-- [ ] Split the package into `core/` and `toolsets/release/`
-- [ ] Switch to `uv`: `pyproject.toml` (`requires-python >=3.12`), `.python-version`, `uv.lock`
-- [ ] Replace the `phr-release.yaml` settings file with environment variables and defaults
-- [ ] Move backups and plans to `~/.phr-devops/`; read the PAT from `ADO_PAT` only
-- [ ] Rewrite `server/README.legacy.md` as the server README
-- [ ] Fix the final PAT scope lists (developer and admin)
+- [x] Split the package into `core/` and `toolsets/release/`
+- [x] Switch to `uv`: `pyproject.toml` (`requires-python >=3.12`), `.python-version`, `uv.lock`
+- [x] Replace the `phr-release.yaml` settings file with environment variables and defaults
+- [x] Move backups and plans to `~/.phr-devops/`; read the PAT from `ADO_PAT` only
+- [x] Rewrite `server/README.legacy.md` as the server README (`server/README.md`)
+- [ ] Fix the final PAT scope lists (developer and admin). Draft in `server/README.md`, awaiting sign-off
 
 Done when: `uv run --frozen pytest` passes and `phr-devops list` works with a PAT.
 

@@ -12,7 +12,6 @@ Nothing here writes to stdout: stdout is the MCP stdio channel. Logs go to stder
 from __future__ import annotations
 
 import logging
-import os
 import sys
 from typing import Any, Callable, Optional, TypeVar
 
@@ -21,6 +20,7 @@ from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from .core.ado import AdoClient, AdoError
+from .core.redact import scrub
 from .core.settings import PAT_ENV, ConfigError, Settings
 
 __all__ = ["MCPServer", "ToolError", "PAT_MISSING_MESSAGE", "configure_logging",
@@ -64,16 +64,6 @@ def get_ado(settings: Optional[Settings] = None) -> AdoClient:
     return AdoClient(settings.org, settings.project, pat)
 
 
-def _scrub(message: str) -> str:
-    """Mask the PAT if it somehow appears, and keep the message short."""
-    pat = os.environ.get(PAT_ENV) or ""
-    if len(pat) >= 4 and pat in message:
-        message = message.replace(pat, "***")
-    if len(message) > MAX_ERROR_CHARS:
-        message = message[:MAX_ERROR_CHARS] + "..."
-    return message
-
-
 def run_tool(fn: Callable[..., T], *args: Any, **kw: Any) -> T:
     """Call ``fn(*args, **kw)``; turn expected failures into a short ToolError.
 
@@ -87,12 +77,14 @@ def run_tool(fn: Callable[..., T], *args: Any, **kw: Any) -> T:
     except ToolError:
         raise
     except AdoError as e:
-        msg = _scrub(str(e))
+        msg = scrub(str(e), cap=MAX_ERROR_CHARS)
     except ConfigError as e:
-        msg = PAT_MISSING_MESSAGE if PAT_ENV in str(e) else _scrub(f"Configuration error: {e}")
+        msg = (PAT_MISSING_MESSAGE if PAT_ENV in str(e)
+               else scrub(f"Configuration error: {e}", cap=MAX_ERROR_CHARS))
     except ValueError as e:
-        msg = _scrub(str(e))
+        msg = scrub(str(e), cap=MAX_ERROR_CHARS)
     except requests.RequestException as e:
-        msg = _scrub(f"Could not reach Azure DevOps ({type(e).__name__}).")
+        msg = scrub(f"Could not reach Azure DevOps ({type(e).__name__}).",
+                    cap=MAX_ERROR_CHARS)
     log.info("tool error: %s", msg)
     raise ToolError(msg) from None

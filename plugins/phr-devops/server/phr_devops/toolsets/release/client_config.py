@@ -9,12 +9,12 @@ from typing import Dict, List, Optional, Union
 
 import yaml
 
+from ...core.redact import SECRET_NAME_STRICT
 from ...core.settings import ConfigError
 
 
-# Variable names that look like credentials. They must be declared under `secrets:`,
-# never given a plain-text value in YAML.
-SECRET_NAME_HINT = re.compile(r"(_pw|pwd|password|passwd|secret|token|api_?key)$", re.I)
+# Variable names that look like credentials (core.redact.SECRET_NAME_STRICT) must be
+# declared under `secrets:`, never given a plain-text value in YAML.
 CLIENT_NAME_RE = re.compile(r"^PHR-[A-Za-z0-9][A-Za-z0-9-]*$")
 
 
@@ -77,7 +77,7 @@ def load_client(path: Union[str, Path]) -> ClientConfig:
     if both:
         raise ConfigError(f"{p}: {sorted(both)} listed in both variables and secrets; "
                           "secret values come only from environment variables")
-    looks_secret = [k for k in variables if SECRET_NAME_HINT.search(k)]
+    looks_secret = [k for k in variables if SECRET_NAME_STRICT.search(k)]
     if looks_secret:
         raise ConfigError(f"{p}: {looks_secret} look like credentials. Move them to 'secrets:' "
                           "and supply the value through environment variables.")

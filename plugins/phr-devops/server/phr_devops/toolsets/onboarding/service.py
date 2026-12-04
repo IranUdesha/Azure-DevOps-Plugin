@@ -5,11 +5,11 @@ Read-only. Each section is built independently, so one failing section
 """
 from __future__ import annotations
 
-import os
 from typing import Any, Callable, Dict, List
 
 from ...core.ado import AdoError
 from ...core.naming import client_name
+from ...core.redact import scrub
 from ..pipelines import service as pipelines
 from ..policies import service as policies
 from ..release import read as release
@@ -20,23 +20,15 @@ STANDARDS_NOTE = "not yet defined (Phase 4)"
 _MAX_ERROR = 300
 
 
-def _safe_message(exc: BaseException) -> str:
-    text = str(exc) or exc.__class__.__name__
-    pat = os.environ.get("ADO_PAT", "")
-    if pat:
-        text = text.replace(pat, "***")
-    return text[:_MAX_ERROR]
-
-
 def _section(fn: Callable[[], Dict[str, Any]], name: str, warnings: List[str]) -> Dict[str, Any]:
     try:
         return fn()
     except AdoError as e:
         if e.status in (401, 403, 203):
             warnings.append(f"{name}: HTTP {e.status} (missing scope?)")
-        return {"error": _safe_message(e)}
+        return {"error": scrub(str(e) or type(e).__name__, cap=_MAX_ERROR)}
     except Exception as e:  # noqa: BLE001 - one section must not sink the others
-        return {"error": _safe_message(e)}
+        return {"error": scrub(str(e) or type(e).__name__, cap=_MAX_ERROR)}
 
 
 def inspect_client(ado: Any, settings: Any, client: str) -> Dict[str, Any]:

@@ -89,3 +89,15 @@ def test_permissions_call_uses_preview_api_version():
     ado = _ado({"allPipelines": {"authorized": True}})
     service.show_ci(ado, "ril")
     assert [p for u, p in ado.calls if u == PERM] == [{"api-version": "7.1-preview.1"}]
+
+
+def test_full_masks_secret_looking_names_and_values():
+    ado = _ado({"allPipelines": {"authorized": True}})
+    defn = ado.json[f"{DEFS}/7"]
+    defn["variables"]["db_password"] = {"value": "plain-pw-9"}
+    defn["variables"]["conn"] = {"value": "Server=x;Password=conn-pw-8;"}
+    out = service.show_ci(ado, "ril", full=True)
+    text = str(out)
+    assert "plain-pw-9" not in text and "conn-pw-8" not in text
+    assert out["raw"]["variables"]["db_password"]["value"] == "<masked>"
+    assert out["raw"]["variables"]["alpha"]["value"] == "1"

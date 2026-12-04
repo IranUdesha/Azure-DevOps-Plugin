@@ -238,3 +238,27 @@ def test_tool_wrappers_use_client_naming(monkeypatch):
     assert "PHR-ABC" in json.dumps(res, default=str)
     assert SECRET not in json.dumps(res, default=str)
     assert mcp_support  # imported for monkeypatch clarity
+
+
+def test_show_masks_db_password_and_connection_string():
+    tpl = _template()
+    tpl["variables"]["db_password"] = {"value": "plain-pw-9"}      # not isSecret
+    tpl["variables"]["conn"] = {"value": "Server=x;Password=conn-pw-8;"}
+    ado = FakeAdo(tpl)
+    summ = read.show_definition(ado, "PHR-ABC")
+    assert summ["variables"]["db_password"] == "<masked>"
+    assert summ["variables"]["conn"] == "<masked>"
+    full = read.show_definition(ado, "PHR-ABC", full=True)
+    text = json.dumps(full)
+    assert "plain-pw-9" not in text and "conn-pw-8" not in text
+    assert full["definition"]["variables"]["db_password"]["value"] == "<masked>"
+    assert full["definition"]["variables"]["conn"]["value"] == "<masked>"
+
+
+def test_diff_still_compares_path_inputs():
+    tpl = _template()
+    c = _client(tpl)
+    _tasks(tpl)[0]["inputs"]["scriptPath"] = "a.ps1"
+    _tasks(c)[0]["inputs"]["scriptPath"] = "b.ps1"
+    out = read.diff_definition(FakeAdo(tpl, c), "PHR-XYZ", "PHR-ABC")
+    assert any(d["path"].endswith("input[scriptPath]") for d in out["differences"])

@@ -4,8 +4,8 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from ...core.ado import AdoError
-from ...core.diff import masked
 from ...core.naming import client_name
+from ...core.redact import mask_definition
 
 PIPELINES_REPO = "PHR-Pipelines"
 
@@ -87,5 +87,5 @@ def show_ci(ado: Any, name: str, full: bool = False) -> Dict[str, Any]:
     }
     out.update(_authorized_for_pipelines_repo(ado, defn))
     if full:
-        out["raw"] = masked(defn)
+        out["raw"] = mask_definition(defn)
     return out

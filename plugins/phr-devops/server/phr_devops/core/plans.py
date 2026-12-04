@@ -20,14 +20,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
 
-from .settings import PAT_ENV
+from .redact import SECRET_NAME_STRICT, SECRET_NAME_WIDE, scrub
 
 __all__ = [
-    "SECRET_KEY_RE", "PLAN_ID_RE", "STATUSES", "Step", "Plan", "PlanStore", "Ensurer",
+    "PLAN_ID_RE", "STATUSES", "Step", "Plan", "PlanStore", "Ensurer",
     "StepResult", "new_plan", "new_plan_id", "validate_params", "mask_secret_keys", "execute",
 ]
 
-SECRET_KEY_RE = re.compile(r"(_pw|pwd|password|passwd|secret|token|api_?key)$", re.I)
 PLAN_ID_RE = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")   # always used with fullmatch
 STATUSES = ("unchanged", "would_change", "changed", "failed", "skipped")
 
@@ -46,7 +45,7 @@ def validate_params(params: Any, path: str = "params") -> None:
     """Raise ValueError if any dict key, at any depth, looks like a secret name."""
     if isinstance(params, Mapping):
         for k, v in params.items():
-            if isinstance(k, str) and SECRET_KEY_RE.search(k):
+            if isinstance(k, str) and SECRET_NAME_STRICT.search(k):
                 raise ValueError(f"{path}.{k}: plan params must not contain secrets "
                                  f"(key looks like a secret name)")
             validate_params(v, f"{path}.{k}")
@@ -60,22 +59,14 @@ MAX_DETAIL_CHARS = 500
 
 
 def mask_secret_keys(obj: Any) -> Any:
-    """Deep copy of ``obj`` with the values of secret-looking keys replaced by MASK."""
+    """Deep copy of ``obj`` with the values of secret-looking keys (SECRET_NAME_WIDE:
+    display masking) replaced by MASK."""
     if isinstance(obj, Mapping):
-        return {k: (MASK if isinstance(k, str) and SECRET_KEY_RE.search(k) else mask_secret_keys(v))
+        return {k: (MASK if isinstance(k, str) and SECRET_NAME_WIDE.search(k) else mask_secret_keys(v))
                 for k, v in obj.items()}
     if isinstance(obj, (list, tuple)):
         return [mask_secret_keys(v) for v in obj]
     return obj
-
-
-def _scrub(message: str) -> str:
-    """Mask the PAT if it appears and cap the length. core has no shared scrub helper
-    (mcp_support._scrub is MCP-side and core must not import it), so this mirrors it."""
-    pat = os.environ.get(PAT_ENV) or ""
-    if len(pat) >= 4 and pat in message:
-        message = message.replace(pat, "***")
-    return message[:MAX_DETAIL_CHARS]
 
 
 def _is_plan_id(value: Any) -> bool:
@@ -284,4 +275,4 @@ def _run_step(step: Step, registry: Mapping[str, Ensurer], ado: Any, apply: bool
         return StepResult(step.id, "changed", step.summary,
                           mask_secret_keys(dict(out)) if out is not None else {})
     except Exception as e:  # each step reports its own failure
-        return StepResult(step.id, "failed", _scrub(f"{type(e).__name__}: {e}"))
+        return StepResult(step.id, "failed", scrub(f"{type(e).__name__}: {e}", cap=MAX_DETAIL_CHARS))

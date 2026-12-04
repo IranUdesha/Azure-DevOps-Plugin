@@ -1,29 +1,24 @@
 """Read-only release definition tools: list, show, structural diff.
 
 Pure functions over an ADO-client-like object (see tests for the fake). No MCP
-code and no writes. Secrets are never returned. Summary variables show ``<secret>`` for isSecret
-variables and ``<masked>`` when the variable NAME ends in _pw, pwd, password,
-passwd, secret, token or apikey. ``full=True`` runs ``core.diff.masked`` and
-then also masks (``<masked>``) task input values whose key matches that name
-hint or whose value looks like ``-password x`` / ``token=x``, and variable
-values (definition and stage level) whose name matches the hint.
+code and no writes. Secrets are never returned; masking uses ``core.redact``.
+Summary variables show ``<secret>`` for isSecret variables and ``<masked>`` when
+the variable NAME matches ``SECRET_NAME_WIDE`` (password, secret, token, pat,
+key, ... anywhere in the name) or its VALUE looks like a credential
+(``-password x``, ``token=x``, ``Password=y;``). ``full=True`` returns the
+definition through ``core.redact.mask_definition``: the same rules applied to
+variables at every level and to task inputs.
 """
 from __future__ import annotations
 
 import difflib
-import re
 from typing import Any, Dict, List, Optional
 
-from ...core.diff import masked
+from ...core.redact import MASK, is_secret_name, looks_secret_value, mask_definition
 from .transform import primary_alias
 
 SECRET_MARK = "<secret>"
-_SECRET_KEY = re.compile(
-    r"pass|pwd|secret|token|credential|api[_-]?key|(^|[^a-z0-9])(pw|key|pat)([^a-z0-9]|$)", re.I)
 # Unverified until the live check: phaseType may come back as a number or a name.
-_NAME_HINT = re.compile(r"(_pw|pwd|password|passwd|secret|token|api_?key)$", re.I)
-_VALUE_HINT = re.compile(r"(-|/)?(password|pwd|secret|token|apikey|api_key)\s*[:= ]\s*\S+", re.I)
-MASK = "<masked>"
 _PHASE_TYPES = {"1": "agentbaseddeployment", "2": "runonserver", "4": "machinegroupbaseddeployment"}
 
 
@@ -60,22 +55,6 @@ def _approvers(block: Optional[Dict[str, Any]]) -> List[str]:
     return out or ["automated"]
 
 
-def _mask_extra(d: Dict[str, Any]) -> None:
-    """In-place name/value based masking on top of ``core.diff.masked``."""
-    def mask_vars(vs):
-        for k, v in (vs or {}).items():
-            if isinstance(v, dict) and _NAME_HINT.search(k):
-                v["value"] = MASK
-    mask_vars(d.get("variables"))
-    for env in d.get("environments", []) or []:
-        mask_vars(env.get("variables"))
-        for ph in env.get("deployPhases", []) or []:
-            for t in ph.get("workflowTasks", []) or []:
-                for k, v in (t.get("inputs") or {}).items():
-                    if _NAME_HINT.search(k) or (isinstance(v, str) and _VALUE_HINT.search(v)):
-                        t["inputs"][k] = MASK
-
-
 def show_definition(ado, name: str, full: bool = False) -> Dict[str, Any]:
     d = _load(ado, name)
     stages = []
@@ -95,16 +74,20 @@ def show_definition(ado, name: str, full: bool = False) -> Dict[str, Any]:
         for c in t.get("triggerConditions") or [{}]:
             triggers.append({"alias": t.get("artifactAlias"), "branch": c.get("sourceBranch"),
                              "tags": list(c.get("tags") or [])})
-    variables = {k: (SECRET_MARK if v.get("isSecret")
-                     else MASK if _NAME_HINT.search(k) else v.get("value"))
-                 for k, v in (d.get("variables") or {}).items()}
+    variables = {}
+    for k, v in (d.get("variables") or {}).items():
+        v = v if isinstance(v, dict) else {}
+        if v.get("isSecret"):
+            variables[k] = SECRET_MARK
+        elif is_secret_name(k) or looks_secret_value(v.get("value")):
+            variables[k] = MASK
+        else:
+            variables[k] = v.get("value")
     out: Dict[str, Any] = {"id": d.get("id"), "name": d.get("name"), "revision": d.get("revision"),
                            "path": d.get("path"), "primary_artifact": _primary_artifact(d),
                            "triggers": triggers, "stages": stages, "variables": variables}
     if full:
-        full_def = masked(d)
-        _mask_extra(full_def)
-        out["definition"] = full_def
+        out["definition"] = mask_definition(d)
     return out
 
 
@@ -124,10 +107,6 @@ def _phase_type(v: Any) -> str:
     return _PHASE_TYPES.get(s, s)
 
 
-def _is_secret_key(k: str) -> bool:
-    return bool(_SECRET_KEY.search(k))
-
-
 def _diff_task(path: str, t: Optional[Dict], c: Optional[Dict], out: List[Dict]) -> None:
     def add(p, kind, tv=None, cv=None):
         out.append({"path": p, "kind": kind, "template": tv, "client": cv})
@@ -145,7 +124,7 @@ def _diff_task(path: str, t: Optional[Dict], c: Optional[Dict], out: List[Dict])
         add(f"{path}/input[{k}]", "input added")
     for k in sorted(set(ti) & set(ci)):
         tv, cv = ti[k], ci[k]
-        if _is_secret_key(k) or "$(" in str(tv) or "$(" in str(cv):
+        if is_secret_name(k) or "$(" in str(tv) or "$(" in str(cv):
             continue
         if tv != cv:
             add(f"{path}/input[{k}]", "input value differs")  # values never printed

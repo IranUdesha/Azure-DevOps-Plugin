@@ -189,8 +189,9 @@ class PlanStore:
 
 
 class Ensurer(Protocol):
-    def check(self, step: Step, ado: Any) -> bool:
-        """True when the target is already in the desired state. Must not write."""
+    def check(self, step: Step, ado: Any) -> Any:
+        """Truthy when the target is already in the desired state. Must not write.
+        A non-empty string counts as True and becomes the ``unchanged`` detail."""
 
     def apply(self, step: Step, ado: Any) -> Dict[str, Any]:
         """Bring the target to the desired state; idempotent."""
@@ -271,8 +272,10 @@ def _run_step(step: Step, registry: Mapping[str, Ensurer], ado: Any, apply: bool
     if ensurer is None:
         return StepResult(step.id, "failed", f"Unknown step kind {step.kind!r}")
     try:
-        if ensurer.check(step, ado):
-            return StepResult(step.id, "unchanged")
+        done = ensurer.check(step, ado)
+        if done:
+            detail = scrub(done, cap=MAX_DETAIL_CHARS) if isinstance(done, str) else ""
+            return StepResult(step.id, "unchanged", detail)
         if not apply:
             return StepResult(step.id, "would_change", step.summary)
         out = ensurer.apply(step, ado)

@@ -8,17 +8,19 @@ PRODUCTION, so:
 * A plan stores the inputs, the revisions it was rendered from and a hash of the
   rendered body (``body_hash``), never the body itself and never a secret value.
 * ``apply_plan_id`` runs the saved plan through ``core.plans.execute`` with
-  ``apply=True``. Each step re-checks the write guard (``Settings.can_write``),
-  re-renders from live Azure DevOps and refuses to write when the target
-  revision, template revision or body hash differs from the plan. Updates are
-  backed up before the PUT (``service.apply_plan``); a 409 fails the step.
+  ``apply=True``. Each step re-checks the write guard (``Settings.can_write``)
+  and the target (org, project, template), requires every stale-check key for
+  its kind (fail closed), re-renders from live Azure DevOps and refuses to write
+  when the target revision, template revision, body hash or (rollback) backup
+  file hash differs from the plan. Updates are backed up before the PUT
+  (``service.apply_plan``); a 409 fails the step.
 """
 from __future__ import annotations
 
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -33,9 +35,9 @@ from . import service
 from .client_config import make_client_config
 from .transform import Plan as RenderPlan
 
-__all__ = ["KINDS", "PERMISSION", "ROUTE", "ROUTE_REASON", "MAX_SUMMARY", "body_hash",
-           "describe_changes", "plan_create", "plan_sync", "plan_update", "plan_rollback",
-           "ReleaseEnsurer", "registry", "apply_plan_id"]
+__all__ = ["KINDS", "PERMISSION", "ROUTE", "ROUTE_REASON", "MAX_SUMMARY", "REQUIRED_PARAMS",
+           "EXISTS_DETAIL", "body_hash", "describe_changes", "plan_create", "plan_sync",
+           "plan_update", "plan_rollback", "ReleaseEnsurer", "registry", "apply_plan_id"]
 
 KINDS = ("ensure_release_created", "ensure_release_synced",
          "ensure_release_updated", "ensure_release_restored")
@@ -45,23 +47,69 @@ PERMISSION = "Release Management: Edit release pipeline"
 ROUTE = "local"
 ROUTE_REASON = "pipeline route arrives in Phase 7"
 MAX_SUMMARY = 300
+EXISTS_DETAIL = "exists; not created by this apply"
 CLIENT_RE = re.compile(r"^PHR-")
 INPUT_KEYS = frozenset({"client", "ci_definition", "path", "deployment_group", "trigger_branch",
                         "variables", "secrets", "approvals", "variable_groups"})
+_TARGET_KEYS = ("org", "project", "template")
+# Stale-check keys every step of a kind must carry; a missing one fails the step (closed).
+REQUIRED_PARAMS: Dict[str, Tuple[str, ...]] = {
+    CREATE: ("client", *_TARGET_KEYS, "inputs", "template_revision", "body_hash"),
+    SYNC: ("client", *_TARGET_KEYS, "inputs", "target_revision", "template_revision", "body_hash"),
+    UPDATE: ("client", *_TARGET_KEYS, "inputs", "target_revision", "body_hash"),
+    RESTORE: ("client", *_TARGET_KEYS, "backup_file", "backup_sha256", "target_revision", "body_hash"),
+}
 
 
 # ------------------------------------------------------------------- helpers
+def _canon_approvals(d: Any) -> Any:
+    """Drop server-assigned approval ids and reduce each approver to its id, so a
+    definition read back from Azure DevOps compares equal to the body that was sent
+    (the server assigns ids to new approvals and expands the approver identity)."""
+    if not isinstance(d, dict):
+        return d
+    for env in d.get("environments") or []:
+        if not isinstance(env, dict):
+            continue
+        for key in ("preDeployApprovals", "postDeployApprovals"):
+            block = env.get(key)
+            if not isinstance(block, dict) or not isinstance(block.get("approvals"), list):
+                continue
+            out = []
+            for a in block["approvals"]:
+                if not isinstance(a, dict):
+                    out.append(a)
+                    continue
+                c = {k: v for k, v in a.items() if k not in ("id", "approver")}
+                if a.get("approver") is not None:
+                    ap = a["approver"]
+                    c["approver"] = ap.get("id") if isinstance(ap, dict) else ap
+                out.append(c)
+            block["approvals"] = out
+    return d
+
+
+def _comparable(d: Optional[Mapping[str, Any]]) -> Dict[str, Any]:
+    return _canon_approvals(normalize(json.loads(json.dumps(dict(d or {})))))
+
+
 def body_hash(body: Mapping[str, Any]) -> str:
     """sha256 hex of the masked, normalized body (``core.redact.mask_definition``,
-    which runs ``core.diff.normalize``), serialised with sorted keys. Secret values
-    never feed the hash; volatile keys such as ``revision`` are ignored."""
-    data = json.dumps(mask_definition(dict(body)), sort_keys=True)
+    which runs ``core.diff.normalize``; approvals reduced to rank/flags/approver id),
+    serialised with sorted keys. Secret values never feed the hash; volatile keys
+    such as ``revision`` are ignored."""
+    data = json.dumps(_canon_approvals(mask_definition(dict(body))), sort_keys=True)
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+def _file_sha256(path: Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 def _guard(settings: Settings, name: str) -> None:
     if not settings.can_write(name):
-        why = (f"it is the template, never a write target (even if listed in {WRITE_TARGETS_ENV})" if name.strip().upper() == settings.template.strip().upper()
+        why = (f"it is the template, never a write target (even if listed in {WRITE_TARGETS_ENV})"
+               if name.strip().upper() == settings.template.strip().upper()
                else f"it is not in {WRITE_TARGETS_ENV} ({', '.join(settings.write_targets)})")
         raise PermissionError(f"write guard: {name} may not be changed: {why}")
 
@@ -73,12 +121,12 @@ def _clean_inputs(inputs: Any) -> Dict[str, Any]:
     unknown = sorted(set(inputs) - INPUT_KEYS)
     if unknown:
         raise ValueError(f"unknown input(s) {unknown} (allowed: {sorted(INPUT_KEYS)})")
-    if "client" not in inputs:
-        raise ValueError("inputs need a client")
     try:
         clean = json.loads(json.dumps({k: v for k, v in inputs.items() if v is not None}))
     except (TypeError, ValueError):
         raise ValueError("inputs must be JSON values (strings, numbers, lists, mappings)") from None
+    if not isinstance(clean.get("client"), str) or not clean["client"].strip():
+        raise ValueError("inputs need a client (a code like RIL or a name like PHR-RIL)")
     variables = clean.get("variables")
     if isinstance(variables, Mapping):
         bad = sorted(k for k, v in variables.items() if looks_secret_value(str(v)))
@@ -90,7 +138,10 @@ def _clean_inputs(inputs: Any) -> Dict[str, Any]:
 
 def _config(inputs: Mapping[str, Any]):
     kw = dict(inputs)
-    return make_client_config(kw.pop("client"), **kw)
+    client = kw.pop("client", None)
+    if not isinstance(client, str) or not client.strip():
+        raise ValueError("inputs need a client")
+    return make_client_config(client, **kw)
 
 
 def _envs(d: Mapping[str, Any]) -> Dict[str, Dict[str, Any]]:
@@ -111,8 +162,8 @@ def _without_tasks(env: Mapping[str, Any]) -> Dict[str, Any]:
 
 def describe_changes(current: Optional[Mapping[str, Any]], body: Mapping[str, Any]) -> List[str]:
     """Short change descriptions (names only, never values) from ``current`` to ``body``.
-    Empty exactly when the normalized definitions are equal."""
-    a, b = normalize(dict(current or {})), normalize(dict(body))
+    Empty exactly when the comparable forms (normalized, approvals canonical) are equal."""
+    a, b = _comparable(current), _comparable(body)
     if a == b:
         return []
     out: List[str] = []
@@ -135,7 +186,7 @@ def describe_changes(current: Optional[Mapping[str, Any]], body: Mapping[str, An
             out.append(f"stage {n}: settings changed")
         elif not task_changes:
             out.append(f"stage {n}: tasks changed")
-    if [n for n in _envs(a)] != [n for n in _envs(b)] and set(ae) == set(be):
+    if list(ae) != list(be) and set(ae) == set(be):
         out.append("stage order changed")
     va, vb = a.get("variables") or {}, b.get("variables") or {}
     out += [f"variable {k} added" for k in sorted(set(vb) - set(va))]
@@ -164,17 +215,19 @@ def _create_summary(name: str, template: str, body: Mapping[str, Any]) -> str:
 
 
 def _backup_path(settings: Settings, name: str, backup_file: Optional[str]) -> Path:
-    """Resolve a backup file; it must sit in ``backup_dir/<name>/``. None = newest."""
+    """Resolve a backup file; it must sit in ``backup_dir/<name>/`` (``name`` is the
+    canonical client name). None = the newest backup there."""
     folder = (Path(settings.backup_dir) / name).resolve()
     if not backup_file:
         files = backup.list_backups(settings.backup_dir, name)
         if not files:
             raise ValueError(f"no backups for {name} in {folder}")
-        return files[-1].resolve()
-    p = Path(backup_file).expanduser()
-    if not p.is_absolute() and len(p.parts) == 1:
-        p = folder / p
-    p = p.resolve()
+        p = Path(files[-1]).resolve()
+    else:
+        p = Path(backup_file).expanduser()
+        if not p.is_absolute() and len(p.parts) == 1:
+            p = folder / p
+        p = p.resolve()
     if not p.is_relative_to(folder):
         raise ValueError(f"backup file must be in {folder}")
     if not p.is_file():
@@ -189,12 +242,19 @@ def _load_template(ado: Any, settings: Settings) -> Dict[str, Any]:
     return tpl
 
 
+def _non_canonical(live: str, name: str) -> str:
+    return (f"definition is named {live!r}; writing it would rename it to {name!r}. "
+            "Rename it in Azure DevOps first")
+
+
 @dataclass
 class _Rendered:
     plan: RenderPlan
     template_revision: Optional[int] = None
     target_revision: Optional[int] = None
     changes: Optional[List[str]] = None
+    backup_sha256: Optional[str] = None
+    warnings: List[str] = field(default_factory=list)
 
     @property
     def hash(self) -> str:
@@ -205,10 +265,12 @@ def _render(ado: Any, settings: Settings, kind: str, params: Mapping[str, Any]) 
     """Render one step from live Azure DevOps. Used at plan time and again at apply."""
     name = params["client"]
     if kind == RESTORE:
-        sp = service.plan_rollback(ado, name, _backup_path(settings, name, params.get("backup_file")))
-        if str(sp.body.get("name", "")).upper() != name.upper():
+        path = _backup_path(settings, name, params.get("backup_file"))
+        sha = _file_sha256(path)
+        sp = service.plan_rollback(ado, name, path)
+        if str(sp.body.get("name", "")) != name:
             raise ValueError(f"backup is for {sp.body.get('name')!r}, not {name}")
-        r = _Rendered(sp, target_revision=(sp.current or {}).get("revision"))
+        r = _Rendered(sp, target_revision=(sp.current or {}).get("revision"), backup_sha256=sha)
     else:
         cfg = _config(params["inputs"])
         if cfg.name != name:
@@ -228,36 +290,51 @@ def _render(ado: Any, settings: Settings, kind: str, params: Mapping[str, Any]) 
             r = _Rendered(sp, target_revision=(sp.current or {}).get("revision"))
         else:
             raise ValueError(f"unknown release step kind {kind!r}")
+    live = (r.plan.current or {}).get("name")
+    if live is not None and live != name:
+        raise ValueError(_non_canonical(live, name))
     if r.plan.ok and kind != CREATE:
         r.changes = describe_changes(r.plan.current, r.plan.body)
     return r
 
 
-def _sync_inputs(target: Mapping[str, Any], name: str) -> Dict[str, Any]:
+def _sync_inputs(target: Mapping[str, Any], name: str) -> Tuple[Dict[str, Any], List[str]]:
     """Sync keeps the client's identity: its CI definition, trigger branch and secret
-    variable names come from the live definition, not from the template."""
+    variable names come from the live definition, not from the template.
+    Raises ValueError when the primary artifact names no CI definition."""
     out: Dict[str, Any] = {"client": name}
-    secrets = sorted(k for k, v in (target.get("variables") or {}).items()
-                     if isinstance(v, Mapping) and v.get("isSecret"))
-    if secrets:
-        out["secrets"] = secrets
+    warnings: List[str] = []
     prim = next((a for a in target.get("artifacts") or [] if a.get("isPrimary")), None) or {}
     ci = (((prim.get("definitionReference") or {}).get("definition")) or {}).get("name")
-    if ci:
-        out["ci_definition"] = ci
+    if not ci:
+        raise ValueError(f"{name}: the primary artifact names no CI build definition; "
+                         "fix the release definition in Azure DevOps first")
+    out["ci_definition"] = ci
+    branch = None
     for t in target.get("triggers") or []:
         if t.get("artifactAlias") != prim.get("alias"):
             continue
         branch = next((c.get("sourceBranch") for c in t.get("triggerConditions") or []
                        if c.get("sourceBranch")), None)
         if branch:
-            out["trigger_branch"] = branch
             break
-    return out
+    if branch:
+        out["trigger_branch"] = branch
+    else:
+        warnings.append(f"{name} has no trigger branch of its own; the template's trigger is used")
+    secrets = sorted(k for k, v in (target.get("variables") or {}).items()
+                     if isinstance(v, Mapping) and v.get("isSecret"))
+    if secrets:
+        out["secrets"] = secrets
+    return out, warnings
 
 
 def _step(n: int, kind: str, name: str, summary: str, params: Dict[str, Any]) -> Step:
     return Step(id=str(n), kind=kind, target=name, summary=summary, permission=PERMISSION, params=params)
+
+
+def _base_params(settings: Settings, name: str) -> Dict[str, Any]:
+    return {"client": name, "org": settings.org, "project": settings.project, "template": settings.template}
 
 
 def _finish(settings: Settings, mode: str, steps: List[Step], warnings: Dict[str, List[str]],
@@ -295,7 +372,7 @@ def plan_create(ado: Any, settings: Settings, inputs: Mapping[str, Any]) -> Tupl
     clean = _clean_inputs(inputs)
     name = _config(clean).name
     _guard_or_value_error(settings, name)
-    params: Dict[str, Any] = {"client": name, "inputs": clean}
+    params: Dict[str, Any] = {**_base_params(settings, name), "inputs": clean}
     r = _render(ado, settings, CREATE, params)
     _raise_errors(name, r.plan.errors)
     params.update(template_revision=r.template_revision, body_hash=r.hash)
@@ -309,8 +386,11 @@ def plan_update(ado: Any, settings: Settings, inputs: Mapping[str, Any]) -> Tupl
     clean = _clean_inputs(inputs)
     name = _config(clean).name
     _guard_or_value_error(settings, name)
-    params: Dict[str, Any] = {"client": name, "inputs": clean}
-    r = _render(ado, settings, UPDATE, params)
+    params: Dict[str, Any] = {**_base_params(settings, name), "inputs": clean}
+    try:
+        r = _render(ado, settings, UPDATE, params)
+    except AdoError as e:
+        raise ValueError(f"{name}: {scrub(str(e))}") from None
     _raise_errors(name, r.plan.errors)
     if not r.changes:
         return _finish(settings, "update", [], {name: r.plan.warnings}, [name], {})
@@ -352,16 +432,19 @@ def plan_sync(ado: Any, settings: Settings, clients: Optional[List[str]], all_cl
                 raise ValueError(f"release definition {name!r} does not exist; use create")
             if target.get("name") != name:
                 key = target.get("name") or key
-                raise ValueError(f"definition is named {target.get('name')!r}; sync would rename it "
-                                 f"to {name!r}. Rename it in Azure DevOps first")
-            params: Dict[str, Any] = {"client": name, "inputs": _sync_inputs(target, name),
+                raise ValueError(_non_canonical(target.get("name"), name))
+            sync_inputs, extra = _sync_inputs(target, name)
+            params: Dict[str, Any] = {**_base_params(settings, name), "inputs": sync_inputs,
                                       "allow_stage_removal": bool(allow_stage_removal)}
             r = _render(ado, settings, SYNC, params)
             if r.plan.errors:
                 step_errors[key] = list(r.plan.errors)
                 continue
-            if r.plan.warnings:
-                warnings[name] = r.plan.warnings
+            already = set(sync_inputs.get("secrets") or [])
+            w = [x for x in r.plan.warnings
+                 if not any(x == f"variable '{k}' will be converted to a SECRET" for k in already)]
+            if w + extra:
+                warnings[name] = w + extra
             if not r.changes:
                 unchanged.append(name)
                 continue
@@ -380,7 +463,7 @@ def plan_rollback(ado: Any, settings: Settings, client: str,
     name = client_name(client)
     _guard_or_value_error(settings, name)
     path = _backup_path(settings, name, backup_file)
-    params: Dict[str, Any] = {"client": name, "backup_file": str(path)}
+    params: Dict[str, Any] = {**_base_params(settings, name), "backup_file": str(path)}
     try:
         r = _render(ado, settings, RESTORE, params)
     except AdoError as e:
@@ -388,7 +471,7 @@ def plan_rollback(ado: Any, settings: Settings, client: str,
     _raise_errors(name, r.plan.errors)
     if not r.changes:
         return _finish(settings, "rollback", [], {name: r.plan.warnings}, [name], {})
-    params.update(target_revision=r.target_revision, body_hash=r.hash)
+    params.update(backup_sha256=r.backup_sha256, target_revision=r.target_revision, body_hash=r.hash)
     step = _step(1, RESTORE, name, _changes_summary("rollback", name, r.changes, f" to {path.name}"), params)
     return _finish(settings, "rollback", [step], {name: r.plan.warnings}, [], {})
 
@@ -400,33 +483,60 @@ class ReleaseEnsurer:
     def __init__(self, settings: Settings):
         self.settings = settings
 
-    def check(self, step: Step, ado: Any) -> bool:
-        """True when nothing is left to change. Reads only."""
+    def _verify_step(self, step: Step) -> None:
+        """Fail closed: every stale-check key present, and the same org/project/template."""
+        p = step.params
+        required = REQUIRED_PARAMS.get(step.kind)
+        if required is None:
+            raise ValueError(f"unknown release step kind {step.kind!r}")
+        missing = [k for k in required if p.get(k) is None]
+        if missing:
+            raise ValueError(f"plan step {step.id} is missing {missing}; create a new plan")
+        if str(p["client"]) != step.target:
+            raise ValueError(f"step params name {p['client']!r}, not {step.target}")
+        s = self.settings
+        now = {"org": s.org, "project": s.project, "template": s.template}
+        diff = [f"{k} {p[k]!r} (now {now[k]!r})" for k in _TARGET_KEYS if p[k] != now[k]]
+        if diff:
+            raise ValueError("plan was made for a different target: " + ", ".join(diff)
+                             + "; create a new plan with the current settings")
+
+    def check(self, step: Step, ado: Any):
+        """True when nothing is left to change (for create, EXISTS_DETAIL, which is
+        truthy: the definition exists and this apply does not create it). Reads only."""
+        self._verify_step(step)
         if step.kind == CREATE:
-            return ado.find_release_definition(step.target) is not None
+            return EXISTS_DETAIL if ado.find_release_definition(step.target) is not None else False
         r = _render(ado, self.settings, step.kind, step.params)
         _raise_errors(step.target, r.plan.errors)
         return not r.changes
 
     def apply(self, step: Step, ado: Any) -> Dict[str, Any]:
-        """Re-check the write guard and staleness, then write (backup before a PUT)."""
+        """Re-check the write guard, target and staleness, then write (backup before a PUT)."""
         name = step.target
         _guard(self.settings, name)
-        if str(step.params.get("client", "")) != name:
-            raise ValueError(f"step params name {step.params.get('client')!r}, not {name}")
+        self._verify_step(step)
         r = _render(ado, self.settings, step.kind, step.params)
         _raise_errors(name, r.plan.errors)
-        reasons = []
         p = step.params
-        if "target_revision" in p and r.target_revision != p["target_revision"]:
+        reasons = []
+        if "target_revision" in REQUIRED_PARAMS[step.kind] and r.target_revision != p["target_revision"]:
             reasons.append(f"target revision {p['target_revision']} -> {r.target_revision}")
-        if "template_revision" in p and r.template_revision != p["template_revision"]:
+        if "template_revision" in REQUIRED_PARAMS[step.kind] and r.template_revision != p["template_revision"]:
             reasons.append(f"template revision {p['template_revision']} -> {r.template_revision}")
-        if r.hash != p.get("body_hash"):
+        if step.kind == RESTORE and r.backup_sha256 != p["backup_sha256"]:
+            reasons.append("backup file changed")
+        if r.hash != p["body_hash"]:
             reasons.append("rendered definition differs")
         if reasons:
             raise ValueError(f"{name} changed since the plan was made; create a new plan "
                              f"({'; '.join(reasons)})")
+        body = r.plan.body
+        if body.get("name") != name:
+            raise ValueError(f"rendered body is named {body.get('name')!r}, not {name}")
+        if step.kind != CREATE and body.get("id") != (r.plan.current or {}).get("id"):
+            raise ValueError(f"rendered body id {body.get('id')} is not {name}'s id "
+                             f"{(r.plan.current or {}).get('id')}")
         res = service.apply_plan(ado, self.settings, r.plan)
         return {"id": res.get("id"), "revision": res.get("revision"), "backup": res.get("_backup")}
 

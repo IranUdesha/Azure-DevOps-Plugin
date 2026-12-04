@@ -1,0 +1,391 @@
+# PHR-DEVOPS Plugin – Solution Design & Delivery Plan
+
+Repo copy of the design doc (as of 2026-12-04). Tick the checklists here as work completes. Diagrams: `docs/diagrams/` (open in draw.io).
+
+## Summary
+
+A developer describes a client in Claude Code, and the `phr-devops` plugin builds and maintains everything for it in Azure DevOps. Every release pipeline then reads that client's values from Azure App Configuration at run time.
+
+**The problem today**
+
+- Each of the 100+ client release pipelines (one per `PHR-<CLIENT>` repo) holds its own copy of server names, DB names and credentials.
+- A DB move or a password change means editing every affected pipeline by hand.
+- Onboarding a client (repo, CI, branch policies, groups, permissions, release pipeline) is manual and easy to get wrong.
+
+**The solution**
+
+- **Pipelines become structure only.** Every client's release pipeline is a copy of one template. Only `client_code` differs.
+- **Values live in one place.** One App Configuration store holds each client's values under a label equal to its client code. Secrets stay in Key Vault and are referenced from App Configuration.
+- **A Claude Code plugin does the work.** `phr-devops` bundles an MCP server that creates and maintains repos, CI, policies, groups, permissions and release pipelines. Every change is planned first and applied only after confirmation.
+- **Admin rights stay contained.** People without admin rights get their changes applied by a locked-down pipeline after approval.
+
+## Solution diagram
+
+See `docs/diagrams/solution-overview.drawio`.
+
+Read it top to bottom. A developer asks Claude Code, and the plugin's MCP server builds repos, CI, policies, groups and release pipelines through the Azure DevOps REST API. Without admin rights, the server queues `PHR-Onboarding`, which applies the same plan after approval. Releases then deploy through agents on the client servers; those agents read each client's values from App Configuration, which points to Key Vault for secrets.
+
+## What each part does
+
+| Part | What it is | What it does |
+| --- | --- | --- |
+| Claude Code | The developer's AI coding tool (CLI, IDE or the desktop Code tab) | Takes the developer's request, runs the plugin's skills and calls its tools |
+| PHR-DEVOPS-PLUGINS | A private GitHub repo that works as a plugin marketplace | Distributes `phr-devops` and any future plugins, with versions |
+| `phr-devops` plugin | One installable package: skills + MCP server + standards | Everything a developer needs; installed with one command |
+| Skills | Step-by-step instructions Claude follows (`SKILL.md`) | Map the values in the prompt to fields, ask for what's missing, enforce plan → confirm → apply |
+| Standards | Versioned files in the plugin | Define what a correct client looks like: template IDs, branch policy settings, group names, permission sets |
+| MCP server | A Python program started locally with `uv` | Calls the Azure DevOps REST API with the developer's PAT; plans, applies, backs up and rolls back changes |
+| Azure DevOps (Production-Customizations) | The service hosting repos, CI and release pipelines | The target of every change the plugin makes |
+| `PHR-TEMPLATE` repo | A clean seed repo | New client repos are imported from it |
+| `PHR-Pipelines` repo | Shared pipeline scripts (exists today) | Checked out by every client CI and release |
+| Client repos + CI | `PHR-<CLIENT>` repo and its YAML CI pipeline | Validates scripts and tags the build `dab` or `customizations` |
+| Release pipelines | One classic release per client, all copied from the PHR-ABC v2 template | Deploy DB scripts, the DAB container, web config, alerts and reports |
+| Loader stage | The first stage of every release, on a Microsoft-hosted agent | Reads App Configuration, checks required keys, writes server names and run flags into the running release |
+| `PHR-Onboarding` pipeline | A YAML pipeline that runs the plugin's code as a service principal | Applies admin-level changes for people without admin rights, after approval |
+| Deployment-group agents | Azure Pipelines agents on the DB, web, job and DAB servers | Run the deployment tasks on each server |
+| Azure App Configuration | One key-value store; label = client code | Holds runtime values (server names, DB name, site) and references to secrets |
+| Azure Key Vault | Secret store | Holds DB passwords and API keys; pipelines reach it only through App Configuration references |
+
+## Key decisions
+
+| # | Decision | Why |
+| --- | --- | --- |
+| 1 | One plugin, `phr-devops`, in the private `PHR-DEVOPS-PLUGINS` marketplace; one MCP server split into toolsets | One version for skills and server; new capabilities are added as toolsets |
+| 2 | Python MCP server run with `uv run --frozen` | Developers install only `uv`: no Docker, Node, Git or Azure CLI |
+| 3 | Microsoft's ADO MCP server is not bundled | Our server calls the Azure DevOps REST API directly |
+| 4 | Claude Code only | Chat has no access to the plugin's tools; skills redirect anyone asking in chat |
+| 5 | Input comes from the developer's prompt, mapped by Claude to fields | Values are validated against Azure DevOps and shown in the plan; never guessed. No secrets in prompts. |
+| 6 | No client YAML or registry repo | The live definitions are the record; what "correct" means lives in `standards/` |
+| 7 | One App Configuration store, label = client code, plus a `shared` label | One place for runtime values; Free tier for the PoC only, Standard for production |
+| 8 | Secrets in Key Vault, referenced from App Configuration | Pipelines read App Configuration only; the export task resolves the references |
+| 9 | A loader stage writes server names into the running release via the REST API | Deployment-group targets are chosen when a job starts, and `setvariable` doesn't cross stages |
+| 10 | SQL scripts keep running on the DB server agent, using one SQL login per client with `db_owner` on its DB only | No runner pool is available; a shared login would expose every client |
+| 11 | Hybrid privileged writes: local if you hold every permission, otherwise the `PHR-Onboarding` pipeline. Approver: the DevOps Engineer | Admins stay fast; nobody else needs admin rights |
+| 12 | New client repos are seeded from a clean `PHR-TEMPLATE` | Nothing client-specific is copied from PHR-ABC |
+
+## Repository and plugin layout
+
+**`PHR-DEVOPS-PLUGINS` (private GitHub repo = the marketplace)**
+
+```
+PHR-DEVOPS-PLUGINS/
+├─ .claude-plugin/marketplace.json     lists every plugin in the repo
+├─ plugins/
+│  └─ phr-devops/
+│     ├─ .claude-plugin/plugin.json    name, version, description
+│     ├─ .mcp.json                     starts the server:
+│     │                                  uv run --frozen --project ${CLAUDE_PLUGIN_ROOT}/server phr-devops-mcp
+│     ├─ skills/                       client-onboard, client-inspect, release-sync, release-update
+│     ├─ standards/                    template ids, branch policies, group names, permission sets
+│     └─ server/
+│        ├─ pyproject.toml · .python-version · uv.lock
+│        ├─ phr_devops/core/           Azure DevOps client, auth, retries, backups, audit, plan/apply, routing
+│        ├─ phr_devops/toolsets/       release · repos · pipelines · policies · security · onboarding
+│        ├─ phr_devops/server.py       MCP entry point
+│        ├─ phr_devops/cli.py          phr-devops CLI (same core; used by PHR-Onboarding)
+│        └─ tests/
+├─ pipelines/phr-onboarding.yml        the privileged pipeline
+├─ docs/diagrams/                      editable .drawio sources of the diagrams
+├─ .gitignore
+└─ README.md
+```
+
+Proposed (open question): the `PHR-Onboarding` pipeline's YAML lives in this repo, and Azure DevOps runs it through a GitHub service connection.
+
+**On each developer's machine (outside the plugin)**
+
+- `~/.phr-devops/backups/` holds the JSON of every definition before it is overwritten.
+- `~/.phr-devops/plans/` and `~/.phr-devops/audit/` hold saved plans and the local audit log.
+- They sit outside the plugin because a plugin update replaces its cached folder.
+
+**Azure DevOps, Production-Customizations project**
+
+```
+PHR-TEMPLATE                   new clean seed repo
+├─ azure-pipelines.yml         generic CI; validates BOTH dep.xml files (fixes gap G1)
+├─ dab/dab-config.json         skeleton
+├─ db/dep.xml                  empty
+├─ customizations/db/dep.xml   empty
+├─ customizations/alerts/
+├─ customizations/reports/
+├─ .gitignore
+└─ README.md
+
+PHR-Pipelines                  shared scripts (exists)
+PHR-<CLIENT> repos + CI        created by the plugin
+\PHR-<CLIENT> release          copies of the PHR-ABC v2 template
+PHR-Onboarding pipeline        runs the plugin's code as a service principal
+```
+
+## Toolsets and tools
+
+Every write tool only produces a plan; nothing changes until `apply` runs that plan. Every apply step is an idempotent `ensure_*` action, so re-running a plan skips what is already done.
+
+| Toolset | Tools | Read or write | Purpose |
+| --- | --- | --- | --- |
+| core | `whoami`, `plan_show`, `apply`, `apply_status`, `rollback` | Both | Who the PAT belongs to and which scopes respond; run a plan locally or through the pipeline; track a pipeline run; restore a backup |
+| release | `release_list`, `release_show`, `release_diff` | Read | List client release pipelines, show one with secrets masked, diff a client against the template |
+| release | `release_plan_create`, `release_plan_sync`, `release_plan_update` | Write (plan) | Create from the template, push template changes to one or all clients, change approvals or deployment group |
+| repos | `repo_show`, `repo_plan_create` | Read / write | Inspect a repo; create `PHR-<CLIENT>` and import it from `PHR-TEMPLATE` |
+| pipelines | `ci_show`, `ci_plan_create` | Read / write | Create the YAML CI in `\PHR-<CLIENT>` and authorize it to check out `PHR-Pipelines` |
+| policies | `policy_show`, `policy_plan_apply` | Read / write | Apply the branch policies from `standards/` to `main`: reviewers, squash-only merge, build validation |
+| security | `group_show`, `group_plan_create`, `permissions_plan_apply` | Read / write | Create the client's security groups and members; set repo permissions from `standards/` |
+| onboarding | `client_inspect`, `client_plan_onboard` | Read / write | Show a client's whole state against the standards; compose every plan above, in order, for a new client |
+
+**Skills**
+
+| Skill | Used when |
+| --- | --- |
+| `client-onboard` | A developer asks for a new client; maps the prompt, asks for missing values, shows one plan, applies after confirmation |
+| `client-inspect` | Someone asks what a client looks like or whether it drifted from the standards |
+| `release-sync` | PHR-ABC v2 changed and the change must reach one, some or all clients |
+| `release-update` | A client's approvals, deployment group or other pipeline settings change |
+
+Every skill starts with the same check: if the `phr-devops` tools are missing, stop and tell the user to run the task in Claude Code.
+
+## Release pipeline v2
+
+See `docs/diagrams/release-pipeline-v2.drawio`.
+
+Every client's release pipeline is the same template. The only per-client value inside it is `client_code`; every job fetches the rest when it starts. The loader runs first and picks the servers; the `dab` branch and the `customizations` branch then run only when the build carries that tag.
+
+**Loader stage, step by step**
+
+1. Pull keys from App Configuration: label `shared` first, then `$(client_code)`; the later pull wins.
+2. Check that every required key exists. If any is missing, fail and name each one, e.g. `label ril: missing db_server_name, db_name`.
+3. Read this build's tags (`dab`, `customizations`).
+4. Update the running release through the REST API (`PUT …/_apis/release/releases/{Release.ReleaseId}`) with `db_server_name`, `web_server_name`, `job_server_name`, `dab_server_name`, `run_dab` and `run_customizations`. Never secrets.
+
+**What the release definition holds**
+
+- `client_code`, and the App Configuration endpoint from a shared variable group.
+- Empty placeholders for the 4 server names and 2 run flags, so every tag reference resolves.
+- A condition on each job, e.g. `and(succeeded(), eq(variables['run_dab'], 'true'))`.
+- An App Configuration export task as the first task of every job, because a variable set by a task lasts only for its job.
+
+**Example App Configuration entries**
+
+| Key | Label | Value |
+| --- | --- | --- |
+| `db_server_name` | `ril` | `sql-prod-05` |
+| `db_name` | `ril` | `PHR_RIL_PROD` |
+| `site_name` | `ril` | `ril.peopleshr.com` |
+| `db_user` | `ril` | `PHR_RIL` |
+| `db_user_pw` | `ril` | Key Vault reference → `ril-db-user-pw` |
+| `dab_image` | `shared` | `mcr.microsoft.com/azure-databases/data-api-builder:1.7.93` |
+
+## Hybrid privileged writes
+
+See `docs/diagrams/privileged-routing.drawio`.
+
+The route is picked per plan: local when you hold every permission it needs, otherwise the `PHR-Onboarding` pipeline. Both routes run the same `ensure_*` code. A local apply that is refused partway hands the same plan to the pipeline, which skips the steps already done.
+
+**How the route is chosen**
+
+1. Plan locally. Anyone can do this; it only reads.
+2. Map each planned write to the permission it needs (table below) and check them all in one call: `POST _apis/security/permissionevaluationbatch`.
+3. All granted: route = local. Any missing: route = pipeline for the whole plan. A plan is never split on purpose.
+4. The plan shows the route and the reason, e.g. `Route: pipeline (missing: Manage permissions on PHR-RIL)`. The user confirms, then applies.
+5. A PAT can't list its own scopes, so `whoami` runs a cheap read probe in each scope area and reports gaps early. The fallback covers what a probe can't see.
+
+**Override:** `route=pipeline` sends any plan through the pipeline for a full audit trail. There is no override the other way.
+
+| Planned step | Permission checked |
+| --- | --- |
+| Create a repo, set repo permissions | Git Repositories: Create repository, Manage permissions |
+| Branch policies | Git Repositories: Edit policies |
+| CI definition | Build: Edit build pipeline |
+| Release definition | Release Management: Edit release pipeline |
+| Security groups and members | Identity: Manage membership |
+
+## Security and access
+
+Admin rights live in two places only: the PATs of admins who use the local route, and one service principal behind an approval. Everyone else plans and queues.
+
+| Identity | Used for | Needs |
+| --- | --- | --- |
+| Developer's PAT (no admin rights) | Reading, planning, queuing `PHR-Onboarding` | Read scopes for Code, Build, Release, Graph and Project; Build read & execute to queue. Final scope list fixed in Phase 0. |
+| Admin's PAT (local route) | Applying plans locally | The write scopes for Code, Build, Release, Graph and Security, plus project rights to create repos, groups, policies and definitions |
+| `PHR-Onboarding` service principal | Applying plans for people without admin rights | An Azure DevOps org identity with those same project rights; connects through workload identity federation, so no stored secret |
+| `PHR-Onboarding` service connection | Letting only that pipeline use the service principal | Pipeline permission for `PHR-Onboarding` only; an approval check (DevOps Engineer); a branch control check (`main` only) |
+| Release ARM service connection | The App Configuration export task in every release | App Configuration Data Reader on the store; Key Vault Secrets User on the vault |
+| Project build service identity | The loader stage's REST call that updates the running release | Manage releases on the client release definitions, nothing broader; "Allow scripts to access the OAuth token" on the loader job |
+| Deployment-group agents | Running tasks on DB, web, job and DAB servers | Outbound access to `*.azconfig.io` and `*.vault.azure.net` (confirmed) |
+| Per-client SQL login | Running SQL scripts on the DB server | `db_owner` on that client's database only; password in Key Vault |
+
+**Rules that never bend**
+
+- No secret goes into a prompt, a repo, a plan file or a release variable.
+- The PAT is read from the `ADO_PAT` environment variable on the developer's machine; it never ships with the plugin.
+- Release definitions are backed up before every write, and every apply is logged.
+
+## Delivery plan
+
+See `docs/diagrams/delivery-roadmap.drawio`.
+
+Ten phases in two tracks: read-only tools first, the loader proved early in parallel, existing clients migrated last. No dates are set yet; each phase ends when its "Done when" line holds. Track A builds the plugin; Track B changes how pipelines get their values. Phase 5 waits for Phase 4's template and standards, and Phase 8 waits for pinned item 3.
+
+**Why this order**
+
+- Read-only tools can't break production, and they prove auth, packaging and `uv` on real data.
+- Everything in Track B depends on the loader, so its proof of concept runs early.
+- Provisioning tools come after template v2, so every new client starts on v2.
+- The privileged pipeline reuses tools that already work locally.
+- The 100+ live pipelines move last, after every tool is proven on `PHR-ZZTEST`.
+
+### Phase 0 · Foundations
+
+- [x] Lay out the marketplace repo: `.claude-plugin/marketplace.json`, `plugins/phr-devops/.claude-plugin/plugin.json`, `.gitignore`, `CLAUDE.md`, `docs/`
+- [x] Move `phr-release-tool` into `plugins/phr-devops/server/` as package `phr_devops` (tests pass)
+- [ ] Create the private GitHub repo `PHR-DEVOPS-PLUGINS` and push the first commit
+- [ ] Split the package into `core/` and `toolsets/release/`
+- [ ] Switch to `uv`: `pyproject.toml` (`requires-python >=3.12`), `.python-version`, `uv.lock`
+- [ ] Replace the `phr-release.yaml` settings file with environment variables and defaults
+- [ ] Move backups and plans to `~/.phr-devops/`; read the PAT from `ADO_PAT` only
+- [ ] Rewrite `server/README.legacy.md` as the server README
+- [ ] Fix the final PAT scope lists (developer and admin)
+
+Done when: `uv run --frozen pytest` passes and `phr-devops list` works with a PAT.
+
+### Phase 1 · Read-only MCP server
+
+- [ ] `server.py` serving the tools over stdio; `.mcp.json` starting it with `uv run --frozen`
+- [ ] Core plan/apply engine and the `whoami` scope probe
+- [ ] Read tools: `release_list`, `release_show`, `release_diff`, `repo_show`, `ci_show`, `policy_show`, `group_show`, `client_inspect`
+- [ ] Install the plugin from the marketplace in Claude Code
+
+Done when: from one prompt, Claude shows PHR-ABC or any client and diffs a client against the template.
+
+### Phase 2 · Release write tools
+
+- [ ] `release_plan_create`, `release_plan_sync`, `release_plan_update` on plan/apply, taking input from the prompt and live definitions (no YAML)
+- [ ] `apply` (local route only for now), backups, `rollback`, local audit log
+- [ ] Bulk sync for one, several or all clients, with continue-on-error
+
+Done when: create, sync and rollback are verified on `PHR-ZZTEST`.
+
+### Phase 3 · Runtime config PoC (in parallel with Phases 1–2)
+
+- [ ] Free App Configuration store, Key Vault and an ARM service connection (workload identity federation)
+- [ ] Loader stage on a test copy of the release; export task in every job
+- [ ] Every item in the proof-of-concept checklist below
+
+Done when: the checklist is fully ticked. This is the gate for Phase 4.
+
+### Phase 4 · Template v2 and PHR-TEMPLATE
+
+- [ ] Release template v2: loader stage, export task first in every job, job conditions, no per-client values
+- [ ] `PHR-TEMPLATE` repo: skeleton, empty `dep.xml` files, generic CI that validates both `dep.xml` files (fixes G1)
+- [ ] `standards/`: template IDs, branch policies including squash-only merge (fixes G2), group names, permission sets
+
+Done when: `PHR-ZZTEST`, created from v2, deploys end to end with values from App Configuration.
+
+### Phase 5 · Provisioning tools
+
+- [ ] repos: create `PHR-<CLIENT>` and import it from `PHR-TEMPLATE`
+- [ ] pipelines: CI definition in `\PHR-<CLIENT>`, authorized to check out `PHR-Pipelines`
+- [ ] policies: branch policies from `standards/`
+- [ ] security: groups, members and repo permissions from `standards/`
+
+Done when: each tool creates on its first run and changes nothing on a second run.
+
+### Phase 6 · Onboarding and skills
+
+- [ ] `client_plan_onboard`: every plan in order (repo → groups → permissions → policies → CI → release)
+- [ ] Skills `client-onboard`, `client-inspect`, `release-sync`, `release-update`, each starting with the Claude Code check
+- [ ] Prompt mapping: required fields, derivation rules, validation, and the mapping shown in the plan
+
+Done when: one prompt onboards a complete test client.
+
+### Phase 7 · Hybrid privileged route
+
+- [ ] A service principal, added to Azure DevOps with the needed project rights
+- [ ] A service connection limited to this pipeline, with an approval check (DevOps Engineer) and branch control (`main`)
+- [ ] `pipelines/phr-onboarding.yml` running the same core through the CLI, with the plan as a parameter
+- [ ] Routing: permission check, `route=pipeline` override, 401/403 fallback, `apply_status`
+
+Done when: a non-admin test user onboards a client through the pipeline, and an admin through the local route.
+
+### Phase 8 · Migrate existing clients (blocked on pinned item 3)
+
+- [ ] Upgrade the App Configuration store to Standard
+- [ ] Confirm that every client's keys and Key Vault secrets exist
+- [ ] Sync 1–2 canary clients to v2 and run a real release on each
+- [ ] Sync the rest in batches, removing old per-client variables; keep backups for rollback
+
+Done when: every client runs on v2 and `release_diff` shows no drift.
+
+### Phase 9 · Rollout to developers
+
+- [ ] Install guide: `uv`, PAT scopes, plugin install
+- [ ] A backup approver (pinned item 5) and a decision on the central audit log (pinned item 4)
+- [ ] First developers onboard a client with support
+
+Done when: a developer who didn't build the plugin onboards a client alone.
+
+## Proof-of-concept checklist (Phase 3, on `PHR-ZZTEST`)
+
+The template v2 work starts only when every box below is ticked. A failed item sends us back to the design before Phase 4.
+
+- [ ] A Free App Configuration store holds keys under the labels `zztest` and `shared`
+- [ ] Key Vault holds `zztest-db-user-pw`, and App Configuration key `db_user_pw` (label `zztest`) is a Key Vault reference to it
+- [ ] An ARM service connection (workload identity federation) has App Configuration Data Reader and Key Vault Secrets User
+- [ ] The export task runs on a Microsoft-hosted agent (loader) and on a deployment-group agent on the DB server
+- [ ] The Key Vault reference resolves, and its value is masked in the logs
+- [ ] The loader fails fast, naming every missing key, when a required key is absent
+- [ ] The loader's REST call updates the running release, and the next stage's `$(db_server_name)` tag targets the right server
+- [ ] `run_dab` and `run_customizations` skip the right jobs for builds tagged `dab`, `customizations` and both
+- [ ] The build service identity has Manage releases on the test definition only
+- [ ] Two releases running at the same time each update only their own release
+- [ ] `execute_sql_files.ps1` runs against `localhost` with the per-client SQL login read through App Configuration
+
+## Pinned and out of scope
+
+| # | Pinned item | Today | Needed before |
+| --- | --- | --- | --- |
+| 1 | Config toolset and how it signs in to App Configuration (service principal or built-in sign-in) | The loader stage checks keys instead | Optional; any time after Phase 6 |
+| 2 | Creating per-client SQL logins and users (`sysadmin` path, stored SID) | Manual | Onboarding new clients without manual DB work |
+| 3 | Filling App Configuration and Key Vault for each client | Separate automation, not built yet | **Phase 8 (migration) is blocked on it** |
+| 4 | A central audit log for local applies | Local log only | Phase 9 (rollout) |
+| 5 | A backup approver for pipeline-routed changes | DevOps Engineer only | Phase 9 (rollout) |
+
+**Out of scope:** other pipeline types, moving CD from classic releases to YAML, hooks, Microsoft's ADO MCP server, and use from Claude chat or Cowork.
+
+## Risks and mitigations
+
+| Risk | Impact | Mitigation |
+| --- | --- | --- |
+| The loader's REST update is a community pattern, not a documented feature | Releases may target the wrong servers or none | Phase 3 proves it first; fallback = the 4 server names in a per-client variable group |
+| App Configuration Free tier caps at 1,000 requests a day, with no SLA | Once the cap is hit, every release fails until midnight UTC | Free for the PoC only; upgrade to Standard before Phase 8 |
+| Old per-client values left in release definitions | Old and new values compete and confuse | Migration removes them; `release_diff` flags any that remain |
+| A shared DB server's single agent runs one job at a time | Releases for many clients queue | Register a second agent on busy servers if needed |
+| Admin PATs on laptops (local route) | A leaked PAT gives admin rights | Short expiry, minimum scopes; `route=pipeline` for sensitive changes |
+| One approver | Pipeline-routed changes wait when the approver is away | Backup approver before rollout (pinned item 5) |
+| A failure partway through onboarding | A half-built client | Idempotent `ensure_*` steps: re-run the same plan; backups for release definitions |
+| Claude maps a prompt value to the wrong field | Wrong server or DB configured | Validation against Azure DevOps, the mapping shown in the plan, confirmation before apply |
+| `uv`'s first run needs GitHub and PyPI | Install fails behind a strict proxy | Check early; use internal mirrors if blocked |
+| Migrating 100+ production pipelines | A bad change spreads widely | Canary clients first, then batches, backups and `rollback` |
+
+## Glossary
+
+| Term | Meaning |
+| --- | --- |
+| Azure DevOps | Microsoft's service for repos and pipelines; our organization is `PeoplesHR`, project Production-Customizations |
+| Classic release pipeline | The older, UI-defined kind of CD pipeline; one exists per client |
+| Release vs release definition | The definition is the pipeline's design; a release is one run of it. The loader changes the release only. |
+| Stage / job | A release has stages (Deploy DB, Deploy DAB…); each stage runs one or more jobs on agents |
+| Deployment group / machine tag | A set of agents on target servers; a job picks its server by tag, e.g. `$(db_server_name)` |
+| CI build tags `dab` / `customizations` | Added by CI from what changed; they decide which release stages run |
+| `dep.xml` | The ordered list of SQL scripts a release executes |
+| DAB | Microsoft Data API Builder, run as a Docker container per client |
+| App Configuration | Azure key-value store; a key plus a label is one entry, e.g. `db_server_name` + `ril` |
+| Key Vault reference | An App Configuration value that points at a Key Vault secret instead of holding it |
+| MCP server | A program that gives Claude tools; ours is `phr-devops`, written in Python |
+| Plugin / marketplace | An installable bundle of skills and an MCP server / the repo that lists plugins |
+| Skill | Written steps Claude follows for one kind of task |
+| `uv` | A small tool that downloads the right Python and libraries and runs the server |
+| PAT | Personal access token for Azure DevOps |
+| Service principal | A non-human Entra identity; `PHR-Onboarding` runs as one |
+| Workload identity federation | Lets a pipeline sign in as a service principal without a stored secret |
+| Plan / apply | A plan lists exact changes; apply makes them after confirmation |
+| Idempotent (`ensure_*`) | Safe to run again: anything already in place is left alone |

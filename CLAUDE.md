@@ -1,0 +1,59 @@
+# PHR-DEVOPS-PLUGINS: instructions for Claude Code
+
+## What this repo is
+
+A private Claude Code plugin marketplace. Its first plugin, `phr-devops`, bundles skills and a Python MCP server that manage PeoplesHR's Azure DevOps (org `PeoplesHR`, project `Production-Customizations`): client repos, CI pipelines, branch policies, security groups, repo permissions and classic release pipelines.
+
+- Design and phased plan: `docs/PLAN.md` (read it before starting any phase)
+- Diagrams (editable in draw.io): `docs/diagrams/*.drawio`
+
+## Layout
+
+```
+.claude-plugin/marketplace.json        marketplace catalog (lists every plugin)
+plugins/phr-devops/
+  .claude-plugin/plugin.json           plugin manifest
+  .mcp.json                            (Phase 1) starts the MCP server with uv
+  skills/                              (Phase 6) one folder per skill, each with SKILL.md
+  standards/                           (Phase 4) what a correct client looks like
+  server/                              Python project (uv)
+    phr_devops/                        package; Phase 0 splits it into core/ and toolsets/
+    tests/                             pytest; fixtures hold no real secrets
+pipelines/                             (Phase 7) phr-onboarding.yml
+docs/                                  PLAN.md, diagrams/
+```
+
+## How to work
+
+- Work one phase at a time from `docs/PLAN.md`. Start in plan mode and show the plan before editing files.
+- One branch per phase (e.g. `phase-0-foundations`), small commits, PR to `main`. Never push to `main` directly.
+- Run the tests after every change: `cd plugins/phr-devops/server && uv run pytest` (`uv run --frozen pytest` once `uv.lock` exists).
+- Tick the phase checklist in `docs/PLAN.md` as items are finished.
+- Before committing plugin or marketplace changes, run `claude plugin validate .` from the repo root.
+
+## Hard rules
+
+1. **Every target is PRODUCTION Azure DevOps.** Default to a dry run / plan. Never call a write API unless the user explicitly confirmed an apply.
+2. **No secrets anywhere:** not in code, tests, fixtures, logs, plan files or commits. The PAT comes only from the `ADO_PAT` environment variable. Never print tokens or secret variable values; mask them.
+3. **Python run with `uv` only.** No Docker, Node, compiled binaries or Azure CLI dependency. Must work on Windows and Linux (use `pathlib`, no shell-specific code).
+4. **No top-level `bin/` folder inside a plugin** (org plugin sync rejects it).
+5. **Runtime data lives in `~/.phr-devops/`** (backups, plans, audit log), never inside the plugin folder: the installed plugin cache is replaced on every update.
+6. **Every write is an idempotent `ensure_*` step.** Re-running the same plan must change nothing.
+7. **Back up a release definition before every PUT.** A 409 revision conflict aborts that item; never force.
+8. **Keep `core/` free of MCP code.** The MCP server and the CLI share it; the CLI is also what the `PHR-Onboarding` pipeline runs.
+9. **Tool naming:** `<toolset>_<verb>`. Write tools only produce plans (`*_plan_*`); only `apply` changes Azure DevOps.
+10. **Test writes only against `PHR-ZZTEST`** until Phase 8.
+
+## Current state (2026-12-04)
+
+- The old `phr-release-tool` code now lives in `plugins/phr-devops/server/phr_devops/` as one flat package, renamed from `phr_release`. The CLI is `phr-devops`. 21 tests pass.
+- `tests/fixtures/client_example.yaml` keeps the old YAML-based tests working until Phase 2 removes client YAML.
+- Remaining Phase 0 work: split into `core/` + `toolsets/release/`; `uv` (`.python-version` 3.12, `requires-python >=3.12`, `uv.lock`); replace the `phr-release.yaml` settings file with environment variables and defaults; move backups to `~/.phr-devops/`; rewrite `server/README.legacy.md`; confirm PAT scope lists.
+- `phr-release-tool/` at the repo root holds the old local files (`.env`, `backups/`, `clients/`, `.venv`). It is git-ignored and will be deleted. **Never read from it or commit it.**
+
+## Domain facts
+
+- Organization `PeoplesHR`, project `Production-Customizations`.
+- Template release definition: `PHR-ABC` (definition id 1). Client repos are named `PHR-<CLIENTCODE>`; shared scripts live in `PHR-Pipelines`.
+- Classic release REST API base: `https://vsrm.dev.azure.com/PeoplesHR/<project>/_apis/release/`. Everything else: `https://dev.azure.com/PeoplesHR/<project>/_apis/`.
+- CI build tags `dab` and `customizations` decide which release stages run.

@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "phr-devops"
+version = "0.1.0"
+description = "PHR-DEVOPS: create, update and bulk-sync PHR Azure DevOps resources (release pipelines first)"
+requires-python = ">=3.9"   # Phase 0: raise to >=3.12 and add .python-version + uv.lock
+dependencies = ["requests>=2.31", "PyYAML>=6.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=7"]
+
+[project.scripts]
+phr-devops = "phr_devops.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["phr_devops*"]

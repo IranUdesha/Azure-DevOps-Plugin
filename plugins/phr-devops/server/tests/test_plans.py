@@ -336,3 +336,29 @@ def test_non_mapping_apply_result_is_wrapped_not_failed(tmp_path, value):
                      apply=True, audit_dir=tmp_path)
     assert res.status == "changed"
     assert res.result == {"value": repr(value)}
+
+
+# ---------------------------------------------------------------- pending status
+def _pending_plan():
+    from phr_devops.core.plans import Step, new_plan
+    return new_plan("p", [Step(id="s1", kind="k", target="PHR-ZZTEST", summary="do", permission="admin", params={})])
+
+
+@pytest.mark.parametrize("value", ["pending: needs repo PHR-ZZTEST", "PENDING: x"])
+def test_pending_check_is_pending_in_dry_run_and_failed_at_apply(tmp_path, value):
+    from phr_devops.core.plans import Pending, execute
+    applied = []
+
+    class E:
+        def check(self, step, ado):
+            return Pending("needs repo PHR-ZZTEST") if value.startswith("pending") else value
+
+        def apply(self, step, ado):
+            applied.append(step.id)
+            return {}
+
+    dry = execute(_pending_plan(), {"k": E()}, None)
+    assert dry[0].status == "pending" and dry[0].detail
+    res = execute(_pending_plan(), {"k": E()}, None, apply=True, audit_dir=tmp_path)
+    assert res[0].status == "failed" and res[0].detail.startswith("dependency missing")
+    assert applied == []

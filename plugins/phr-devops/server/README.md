@@ -17,7 +17,7 @@ Created by Iran Udesha, Senior DevOps Engineer.
 
 ## MCP server
 
-`phr-devops-mcp` is a stdio MCP server that the plugin's `.mcp.json` starts with `uv`. It gives Claude Code 21 tools for the PRODUCTION Azure DevOps organization and project set in the plugin's options. Twenty are read-only or only save a plan; `apply` is the one tool that writes. Clients may be named `RIL`, `ril` or `PHR-RIL`.
+`phr-devops-mcp` is a stdio MCP server that the plugin's `.mcp.json` starts with `uv`. It gives Claude Code 22 tools for the PRODUCTION Azure DevOps organization and project set in the plugin's options. Twenty-one are read-only or only save a plan; `apply` is the one tool that writes. Clients may be named `RIL`, `ril` or `PHR-RIL`.
 
 | Tool | What it does |
 |---|---|
@@ -38,6 +38,7 @@ Created by Iran Udesha, Senior DevOps Engineer.
 | `repo_plan_create` | Plans the client repo `PHR-<CODE>` and its seed: the repo template's default branch as one fresh commit. Lists the files that mention the template code. |
 | `group_plan_create` | Plans the client's security groups: the repo template's client-specific groups, renamed and created empty. |
 | `permissions_plan_apply` | Plans the client repo's permissions, copied from the repo template's repo permissions with client groups swapped in. |
+| `access_plan_apply` | Plans read access for the client groups on the project, the client CI and the client release: a fixed standard (ADR-0019), not copied. |
 | `ci_plan_create` | Plans the client CI definition in `\PHR-<CODE>`, cloned from the repo template's, and its authorization to check out `PHR-Pipelines`. |
 | `policy_plan_apply` | Plans the branch policies on the client repo's `main`, copied from the repo template's. |
 | `plan_show` | Shows a saved plan: steps, summaries and masked parameters. |
@@ -60,7 +61,7 @@ Tools return compact summaries because Claude Code limits MCP output to 25,000 t
 
 ### Provisioning a new client
 
-Six plan tools build a client from the templates (ADR-0018). Each one reads the live template, swaps the template code for the client code, and saves a plan. Nothing is written until you `apply` that plan.
+Seven plan tools build a client: six copy from the templates (ADR-0018), the seventh applies a fixed read-only standard (ADR-0019). Each one reads the live template, swaps the template code for the client code, and saves a plan. Nothing is written until you `apply` that plan.
 
 | Order | Tool | Creates | Copied from the template |
 |---|---|---|---|
@@ -70,10 +71,11 @@ Six plan tools build a client from the templates (ADR-0018). Each one reads the 
 | 4 | `ci_plan_create` | folder `\PHR-<CODE>`, the CI definition, its authorization to check out `PHR-Pipelines` | the template CI definition: YAML path, pool/queue, triggers, tags, variables, variable groups; repo, name and folder point at the client |
 | 5 | `policy_plan_apply` | the branch policies on the client repo's `main` | every policy on the template repo's `main`; the repo, the build-validation definition (template CI → client CI) and client-specific reviewer groups are remapped |
 | 6 | `release_plan_create` | the client's release pipeline | the release template (`PHR_RELEASE_TEMPLATE`); see "What each plan does" |
+| 7 | `access_plan_apply` | Allow for every client group: "View project-level information" on the project; "View builds" and "View build pipeline" on the client CI; "View release pipeline" and "View releases" on the client release | nothing: a fixed standard (ADR-0019). Only Allow bits are added; other permissions and every Deny are kept, and an explicit Deny on a required permission fails the step |
 
 The template for steps 1–5 is `PHR_REPO_TEMPLATE` (plugin option `phr_repo_template`, default `PHR-ABC`).
 
-**Order matters.** Run them as repo → groups → permissions → CI → policies → release. CI comes before policies, because the build-validation policy points at the client's CI definition.
+**Order matters.** Run them as repo → groups → permissions → CI → policies → release → access. CI comes before policies, because the build-validation policy points at the client's CI definition.
 - A step that needs something an earlier step creates (the repo, a group, the CI definition) shows as `pending: needs ... (created by an earlier step)`.
 - Apply the earlier plan first. The pending step looks the resource up by name when it runs, so a plan made before the dependency existed still works once it does.
 - If the dependency is still missing at apply, that step fails and writes nothing.
@@ -309,7 +311,7 @@ Use an organization-scoped PAT (organization `PeoplesHR`) with an expiry as shor
 | Project and Team (Read) | `vso.project` | project lookups (`group_show`, `whoami`, the provisioning plans) |
 | Deployment Group (Read & manage) | `vso.machinegroup_manage` | deployment group lookups. Microsoft documents no read-only scope: high privilege. |
 
-`permissions_plan_apply` reads the template repo's permissions (ACL Query), and Microsoft documents no scope for that call. It may need **Security (Manage)** even to plan, so a developer PAT may get a 403 there. The live check on PHR-ZZTEST answers this.
+`permissions_plan_apply` and `access_plan_apply` read permissions (ACL Query, and Security Namespaces for `access_plan_apply`), and Microsoft documents no scope for that call. It may need **Security (Manage)** even to plan, so a developer PAT may get a 403 there. The live check on PHR-ZZTEST answers this.
 
 **Scopes for applying plans (admin-only: only those who apply, the DevOps Engineer).** Leave them out of a developer's PAT.
 
@@ -320,7 +322,7 @@ Use an organization-scoped PAT (organization `PeoplesHR`) with an expiry as shor
 | Build (Read & execute) | `vso.build_execute` | `apply` of `ci_plan_create`: creating the CI definition and its folder |
 | Pipeline Resources (Use & manage) | `vso.pipelineresources_manage` | `apply` of `ci_plan_create`: authorizing the CI definition to check out `PHR-Pipelines` |
 | Graph (Read & manage) | `vso.graph_manage` | `apply` of `group_plan_create`: creating security groups |
-| Security (Manage) | `vso.security_manage` | `apply` of `permissions_plan_apply`: setting repo permissions |
+| Security (Manage) | `vso.security_manage` | `apply` of `permissions_plan_apply` and `access_plan_apply`: setting repo, project, CI and release permissions |
 | Release (Read, write & execute) | `vso.release_execute` | `apply` of `release_plan_*`: create, update, sync, rollback release definitions |
 
 A 403 on a write names the operation and the scope it most likely needs. The `PHR-Onboarding` pipeline (Phase 7) will also need Build (Read & execute) to queue it.
@@ -356,7 +358,8 @@ phr_devops/
     repos/                  repo_show, repo_plan_create (plans.py: ensure_repo, ensure_repo_seed)
     pipelines/              ci_show, ci_plan_create (plans.py: folder, CI definition, PHR-Pipelines authorization)
     policies/               policy_show, policy_plan_apply (plans.py: ensure_branch_policy)
-    security/               group_show, group_plan_create, permissions_plan_apply (plans.py: ensure_group, ensure_repo_permissions)
+    security/               group_show, group_plan_create, permissions_plan_apply (plans.py: ensure_group, ensure_repo_permissions),
+                            access_plan_apply (access.py: ensure_project_access, ensure_ci_access, ensure_release_access)
     onboarding/             client_inspect
     registry.py             combined ensurer registry for apply (every toolset's plans.py)
 tests/                      pytest; fixtures hold no real secrets
@@ -410,6 +413,7 @@ Plan, read, apply, then re-plan each step before going on. Every re-plan must sh
    2. **Change:** edit `PHR-ZZTEST` in the UI (for example, change a task setting) and set a secret value there.
    3. **Sync:** plan and apply `release_plan_sync`. It writes, saves a backup and restores the release template's structure. Plan the sync again and expect unchanged. Run a release and confirm the secret still works: sync sends `null` for secrets and relies on Azure DevOps keeping the stored value. Optionally, apply a `release_plan_update` of one variable (or of approvals, then re-plan and expect unchanged).
    4. **Rollback:** run `plan-rollback` (or `release_plan_rollback`) and `apply`, and confirm the definition is restored. A rollback needs a backup, and a backup exists only after a PUT that changed something, which is why it comes after the sync.
+8. `access_plan_apply PHR-ZZTEST` → apply. Re-plan: every step `unchanged`. Add a test user to `PHR-ZZTEST` and confirm they can open the project, the `PHR-ZZTEST` CI pipeline and its builds, and the `PHR-ZZTEST` release pipeline and its releases, and nothing more.
 
 ### What to check
 
@@ -453,6 +457,11 @@ Note each answer. A "no" means a code change before production use.
 - Duplicate group: does Groups - Create with an existing name return 400 or 409? Only 409 is handled as "already exists"; a 400 fails the step.
 - Is a newly created group visible at once in Groups - List and Identities, so the permissions step can follow straight after?
 - Group descriptions: `""` or `null`? Both count as empty.
+
+**Read access (`access_plan_apply`)**
+- Security Namespaces: do the Project, Build and ReleaseManagement namespaces name the actions `GENERIC_READ`, `ViewBuilds`, `ViewBuildDefinition`, `ViewReleaseDefinition` and `ViewReleases`?
+- Build token for a definition in a folder: is it `{projectId}/PHR-ZZTEST/{definitionId}`? The plan checks this against PHR-ABC's CI token; if PHR-ABC's CI has no explicit entries it warns instead.
+- After apply, does a member of `PHR-ZZTEST` see the CI and release pipelines (and nothing else)?
 
 **PAT scopes**
 - Confirm each write scope in "PAT scopes" against the 403 messages, and whether `permissions_plan_apply` plans with a developer PAT.

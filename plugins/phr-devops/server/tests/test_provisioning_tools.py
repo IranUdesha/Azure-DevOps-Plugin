@@ -25,6 +25,7 @@ from phr_devops.toolsets.policies import plans as policy_plans
 from phr_devops.toolsets.policies import tools as policy_tools
 from phr_devops.toolsets.repos import plans as repo_plans
 from phr_devops.toolsets.repos import tools as repo_tools
+from phr_devops.toolsets.security import access as security_access
 from phr_devops.toolsets.security import plans as security_plans
 from phr_devops.toolsets.security import tools as security_tools
 from test_repos_plans import FakeAdo as RepoFakeAdo
@@ -40,8 +41,9 @@ TOOLS = {
     "permissions_plan_apply": (security_tools, security_plans, "plan_permissions_apply"),
     "ci_plan_create": (ci_tools, ci_plans, "plan_ci_create"),
     "policy_plan_apply": (policy_tools, policy_plans, "plan_policy_apply"),
+    "access_plan_apply": (security_tools, security_access, "plan_access_apply"),
 }
-ORDER = "repo -> groups -> permissions -> CI -> policies -> release"
+ORDER = "repo -> groups -> permissions -> CI -> policies -> release -> access"
 
 
 class _NoAdo:
@@ -231,7 +233,7 @@ def test_instructions_list_tools_order_and_apply_rule():
     for name in TOOLS:
         assert name in text, name
     assert ("repo_plan_create -> group_plan_create -> permissions_plan_apply -> ci_plan_create -> "
-            "policy_plan_apply -> release_plan_create") in text
+            "policy_plan_apply -> release_plan_create -> access_plan_apply") in text
     assert "Every plan tool is safe" in text
     assert "apply is the only tool that changes PRODUCTION" in text
     assert "typing the plan id" in text

@@ -1,6 +1,6 @@
 {
   "name": "phr-devops",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "description": "Create and maintain PHR client repos, CI, branch policies, groups, permissions and classic release pipelines in Azure DevOps. The organization, project, release and repo templates and PAT are set in the plugin options when you enable it; run /phr-devops:setup for help.",
   "author": {
     "name": "Iran Udesha",

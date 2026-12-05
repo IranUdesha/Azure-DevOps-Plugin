@@ -44,12 +44,14 @@ from .pipelines import plans as pipelines_plans
 from .policies import plans as policies_plans
 from .release import plans as release_plans
 from .repos import plans as repos_plans
+from .security import access as security_access
 from .security import plans as security_plans
 
 __all__ = ["TOOLSET_PLANS", "GuardedEnsurer", "build_registry", "apply_plan_id"]
 
 # Apply order is the plan's step order; this tuple only lists who owns which kinds.
-TOOLSET_PLANS = (release_plans, repos_plans, security_plans, pipelines_plans, policies_plans)
+TOOLSET_PLANS = (release_plans, repos_plans, security_plans, pipelines_plans, policies_plans,
+                 security_access)
 
 
 class GuardedEnsurer:

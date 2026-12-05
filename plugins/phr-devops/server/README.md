@@ -46,7 +46,7 @@ Created by Iran Udesha, Senior DevOps Engineer.
 ### Plan and apply
 
 1. Ask for a plan tool (`release_plan_*`, or a provisioning plan tool: see "Provisioning a new client"). It saves a plan in `~/.phr-devops/plans/` and returns the plan id and a one-line summary per step (names only, never values). It changes nothing.
-2. Review the plan with `plan_show`. Warnings and clients with nothing to change are listed with it.
+2. Review the plan in the plan tool's own result: its warnings, errors and per-step state are shown there. `plan_show` shows the saved steps (summary, changes, pending) but **not** the warnings, which are not saved in the plan file; to see them again, make the plan again.
 3. Call `apply` with `plan_id` and `confirm` set to the same plan id. Claude must ask you first and must not apply a plan you did not approve. A wrong `confirm` stops the call before any file or Azure DevOps access.
 4. `apply` re-renders each step and refuses it as stale if the target or release template changed since the plan. A create then POSTs the new definition (there is nothing to back up, so no backup is made). A sync, update or rollback saves a backup of the current definition and then PUTs. A 409 revision conflict fails that step and is never forced. Pass `continue_on_error` to carry on after a failed step in a bulk run. Provisioning steps follow the same pattern; their checks are described under "Provisioning a new client".
 
@@ -115,7 +115,7 @@ The template for steps 1–5 is `PHR_REPO_TEMPLATE` (plugin option `phr_repo_tem
 
 **Limits (repo seed)**
 - At most 50 MB of content, 2,000 files, 25 MB per file, and a 70 MB push body (every file is sent base64-encoded, about a third larger). Over a limit, the plan is refused and gives the actual numbers.
-- Files are copied as-is; nothing is rewritten. The plan lists every file whose path or content mentions the template code (`files_mentioning_template`) for a developer to review after the repo is created. The content scan is best-effort: it reads at most 300 files of up to 1 MB each, and says "content scan limited" when it stops short.
+- Files are copied as-is; nothing is rewritten. The plan lists every file whose path or content mentions the template code (`files_mentioning_template`) for a developer to review after the repo is created. The content scan reads every file the seed accepts (within the limits above), so the list is complete.
 - Symlinks and submodules are refused.
 - The pushed tree is compared with the template's. A mismatch fails the step, unless the template has executable files, which only gives a warning.
 
@@ -383,7 +383,15 @@ tests/                      pytest; fixtures hold no real secrets
 
 ## Live check on PHR-ZZTEST
 
-The code is tested against fakes only. Some REST behaviour is not documented by Microsoft, so the first real run on `PHR-ZZTEST` is also the check of those details. Run it with a PAT that has the admin-only apply scopes, and with `PHR_WRITE_TARGETS` left at `PHR-ZZTEST`. Never edit the templates (`PHR-ABC`). `PHR-ZZTEST` does not exist yet: it is created from scratch.
+The code is tested against fakes only. Some REST behaviour is not documented by Microsoft, so the first real run on `PHR-ZZTEST` is also the check of those details. Run it with a PAT that has the admin-only apply scopes, and with `PHR_WRITE_TARGETS` left at `PHR-ZZTEST`. Never edit the templates (`PHR-ABC`) as part of the test. `PHR-ZZTEST` does not exist yet: it is created from scratch.
+
+Some plans refuse with a message asking for a change to the template, for example stale permission entries for deleted identities, a group name the tool cannot classify, or a reviewer that cannot be resolved. Such a change is a template edit: only the DevOps Engineer makes it, deliberately and outside the test, and then the plan is made again. Never work around a refusal by editing the plan file.
+
+**Pre-flight (read-only):** run `check_connection`, then `repo_show`, `ci_show`, `policy_show` and `group_show` for `PHR-ABC`. Confirm: the default branch is `main` (branch policies are copied for `refs/heads/main` only); the repo is under 50 MB and 2,000 files; the CI definition is named `PHR-ABC` in a folder whose name contains `ABC`; which variable groups the CI uses (they are linked to the client CI as-is: check none of them is client-specific). Then run all five plan tools for `PHR-ZZTEST` before any apply: they only read, pending steps are expected, and every refusal shows up before `PHR-ZZTEST` is half-built. Write down how to remove each created object by hand (repo, CI definition and folder, groups, policies, the `PHR-Pipelines` permission) before the first apply: nothing in the plugin deletes.
+
+**Policy re-plans:** if the re-plan after applying branch policies shows updates, do **not** apply them. Azure DevOps may add settings keys of its own; record the keys and the policy type so they can be added to `SERVER_DEFAULT_KEYS`.
+
+**Required reviewers:** client groups are created empty, so a required-reviewer policy that names one blocks pull requests into `PHR-ZZTEST` `main` until members are added.
 
 ### Order
 

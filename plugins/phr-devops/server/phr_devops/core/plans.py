@@ -23,12 +23,12 @@ from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
 from .redact import SECRET_NAME_STRICT, SECRET_NAME_WIDE, scrub
 
 __all__ = [
-    "PLAN_ID_RE", "STATUSES", "Step", "Plan", "PlanStore", "Ensurer",
+    "PLAN_ID_RE", "STATUSES", "Step", "Plan", "PlanStore", "Ensurer", "Pending",
     "StepResult", "new_plan", "new_plan_id", "validate_params", "mask_secret_keys", "execute",
 ]
 
 PLAN_ID_RE = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")   # always used with fullmatch
-STATUSES = ("unchanged", "would_change", "changed", "failed", "skipped")
+STATUSES = ("unchanged", "would_change", "pending", "changed", "failed", "skipped")
 
 
 def _utc_now() -> datetime:

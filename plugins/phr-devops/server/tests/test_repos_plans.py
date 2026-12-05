@@ -528,7 +528,7 @@ def test_limits(ado, settings, monkeypatch):
 
 def test_limit_constants():
     assert (rp.MAX_TOTAL_BYTES, rp.MAX_FILES, rp.MAX_FILE_BYTES) == (50 * 2**20, 2000, 25 * 2**20)
-    assert (rp.SCAN_MAX_FILE_BYTES, rp.SCAN_MAX_FILES) == (2**20, 300)
+    assert (rp.SCAN_MAX_FILE_BYTES, rp.SCAN_MAX_FILES) == (rp.MAX_FILE_BYTES, rp.MAX_FILES)
 
 
 def test_lfs_and_exec_warnings(ado, settings):

@@ -65,9 +65,12 @@ ENSURE_REPO, ENSURE_REPO_SEED = KINDS
 MAX_TOTAL_BYTES = 50 * 1024 * 1024
 MAX_FILES = 2000
 MAX_FILE_BYTES = 25 * 1024 * 1024
-# Best-effort content scan for the template code at plan time (no full download).
-SCAN_MAX_FILE_BYTES = 1024 * 1024
-SCAN_MAX_FILES = 300
+# Content scan for the template code at plan time (ADR-0018: list every file whose
+# path or content mentions it). It reads every file within the seed limits above, so
+# it is complete for any template the seed accepts; "content scan limited" can only
+# appear if these are lowered.
+SCAN_MAX_FILE_BYTES = MAX_FILE_BYTES
+SCAN_MAX_FILES = MAX_FILES
 # Every file is sent base64encoded (the only byte-exact documented form), so the JSON
 # push body is about 4/3 of the content plus per-file overhead. Refused above this,
 # at plan time (estimate) and at apply (the real body).

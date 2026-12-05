@@ -69,7 +69,15 @@ class AdoClient:
         # Never retry POST: a timeout after the server accepted it would create a duplicate.
         attempts = retries if method in ("GET", "PUT") else 1
         for i in range(attempts):
-            r = self.s.request(method, url, params=params, json=json, timeout=self.timeout)
+            try:
+                r = self.s.request(method, url, params=params, json=json, timeout=self.timeout)
+            except (requests.ConnectionError, requests.Timeout):
+                # A dropped connection or timeout gives no status. Only a GET is retried:
+                # for a write it cannot be told apart from "the server applied it".
+                if method != "GET" or i >= attempts - 1:
+                    raise
+                time.sleep(_retry_delay(None, i))
+                continue
             if r.status_code in (429, 500, 502, 503, 504) and i < attempts - 1:
                 time.sleep(_retry_delay(r.headers.get("Retry-After"), i))
                 continue

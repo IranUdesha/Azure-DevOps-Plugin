@@ -382,6 +382,31 @@ def test_push_timeout_says_it_may_have_been_applied(ado, settings):
     assert "may have been applied" in out[0]["detail"]
 
 
+def test_network_error_before_push_says_nothing_was_pushed(ado, settings):
+    import requests
+    ado.add_repo("PHR-ZZTEST")
+    plan, _ = rp.plan_repo_create(ado, settings, "zztest")
+
+    def drop():
+        raise requests.ConnectionError("Remote end closed connection without response")
+    ado.on_blob = drop
+    out = apply(ado, settings, plan.id)
+    assert out[0]["status"] == "failed"
+    assert "network error while reading before the push (ConnectionError" in out[0]["detail"]
+    assert "nothing was pushed" in out[0]["detail"]
+    assert "may have been applied" not in out[0]["detail"]
+    assert not [w for w in ado.writes if w[1].endswith("/pushes")]
+
+
+def test_connection_drop_on_push_says_it_may_have_been_applied(ado, settings):
+    import requests
+    ado.add_repo("PHR-ZZTEST")
+    plan, _ = rp.plan_repo_create(ado, settings, "zztest")
+    ado.push_error = requests.ConnectionError("Remote end closed connection without response")
+    out = apply(ado, settings, plan.id)
+    assert "the push may have been applied" in out[0]["detail"]
+
+
 def test_repo_without_name_is_refused(ado, settings, monkeypatch):
     ado.add_repo("PHR-ZZTEST")
     plan, _ = rp.plan_repo_create(ado, settings, "zztest")

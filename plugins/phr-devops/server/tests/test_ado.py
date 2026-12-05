@@ -1,5 +1,6 @@
 """Generic read helpers on AdoClient, against a fake requests session (no network)."""
 import pytest
+import requests
 
 from phr_devops.core.ado import MAX_RETRY_SLEEP_S, AdoClient, AdoError, _retry_delay
 
@@ -26,7 +27,10 @@ class FakeSession:
 
     def request(self, method, url, params=None, json=None, timeout=None):
         self.calls.append({"method": method, "url": url, "params": dict(params or {}), "json": json})
-        return self.responses.pop(0)
+        nxt = self.responses.pop(0)
+        if isinstance(nxt, BaseException):
+            raise nxt
+        return nxt
 
 
 def client(responses):
@@ -305,3 +309,44 @@ def test_403_on_writes_names_the_write_scope(method, path, scope):
 def test_403_on_graph_group_create_names_graph_manage():
     from phr_devops.core.ado import forbidden_message
     assert "Graph (Read & manage)" in forbidden_message("POST", "https://vssps.dev.azure.com/O/_apis/graph/groups")
+
+
+# ------------------------------------------- dropped connections (no status)
+DROP = requests.ConnectionError("Remote end closed connection without response")
+
+
+@pytest.mark.parametrize("exc", [DROP, requests.ReadTimeout("read timed out")])
+def test_get_retries_on_dropped_connection(monkeypatch, exc):
+    slept = []
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", slept.append)
+    c = client([exc, FakeResponse(body={"ok": 1})])
+    assert c.get_json("https://x/a") == {"ok": 1}
+    assert len(c.s.calls) == 2 and slept == [2]
+
+
+def test_get_paged_and_get_bytes_retry_on_dropped_connection(monkeypatch):
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", lambda s: None)
+    c = client([FakeResponse(body={"value": [1]}, headers={"x-ms-continuationtoken": "t"}),
+                DROP, FakeResponse(body={"value": [2]})])
+    assert c.get_paged("https://x/list") == [1, 2]
+    blob = FakeResponse()
+    blob.content = b"bytes"
+    c = client([DROP, blob])
+    assert c.get_bytes("https://x/blob") == b"bytes"
+
+
+def test_get_gives_up_after_three_dropped_connections(monkeypatch):
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", lambda s: None)
+    c = client([DROP, DROP, DROP])
+    with pytest.raises(requests.ConnectionError):
+        c.get_json("https://x/a")
+    assert len(c.s.calls) == 3
+
+
+@pytest.mark.parametrize("call", ["post_json", "put_json", "patch_json", "post_query"])
+def test_writes_are_never_retried_on_dropped_connection(monkeypatch, call):
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", lambda s: None)
+    c = client([DROP, FakeResponse(body={"id": 1})])
+    with pytest.raises(requests.ConnectionError):
+        getattr(c, call)("https://x/w", {"a": 1})
+    assert len(c.s.calls) == 1

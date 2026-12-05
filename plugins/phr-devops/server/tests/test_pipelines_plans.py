@@ -35,6 +35,11 @@ class FakeAdo:
         if with_client_repo:
             self.add_client_repo()
         self.perms = {}
+        self.post_mode = "normal"     # "empty": 204-like {} (created); "lost": {} and nothing created
+        self.patch_empty = False
+
+    def add_repo(self, name, rid):
+        self.repos[name] = _repo(rid, name)
 
     def add_client_repo(self):
         self.repos["PHR-ZZTEST"] = _repo("client-repo", "PHR-ZZTEST")
@@ -90,11 +95,13 @@ class FakeAdo:
             assert k not in body, k
         if any(d["name"].lower() == body["name"].lower() and d["path"] == body["path"] for d in self.defs.values()):
             raise RevisionConflict(409, "duplicate", url)
+        if self.post_mode == "lost":
+            return {}
         self.next_id += 1
         d = copy.deepcopy(body)
         d.update(id=self.next_id, revision=1, project={"id": "proj1"})
         self.defs[self.next_id] = d
-        return copy.deepcopy(d)
+        return {} if self.post_mode == "empty" else copy.deepcopy(d)
 
     def patch_json(self, url, body, params=None):
         self.calls.append(("PATCH", url, copy.deepcopy(body)))
@@ -102,12 +109,13 @@ class FakeAdo:
         res = unquote(url[len(PERMS):])
         cur = self.perms.setdefault(res, {"pipelines": []})
         cur["pipelines"] += body["pipelines"]
-        return copy.deepcopy(cur)
+        return {} if self.patch_empty else copy.deepcopy(cur)
 
 
 def _repo(rid, name):
     return {"id": rid, "name": name, "url": f"{REPOS}/{rid}",
-            "remoteUrl": f"https://org@dev.azure.com/o/p/_git/{name}"}
+            "remoteUrl": f"https://org@dev.azure.com/o/p/_git/{name}",
+            "webUrl": f"https://dev.azure.com/o/p/_git/{name}"}
 
 
 def _template_def():
@@ -371,3 +379,153 @@ def test_no_secret_values_in_plan_files_or_output(settings):
     assert FIXTURE_SECRET not in json.dumps([r.to_dict() for r in results])
     audit = "".join(p.read_text(encoding="utf-8") for p in settings.audit_dir.glob("*.jsonl"))
     assert FIXTURE_SECRET not in audit
+
+
+# ---------------------------------------------------------------- fix round 1
+def _client_settings(settings, *targets):
+    return Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC",
+                    home=settings.home, write_targets=targets)
+
+
+@pytest.mark.parametrize("code", ["ABC-UK", "ABCD"])
+def test_client_code_starting_with_the_template_code_plans_and_applies(settings, code):
+    name = f"PHR-{code}"
+    s = _client_settings(settings, name)
+    ado = FakeAdo(with_client_repo=False)
+    ado.add_repo(name, f"repo-{code}")
+    plan, _ = plans.plan_ci_create(ado, s, code)
+    assert plan.steps[0].params["folder_path"] == f"\\{name}"
+    results = _apply(plan, s, ado)
+    assert [r.status for r in results] == ["changed"] * 3, [r.detail for r in results]
+    d = next(d for d in ado.defs.values() if d["name"] == name)
+    assert d["repository"]["url"].endswith(f"/_git/{name}") and d["repository"]["id"] == f"repo-{code}"
+    assert [r.status for r in _apply(plan, s, ado)] == ["unchanged"] * 3
+
+
+def test_template_repo_url_in_a_variable_is_refused(settings):
+    ado = FakeAdo()
+    ado.defs[1]["variables"]["Clone"] = {"value": "https://dev.azure.com/o/p/_git/PHR-ABC"}
+    with pytest.raises(ValueError, match="references the template repo"):
+        plans.plan_ci_create(ado, settings, "ZZTEST")
+    ado = FakeAdo()   # a longer name is not the template's url
+    ado.defs[1]["variables"]["Clone"] = {"value": "https://dev.azure.com/o/p/_git/PHR-ABC-UK"}
+    plans.plan_ci_create(ado, settings, "ZZTEST")
+
+
+@pytest.mark.parametrize("field, url", [
+    ("webUrl", "https://dev.azure.com/o/p/_git/PHR-ABC"),
+    ("url", f"{REPOS}/tpl-repo"),
+    # legacy host: no exact match, the normalised match picks the first field (remoteUrl)
+    ("remoteUrl", "https://o.visualstudio.com/p/_git/PHR-ABC"),
+])
+def test_repository_url_field_branches(settings, field, url):
+    ado = FakeAdo()
+    ado.defs[1]["repository"]["url"] = url
+    plan, _ = plans.plan_ci_create(ado, settings, "ZZTEST")
+    assert plan.steps[1].params["repo_url_field"] == field
+    results = _apply(plan, settings, ado)
+    assert [r.status for r in results] == ["changed"] * 3, [r.detail for r in results]
+    d = next(d for d in ado.defs.values() if d["name"] == "PHR-ZZTEST")
+    assert d["repository"]["url"] == ado.repos["PHR-ZZTEST"][field]
+
+
+def test_folder_list_404_means_missing(settings):
+    ado = FakeAdo()
+    real = ado.get_paged
+
+    def paged(url, params=None, key="value"):
+        if url.startswith(FOLDERS + "/") and "zztest" in url.lower() and "\\PHR-ZZTEST" not in ado.folders:
+            raise AdoError(404, "no folder", url)
+        return real(url, params, key)
+    ado.get_paged = paged
+    plan, _ = plans.plan_ci_create(ado, settings, "ZZTEST")
+    assert plan.steps[0].kind == plans.FOLDER
+    assert _apply(plan, settings, ado)[0].status == "changed"
+
+
+def test_folder_write_refused_when_any_segment_is_a_template(settings):
+    ado = FakeAdo()
+    plan, _ = plans.plan_ci_create(ado, settings, "ZZTEST")
+    ens = plans.CiEnsurer(settings)
+    step = plan.steps[0]
+    for bad in ("\\PHR-ABC\\PHR-ZZTEST", "\\ABC\\x"):
+        with pytest.raises(PermissionError, match="template"):
+            ens._apply_folder(type(step)(step.id, step.kind, step.target, step.summary, step.permission,
+                                         {**step.params, "folder_path": bad}), _NoStale(ado))
+    assert ado.writes() == []
+
+
+class _NoStale:
+    """Wraps FakeAdo; used with a CiEnsurer whose _fresh is bypassed."""
+    def __init__(self, ado):
+        self.__dict__["_ado"] = ado
+
+    def __getattr__(self, k):
+        return getattr(self._ado, k)
+
+
+@pytest.fixture(autouse=True)
+def _bypass_fresh_for_nostale(monkeypatch):
+    orig = plans.CiEnsurer._fresh
+
+    def fresh(self, step, ado):
+        if isinstance(ado, _NoStale):
+            return None, None
+        return orig(self, step, ado)
+    monkeypatch.setattr(plans.CiEnsurer, "_fresh", fresh)
+
+
+@pytest.mark.parametrize("status, msg", [(404, "unknown"), (400, "unknown"), (403, "missing a scope")])
+def test_permission_unknown_state_is_refused(settings, status, msg):
+    ado = FakeAdo()
+    plan, _ = plans.plan_ci_create(ado, settings, "ZZTEST")
+    real = ado.get_json
+
+    def get_json(url, params=None):
+        if url.startswith(PERMS):
+            raise AdoError(status, "x", url)
+        return real(url, params)
+    ado.get_json = get_json
+    results = _apply(plan, settings, ado)
+    assert results[2].status == "failed" and msg in results[2].detail, results[2].detail
+    assert not any(c[0] == "PATCH" for c in ado.calls)
+
+
+def test_empty_post_and_patch_responses(settings):
+    ado = FakeAdo()
+    ado.post_mode, ado.patch_empty = "empty", True
+    plan, _ = plans.plan_ci_create(ado, settings, "ZZTEST")
+    results = _apply(plan, settings, ado)
+    assert [r.status for r in results] == ["changed"] * 3, [r.detail for r in results]
+    assert results[1].result["id"] == 101 and results[2].result["authorized"] is True
+
+
+def test_post_without_id_and_not_found_fails_with_verify(settings):
+    ado = FakeAdo()
+    ado.post_mode = "lost"
+    plan, _ = plans.plan_ci_create(ado, settings, "ZZTEST")
+    results = _apply(plan, settings, ado)
+    assert results[1].status == "failed" and "verify in Azure DevOps" in results[1].detail
+
+
+@pytest.mark.parametrize("key, value, msg", [
+    ("folder_path", "\\Other", "template changed"),
+    ("ci_definition_name", "PHR-OTHER", "not the client"),
+])
+def test_hand_edited_params_fail_closed(settings, key, value, msg):
+    ado = FakeAdo()
+    plan, _ = plans.plan_ci_create(ado, settings, "ZZTEST")
+    s = plan.steps[1]
+    edited = type(s)(s.id, s.kind, s.target, s.summary, s.permission, {**s.params, key: value})
+    results = _apply(new_plan("t", [edited]), settings, ado)
+    assert results[0].status == "failed" and msg in results[0].detail
+    assert ado.writes() == []
+
+
+def test_existing_definition_on_wrong_repo_is_refused(settings):
+    ado = FakeAdo()
+    ado.folders.add("\\PHR-ZZTEST")
+    ado.defs[60] = {**copy.deepcopy(ado.defs[1]), "id": 60, "name": "PHR-ZZTEST", "path": "\\PHR-ZZTEST"}
+    with pytest.raises(ValueError, match="builds repository 'PHR-ABC'"):
+        plans.plan_ci_create(ado, settings, "ZZTEST")
+    assert ado.writes() == []

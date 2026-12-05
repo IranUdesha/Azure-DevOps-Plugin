@@ -49,6 +49,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -186,24 +187,73 @@ def _load_template(ado: Any, settings: Settings) -> Tuple[Dict[str, Any], Dict[s
     return defn, tpl_repo
 
 
+_URL_FIELDS = ("remoteUrl", "url", "webUrl")
+_USERINFO_RE = re.compile(r"^(https?://)[^/@]*@", re.I)
+_LEGACY_HOST_RE = re.compile(r"^(https?://)([A-Za-z0-9-]+)\.visualstudio\.com/", re.I)
+
+
+def _norm_url(url: Any) -> str:
+    """URL for comparison: lower case, no user info (``org@``), no trailing ``/``, the
+    legacy ``https://{org}.visualstudio.com/`` host as ``https://dev.azure.com/{org}/``."""
+    u = str(url or "").strip().lower()
+    u = _USERINFO_RE.sub(r"\1", u)
+    u = _LEGACY_HOST_RE.sub(lambda m: f"{m.group(1)}dev.azure.com/{m.group(2)}/", u)
+    return u.rstrip("/")
+
+
 def _url_field(defn: Mapping[str, Any], tpl_repo: Mapping[str, Any]) -> str:
-    """Which GitRepository field (``remoteUrl`` or ``url``) the template definition's
-    ``repository.url`` holds; the same field of the client repo is used at apply."""
-    want = str((defn.get("repository") or {}).get("url") or "").rstrip("/").lower()
-    if want:
-        for f in ("remoteUrl", "url"):
-            have = str(tpl_repo.get(f) or "").rstrip("/").lower()
-            if have and have == want:
+    """Which GitRepository field (``remoteUrl``, ``url`` or ``webUrl``) the template
+    definition's ``repository.url`` holds; the same field of the client repo is used at
+    apply. An exact match (case-insensitive) wins over a normalised one (``_norm_url``)."""
+    raw = str((defn.get("repository") or {}).get("url") or "").strip()
+    if raw:
+        exact = raw.rstrip("/").lower()
+        for f in _URL_FIELDS:
+            if tpl_repo.get(f) and str(tpl_repo[f]).strip().rstrip("/").lower() == exact:
                 return f
-    raise ValueError("the template CI definition's repository.url matches neither the template repo's "
-                     "remoteUrl nor its url; cannot tell which client repo URL to use, nothing was planned")
+        want = _norm_url(raw)
+        for f in _URL_FIELDS:
+            if tpl_repo.get(f) and _norm_url(tpl_repo[f]) == want:
+                return f
+    raise ValueError("the template CI definition's repository.url matches none of the template repo's "
+                     "remoteUrl, url or webUrl; cannot tell which client repo URL to use, nothing was planned")
 
 
-def _template_markers(defn: Mapping[str, Any], tpl_repo: Mapping[str, Any]) -> List[str]:
-    """Strings that identify the template repo; none may appear in a client body."""
-    out = [tpl_repo.get("id"), tpl_repo.get("url"), tpl_repo.get("remoteUrl"),
-           (defn.get("repository") or {}).get("url"), (defn.get("repository") or {}).get("id")]
-    return sorted({str(m) for m in out if m})
+@dataclass
+class _TemplateRefs:
+    """What identifies the template repo; none of it may appear in a client body."""
+    repo_ids: List[str]
+    urls: List[str]        # normalised (``_norm_url``)
+    markers: List[str]     # raw and normalised strings, for the rest of the body
+
+
+def _template_refs(defn: Mapping[str, Any], tpl_repo: Mapping[str, Any]) -> _TemplateRefs:
+    drepo = defn.get("repository") or {}
+    ids = sorted({str(x).lower() for x in (tpl_repo.get("id"), drepo.get("id")) if x})
+    raw_urls = [u for u in [*(tpl_repo.get(f) for f in _URL_FIELDS), drepo.get("url")] if u]
+    urls = sorted({_norm_url(u) for u in raw_urls})
+    markers = sorted({*ids, *urls, *(str(u).strip().rstrip("/").lower() for u in raw_urls)})
+    return _TemplateRefs(repo_ids=ids, urls=urls, markers=markers)
+
+
+def _template_leaks(body: Mapping[str, Any], refs: _TemplateRefs) -> List[str]:
+    """Where ``body`` still references the template repo. ``repository.id``/``url`` are
+    compared by equality; every other value by a boundary-aware match (the marker may not
+    be followed by a letter, digit or ``-``, so ``.../_git/PHR-ABC-UK`` and ``PHR-ABCD``
+    are not the template's ``.../_git/PHR-ABC``)."""
+    out: List[str] = []
+    repo = body.get("repository") or {}
+    if repo.get("id") and str(repo["id"]).lower() in refs.repo_ids:
+        out.append("repository.id")
+    if repo.get("url") and _norm_url(repo["url"]) in refs.urls:
+        out.append("repository.url")
+    rest = {k: v for k, v in body.items() if k != "repository"}
+    rest["repository"] = {k: v for k, v in repo.items() if k not in ("id", "url")}
+    text = json.dumps(rest, default=str).lower()
+    for m in refs.markers:
+        if re.search(re.escape(m) + r"(?![a-z0-9-])", text):
+            out.append(f"a value equal to the template repo's {'id' if m in refs.repo_ids else 'url'}")
+    return sorted(set(out))
 
 
 def _variables(variables: Any) -> Tuple[Dict[str, Any], List[str]]:
@@ -239,7 +289,7 @@ class _Rendered:
     repo_url_field: str
     template_id: Any
     template_revision: Any
-    markers: List[str]
+    refs: _TemplateRefs
     secret_names: List[str] = field(default_factory=list)
     warnings: List[str] = field(default_factory=list)
 
@@ -307,15 +357,14 @@ def _render(defn: Mapping[str, Any], tpl_repo: Mapping[str, Any], settings: Sett
         if mentions_template(json.dumps(body[k], default=str), tcode):
             warnings.append(f"{k} mentions the template code {client_code(tcode)}; copied unchanged")
 
-    markers = _template_markers(defn, tpl_repo)
-    text = json.dumps(body, default=str)
-    leaked = [m for m in markers if m in text]
+    refs = _template_refs(defn, tpl_repo)
+    leaked = _template_leaks(body, refs)
     if leaked:
-        raise ValueError(f"the client rendering still references the template repo ({len(leaked)} "
-                         "id/url value(s)); nothing was planned")
+        raise ValueError(f"the client rendering still references the template repo ({', '.join(leaked)}); "
+                         "nothing was planned")
     return _Rendered(body=body, name=name, folder=folder, yaml=yaml, repo_url_field=_url_field(defn, tpl_repo),
                      template_id=defn.get("id"), template_revision=defn.get("revision"),
-                     markers=markers, secret_names=secret_names, warnings=warnings)
+                     refs=refs, secret_names=secret_names, warnings=warnings)
 
 
 def _comparable(d: Mapping[str, Any]) -> Dict[str, Any]:
@@ -374,7 +423,12 @@ def _client_definition(ado: Any, name: str, folder: str) -> Optional[Dict[str, A
 def _folder_exists(ado: Any, folder: str) -> bool:
     if _norm_path(folder) == "\\":
         return True
-    found = ado.get_paged(f"{ado.core}/build/folders/{seg(folder)}", {"api-version": FOLDERS_API_VERSION})
+    try:
+        found = ado.get_paged(f"{ado.core}/build/folders/{seg(folder)}", {"api-version": FOLDERS_API_VERSION})
+    except AdoError as e:
+        if e.status == 404:   # Folders - List: 404 means the folder does not exist
+            return False
+        raise
     return any(isinstance(f, dict) and _same_path(f.get("path"), folder) for f in found)
 
 
@@ -532,13 +586,29 @@ class CiEnsurer:
             return f"{p['ci_definition_name']} is authorized to use {PIPELINES_REPO}"
         return False
 
+    def _existing_on_client_repo(self, step: Step, ado: Any, ref: Mapping[str, Any]) -> Dict[str, Any]:
+        """The live existing client definition; ValueError when it builds another repo
+        than the client repo (never reported as unchanged)."""
+        p = step.params
+        live = _get_definition(ado, ref.get("id"), f"CI build definition {p['ci_definition_name']}")
+        lrepo = live.get("repository") or {}
+        repo = _get_repo(ado, p["repo_name"])
+        wrong = str(lrepo.get("name") or "").lower() != str(p["repo_name"]).lower()
+        if repo is not None and lrepo.get("id") and str(lrepo["id"]).lower() != str(repo.get("id") or "").lower():
+            wrong = True
+        if wrong:
+            raise ValueError(f"CI definition {p['ci_definition_name']} (id {ref.get('id')}) in {p['folder_path']} "
+                             f"builds repository {lrepo.get('name')!r}, not {p['repo_name']}; fix it in Azure "
+                             "DevOps first, nothing is changed")
+        return live
+
     def _exists_detail(self, step: Step, ado: Any, ref: Mapping[str, Any]) -> str:
         p = step.params
+        live = self._existing_on_client_repo(step, ado, ref)
         detail = (f"CI definition {p['ci_definition_name']} exists in {p['folder_path']} (id {ref.get('id')}); "
                   "not created by this apply")
         try:
             r, _ = self._fresh(step, ado)
-            live = _get_definition(ado, ref.get("id"), f"CI build definition {p['ci_definition_name']}")
             drift = _drift(live, r.body)
         except (ValueError, AdoError) as e:
             return f"{detail}; drift not checked: {scrub(str(e), cap=200)}"
@@ -562,7 +632,9 @@ class CiEnsurer:
         if _folder_exists(ado, folder):
             return {"path": folder, "created": False}
         guard_not_template(self.settings, step.target)
-        guard_not_template(self.settings, _norm_path(folder).rsplit("\\", 1)[-1].upper())
+        for part in str(folder).replace("/", "\\").split("\\"):
+            if part.strip():
+                guard_not_template(self.settings, part)
         try:
             # Folders - Create: PUT {core}/build/folders?path={path}&api-version=7.1-preview.2
             ado.put_json(f"{ado.core}/build/folders", {"path": folder},
@@ -581,6 +653,7 @@ class CiEnsurer:
             raise ValueError(f"rendered definition is named {r.body.get('name')!r}, not {step.target}")
         ref = _client_definition(ado, name, p["folder_path"])
         if ref is not None:
+            self._existing_on_client_repo(step, ado, ref)
             return {"id": ref.get("id"), "name": name, "created": False}
         repo = _get_repo(ado, p["repo_name"])
         if repo is None:
@@ -590,15 +663,19 @@ class CiEnsurer:
             raise ValueError(f"repo {p['repo_name']} has no id or {p['repo_url_field']}; nothing was written")
         body = copy.deepcopy(r.body)
         body["repository"].update(id=repo["id"], name=repo.get("name") or p["repo_name"], url=url)
-        text = json.dumps(body, default=str)
-        if any(m in text for m in r.markers):
-            raise ValueError("the client definition still references the template repo; nothing was written")
+        leaked = _template_leaks(body, r.refs)
+        if leaked:
+            raise ValueError(f"the client definition still references the template repo ({', '.join(leaked)}); "
+                             "nothing was written")
         guard_not_template(self.settings, body["name"])
         guard_not_template(self.settings, body["repository"]["name"])
         # Definitions - Create: POST {core}/build/definitions?api-version=7.1 (not retried)
         res = ado.post_json(_defs_url(ado), body)
         if not res.get("id"):   # empty/204 body: look the new definition up by name
             res = _client_definition(ado, name, p["folder_path"]) or {}
+            if not res.get("id"):
+                raise ValueError(f"the create of {name} returned no id and {name} is not found in "
+                                 f"{p['folder_path']}: created? verify in Azure DevOps before re-applying")
         return {"id": res.get("id"), "name": res.get("name") or name, "path": res.get("path") or p["folder_path"],
                 "revision": res.get("revision"), "created": True,
                 "variables_created_empty": list(r.secret_names)}
@@ -616,6 +693,14 @@ class CiEnsurer:
         if state.get("pipelines_repo_authorized") is True:
             return {"definition_id": defn.get("id"), "repository": PIPELINES_REPO, "authorized": True,
                     "changed": False}
+        if state.get("pipelines_repo_authorized") is not False:
+            note = str(state.get("note") or "")
+            if "HTTP 403" in note:
+                raise ValueError(f"cannot read {PIPELINES_REPO}'s pipeline permissions (HTTP 403): the PAT is "
+                                 "missing a scope (likely Pipeline Resources: Use and manage, "
+                                 "vso.pipelineresources_manage); nothing was written")
+            raise ValueError(f"the current pipeline permissions of {PIPELINES_REPO} are unknown ({note}); "
+                             "refusing to update them blind, nothing was written")
         project_id = (defn.get("project") or {}).get("id")
         repo = _get_repo(ado, PIPELINES_REPO)
         if not project_id or not repo or not repo.get("id"):

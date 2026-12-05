@@ -244,3 +244,141 @@ def test_whoami_tool_calls_service(monkeypatch):
     result = anyio.run(call)
     assert any(c[0] == "POST" for c in fake.calls)
     assert result is not None
+
+
+# --------------------------------------------------------- check_connection
+
+SCOPE_NAMES = {
+    "code": "Code (Read)", "build": "Build (Read)", "release": "Release (Read)",
+    "graph": "Graph (Read)", "identity": "Identity (Read)",
+    "project": "Project and Team (Read)", "deployment_groups": "Deployment Group (Read & manage)",
+}
+
+
+def test_check_connection_ok():
+    out = service.check_connection(FakeAdo(), SETTINGS)
+    json.dumps(out)
+    assert out["status"] == "OK"
+    assert (out["org"], out["project"], out["user"]) == (ORG, PROJECT, "Dev Example")
+    assert out["problems"] == []
+    assert set(out["probes"]) == set(SCOPE_NAMES)
+    assert all(p == {"status": "ok"} for p in out["probes"].values())
+    assert out["create_repository"] is True
+
+
+def test_check_connection_scope_mapping():
+    assert service.PROBE_SCOPES == SCOPE_NAMES
+
+
+def test_check_connection_does_not_change_whoami_output():
+    ado = FakeAdo()
+    before = service.whoami(ado, SETTINGS)
+    service.check_connection(FakeAdo(), SETTINGS)
+    assert service.whoami(FakeAdo(), SETTINGS) == before
+    assert set(before) == {"org", "project", "template", "project_id", "user", "scopes"}
+
+
+def test_check_connection_missing_scope():
+    resp = _ok_responses()
+    resp[URLS["deployment_groups"]] = AdoError(403, "x", URLS["deployment_groups"])
+    resp[URLS["graph"]] = AdoError(403, "x", URLS["graph"])
+    out = service.check_connection(FakeAdo(resp), SETTINGS)
+    assert out["status"] == "FAILED"
+    dg = out["probes"]["deployment_groups"]
+    assert dg["status"] == "missing" and dg["http"] == 403
+    assert dg["scope"] == "Deployment Group (Read & manage)"
+    assert "Add Deployment Group (Read & manage) to the PAT" in dg["fix"]
+    assert "/phr-devops:setup" in dg["fix"]
+    assert out["probes"]["graph"]["scope"] == "Graph (Read)"
+    assert out["probes"]["code"] == {"status": "ok"}
+    assert len(out["problems"]) == 2
+    assert any(p.startswith("deployment_groups: ") for p in out["problems"])
+
+
+def test_check_connection_permission_evaluation_is_informational():
+    out = service.check_connection(FakeAdo(perm_response=AdoError(403, "x", PERM_URL)), SETTINGS)
+    assert out["status"] == "OK"
+    assert out["create_repository"] is None
+
+
+@pytest.mark.parametrize("status", [401, 203])
+def test_check_connection_invalid_pat(status):
+    resp = {url: AdoError(status, "x", url) for url in URLS.values()}
+    out = service.check_connection(FakeAdo(resp), SETTINGS)
+    assert out["status"] == "FAILED"
+    assert out["user"] is None
+    assert out["problems"] == ["PAT invalid or expired \u2013 create a new one and re-enter it "
+                               "(see /phr-devops:setup)"]
+
+
+def test_check_connection_wrong_org_project_and_network():
+    resp = _ok_responses()
+    resp[URLS["connection"]] = AdoError(404, "x", URLS["connection"])
+    out = service.check_connection(FakeAdo(resp), SETTINGS)
+    assert out["status"] == "FAILED" and "ado_org_url" in out["problems"][0]
+
+    resp = _ok_responses()
+    resp[URLS["project"]] = AdoError(404, "x", URLS["project"])
+    out = service.check_connection(FakeAdo(resp), SETTINGS)
+    assert out["status"] == "FAILED"
+    assert "ado_project" in out["probes"]["project"]["fix"]
+
+    resp = {url: requests.ConnectionError("no route") for url in URLS.values()}
+    out = service.check_connection(FakeAdo(resp), SETTINGS)
+    assert out["status"] == "FAILED"
+    assert out["problems"][0].startswith("Could not reach Azure DevOps (ConnectionError)")
+
+
+def test_check_connection_output_never_contains_pat(monkeypatch):
+    monkeypatch.setenv("ADO_PAT", DUMMY_PAT)
+    resp = _ok_responses()
+    resp[URLS["code"]] = AdoError(401, f"echo {DUMMY_PAT}", URLS["code"])
+    resp[URLS["release"]] = AdoError(403, f"echo {DUMMY_PAT}", URLS["release"])
+    for r in (resp, {url: AdoError(401, DUMMY_PAT, url) for url in URLS.values()}):
+        assert DUMMY_PAT not in json.dumps(service.check_connection(FakeAdo(r), SETTINGS))
+
+
+def _call(srv, name, args=None):
+    """The tool's JSON result as a dict."""
+    async def go():
+        return await srv.call_tool(name, args or {})
+    result = anyio.run(go)
+    return json.loads(result.content[0].text)
+
+
+def test_check_connection_tool_read_only(monkeypatch):
+    listed = anyio.run(_server().list_tools)
+    (tool,) = [t for t in listed if t.name == "check_connection"]
+    assert tool.annotations.read_only_hint is True and tool.annotations.open_world_hint is True
+
+
+def test_check_connection_tool_without_pat_returns_failed(monkeypatch):
+    monkeypatch.delenv("ADO_PAT", raising=False)
+    result = _call(_server(), "check_connection")
+    assert result["status"] == "FAILED"
+    assert (result["org"], result["project"]) == ("test-org", "Test Project")
+    assert result["problems"] == ["Azure DevOps PAT not configured. Run /phr-devops:setup."]
+
+
+def test_check_connection_tool_unexpanded_user_config_pat_counts_as_missing(monkeypatch):
+    monkeypatch.setenv("ADO_PAT", "${user_config.ado_pat}")
+    result = _call(_server(), "check_connection")
+    assert result["status"] == "FAILED"
+    assert result["problems"] == ["Azure DevOps PAT not configured. Run /phr-devops:setup."]
+    assert "user_config" not in json.dumps(result)
+
+
+def test_check_connection_tool_ok_and_no_pat_in_output(monkeypatch):
+    monkeypatch.setenv("ADO_PAT", DUMMY_PAT)
+    monkeypatch.setattr(tools, "get_ado", lambda s=None: FakeAdo())
+    result = _call(_server(), "check_connection")
+    assert result["status"] == "OK" and result["user"] == "Dev Example"
+    assert DUMMY_PAT not in json.dumps(result)
+
+
+def test_check_connection_tool_missing_settings_returns_failed(monkeypatch):
+    monkeypatch.setenv("ADO_PAT", DUMMY_PAT)
+    monkeypatch.setenv("ADO_ORG", "${user_config.ado_org_url}")
+    result = _call(_server(), "check_connection")
+    assert result["status"] == "FAILED"
+    assert "ADO_ORG" in result["problems"][0] and "/phr-devops:setup" in result["problems"][0]

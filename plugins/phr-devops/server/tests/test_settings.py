@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from phr_devops.core.settings import REQUIRED_ENV, ConfigError, Settings
+from phr_devops.core.settings import REQUIRED_ENV, ConfigError, Settings, parse_org, ORG_ERROR
 
 DUMMY = "dummy-not-a-token"
 TARGET = {"ADO_ORG": "test-org", "ADO_PROJECT": "Test Project", "PHR_TEMPLATE": "PHR-TPL"}
@@ -184,3 +184,71 @@ def test_can_write_never_allows_the_template():
     assert not s.can_write("PHR-TPL")
     assert not s.can_write("phr-tpl")
     assert s.can_write("PHR-ZZTEST")
+
+
+# ------------------------------------------------------- org name or URL (ADR-0017)
+@pytest.mark.parametrize("value, expected", [
+    ("PeoplesHR", "PeoplesHR"),
+    ("  PeoplesHR  ", "PeoplesHR"),
+    ("my-org-2", "my-org-2"),
+    ("https://dev.azure.com/PeoplesHR", "PeoplesHR"),
+    ("https://dev.azure.com/PeoplesHR/", "PeoplesHR"),
+    ("https://dev.azure.com/PeoplesHR//", "PeoplesHR"),
+    ("https://dev.azure.com/PeoplesHR/Production-Customizations/_git/PHR-ABC", "PeoplesHR"),
+    ("HTTPS://DEV.AZURE.COM/PeoplesHR", "PeoplesHR"),
+    ("https://Dev.Azure.Com/PeoplesHR/", "PeoplesHR"),
+    ("https://PeoplesHR.visualstudio.com", "PeoplesHR"),
+    ("https://PeoplesHR.visualstudio.com/", "PeoplesHR"),
+    ("https://PeoplesHR.VisualStudio.COM/Production-Customizations", "PeoplesHR"),
+])
+def test_org_accepts_name_or_url(value, expected):
+    assert parse_org(value) == expected
+    assert Settings.from_env({**TARGET, "ADO_ORG": value}).org == expected
+
+
+@pytest.mark.parametrize("value", [
+    "http://dev.azure.com/PeoplesHR",
+    "https://dev.azure.com/",
+    "https://dev.azure.com",
+    "https://dev.azure.com.evil.example/PeoplesHR",
+    "https://vssps.dev.azure.com/PeoplesHR",
+    "https://evil.example/PeoplesHR",
+    "https://a.b.visualstudio.com",
+    "https://user:pw@dev.azure.com/PeoplesHR",
+    "https://dev.azure.com:8443/PeoplesHR",
+    "https://dev.azure.com/PeoplesHR?x=1",
+    "https://dev.azure.com/bad_org!",
+    "ftp://dev.azure.com/PeoplesHR",
+    "dev.azure.com/PeoplesHR",
+    "Peoples HR",
+    "-leading-hyphen",
+    "x" * 51,
+    "https://dev.azure.com/" + "y" * 5000,
+])
+def test_org_rejects_anything_else_without_echoing_input(value):
+    with pytest.raises(ConfigError) as ei:
+        Settings.from_env({**TARGET, "ADO_ORG": value})
+    msg = str(ei.value)
+    assert msg == ORG_ERROR   # a fixed message: the input is never echoed
+    assert "ADO_ORG" in msg
+    assert "ADO_PAT" not in msg   # run_tool maps ConfigErrors naming ADO_PAT to the PAT message
+
+
+@pytest.mark.parametrize("name", ["ADO_ORG", "ADO_PROJECT", "PHR_TEMPLATE", "ADO_PAT"])
+@pytest.mark.parametrize("key", ["ado_org_url", "ado_project", "phr_template", "ado_pat"])
+def test_unexpanded_user_config_counts_as_missing(name, key):
+    raw = "${user_config." + key + "}"
+    if name == "ADO_PAT":
+        with pytest.raises(ConfigError) as ei:
+            make().pat({"ADO_PAT": raw})
+        assert "ADO_PAT" in str(ei.value) and "${" not in str(ei.value)
+        return
+    with pytest.raises(ConfigError) as ei:
+        Settings.from_env({**TARGET, name: raw})
+    assert name in str(ei.value) and "${" not in str(ei.value)
+
+
+def test_missing_message_points_to_setup():
+    with pytest.raises(ConfigError) as ei:
+        Settings.from_env({})
+    assert "/phr-devops:setup" in str(ei.value)

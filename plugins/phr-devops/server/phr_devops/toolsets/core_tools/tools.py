@@ -79,6 +79,27 @@ def register(mcp: MCPServer) -> None:
         return run_tool(service.whoami, get_ado(s), s)
 
     @mcp.tool(annotations=READ_ONLY)
+    def check_connection() -> Dict[str, Any]:
+        """Check the plugin's Azure DevOps connection and PAT (read-only; changes nothing).
+
+        Use it for setup, PAT rotation and any 401/403 or connection problem. Returns
+        status OK or FAILED, the org, project and user display name, one result per
+        probe (code, build, release, graph, identity, project, deployment_groups) and,
+        for each probe that is not ok, the PAT scope it needs (as named on the Azure
+        DevOps token page) and a one-line fix. ``problems`` lists what to fix. A missing
+        setting or PAT is reported as FAILED rather than as an error. Never shows the PAT.
+        """
+        s = None
+        try:
+            s = get_settings()
+            ado = get_ado(s)
+        except ToolError as e:
+            return {"status": "FAILED", "org": s.org if s else None,
+                    "project": s.project if s else None, "user": None,
+                    "probes": {}, "problems": [scrub(str(e))], "create_repository": None}
+        return run_tool(service.check_connection, ado, s)
+
+    @mcp.tool(annotations=READ_ONLY)
     def plan_show(plan_id: str) -> Dict[str, Any]:
         """Show a saved plan (local file only). This tool changes nothing.
 

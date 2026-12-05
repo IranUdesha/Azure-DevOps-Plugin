@@ -14,6 +14,19 @@ GRAPH_API_VERSION = "7.1-preview.1"
 PIPELINE_PERMISSIONS_API_VERSION = "7.1-preview.1"
 MAX_RETRY_SLEEP_S = 30
 
+# PAT scope names as the Azure DevOps "New Token" page shows them.
+SCOPE_CODE_READ = "Code (Read)"
+SCOPE_BUILD_READ = "Build (Read)"
+SCOPE_RELEASE_READ = "Release (Read)"
+SCOPE_RELEASE_WRITE = "Release (Read, write & execute)"
+SCOPE_GRAPH_READ = "Graph (Read)"
+SCOPE_IDENTITY_READ = "Identity (Read)"
+SCOPE_PROJECT_READ = "Project and Team (Read)"
+SCOPE_DEPLOYMENT_GROUP = "Deployment Group (Read & manage)"
+
+UNAUTHORIZED_MESSAGE = ("PAT invalid or expired – create a new one and re-enter it "
+                        "(see /phr-devops:setup)")
+
 
 def seg(value: Any) -> str:
     """One URL path segment: ``value`` quoted with nothing left unescaped (``/`` too)."""
@@ -56,9 +69,9 @@ class AdoClient:
                 continue
             break
         if r.status_code in (401, 203):
-            raise AdoError(r.status_code, "Unauthorized: check the PAT and its scopes", url)
+            raise AdoError(r.status_code, UNAUTHORIZED_MESSAGE, url)
         if r.status_code == 403:
-            raise AdoError(403, "Forbidden: the PAT lacks a scope or permission for this call", url)
+            raise AdoError(403, forbidden_message(method, url), url)
         if r.status_code == 409:
             raise RevisionConflict(409, _msg(r), url)
         if r.status_code >= 400:
@@ -158,6 +171,54 @@ class AdoClient:
         if len(vals) != 1:
             raise AdoError(404, f"Could not resolve a single active identity for {email!r} (found {len(vals)})")
         return vals[0]["id"]
+
+
+def scope_hint(method: str, url: str) -> Optional[tuple]:
+    """(operation, likely PAT scope) for an Azure DevOps call, from its method and URL.
+
+    The scope is None when Microsoft documents none for the call; the result is None
+    when the URL is not recognised.
+    """
+    u = (url or "").lower().split("?", 1)[0]
+    host = u.split("://", 1)[-1].split("/", 1)[0]
+    method = (method or "GET").upper()
+    if host.startswith("vsrm."):
+        if method in ("POST", "PUT", "PATCH", "DELETE"):
+            return "writing release definitions", SCOPE_RELEASE_WRITE
+        return "reading release definitions", SCOPE_RELEASE_READ
+    if "/security/permissionevaluationbatch" in u:
+        return "permission evaluation", None
+    if "/pipelines/pipelinepermissions" in u:
+        return "reading pipeline permissions", SCOPE_BUILD_READ
+    if "/distributedtask/deploymentgroups" in u:
+        return "reading deployment groups", SCOPE_DEPLOYMENT_GROUP
+    if host.startswith("vssps."):
+        if "/_apis/identities" in u:
+            return "reading identities", SCOPE_IDENTITY_READ
+        if "/_apis/graph" in u:
+            return "reading security groups (Graph)", SCOPE_GRAPH_READ
+    if "/_apis/build" in u:
+        return "reading build definitions", SCOPE_BUILD_READ
+    if "/_apis/git" in u:
+        return "reading Git repositories", SCOPE_CODE_READ
+    if "/_apis/projects" in u:
+        return "reading projects", SCOPE_PROJECT_READ
+    return None
+
+
+def forbidden_message(method: str, url: str) -> str:
+    """The 403 message: which operation failed and the PAT scope it most likely needs."""
+    hint = scope_hint(method, url)
+    if hint is None:
+        return ("PAT is missing a required scope or permission for this call. "
+                "Check the PAT's scopes, see /phr-devops:setup.")
+    operation, scope = hint
+    if scope is None:
+        return (f"PAT is missing a required scope for {operation} "
+                "(likely: unknown, Microsoft documents no scope for this call). "
+                "Check the PAT's scopes, see /phr-devops:setup.")
+    return (f"PAT is missing a required scope for {operation} (likely: {scope}). "
+            "Add it to the PAT, see /phr-devops:setup.")
 
 
 def _retry_delay(header: Optional[str], attempt: int) -> int:

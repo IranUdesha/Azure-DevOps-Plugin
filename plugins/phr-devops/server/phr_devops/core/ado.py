@@ -16,6 +16,7 @@ MAX_RETRY_SLEEP_S = 30
 
 # PAT scope names as the Azure DevOps "New Token" page shows them.
 SCOPE_CODE_READ = "Code (Read)"
+SCOPE_CODE_WRITE = "Code (Read & write)"
 SCOPE_BUILD_READ = "Build (Read)"
 SCOPE_RELEASE_READ = "Release (Read)"
 SCOPE_RELEASE_WRITE = "Release (Read, write & execute)"
@@ -228,6 +229,10 @@ def scope_hint(method: str, url: str) -> Optional[tuple]:
             return "reading security groups (Graph)", SCOPE_GRAPH_READ
     if "/_apis/build" in u:
         return "reading build definitions", SCOPE_BUILD_READ
+    if "/_apis/policy/configurations" in u:
+        if method in ("POST", "PUT", "PATCH", "DELETE"):
+            return "writing branch policies", SCOPE_CODE_WRITE
+        return "reading branch policies", SCOPE_CODE_READ
     if "/_apis/git" in u:
         return "reading Git repositories", SCOPE_CODE_READ
     if "/_apis/projects" in u:

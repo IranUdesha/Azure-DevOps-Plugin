@@ -280,3 +280,10 @@ def test_get_bytes_returns_raw_body_and_enforces_cap():
     c = client([BytesResponse(b"12345")])
     with pytest.raises(AdoError):
         c.get_bytes("https://x/blob", max_bytes=4)
+
+
+def test_403_on_policy_configurations_names_code_scopes():
+    from phr_devops.core.ado import forbidden_message
+    url = "https://dev.azure.com/O/P/_apis/policy/configurations"
+    assert "Code (Read & write)" in forbidden_message("POST", url)
+    assert "Code (Read)" in forbidden_message("GET", url + "?repositoryId=x")

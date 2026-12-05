@@ -296,10 +296,10 @@ Done when: `PHR-ZZTEST`, created from v2, deploys end to end with values from Ap
 
 ### Phase 5 · Provisioning tools (depends on 4a)
 
-- [ ] repos: create `PHR-<CLIENT>` and seed it from the repo template in one fresh commit; list files that mention the template code
-- [ ] pipelines: CI definition in `\PHR-<CLIENT>` cloned from the template's, authorized to check out `PHR-Pipelines`
-- [ ] policies: branch policies copied from the template repo (`standards/` from 4b later)
-- [ ] security: client groups created empty from the template's, and repo permissions copied from the template repo
+- [x] repos: create `PHR-<CLIENT>` and seed it from the repo template in one fresh commit; list files that mention the template code (code-complete; live check pending)
+- [x] pipelines: CI definition in `\PHR-<CLIENT>` cloned from the template's, authorized to check out `PHR-Pipelines` (code-complete; live check pending)
+- [x] policies: branch policies copied from the template repo (`standards/` from 4b later) (code-complete; live check pending)
+- [x] security: client groups created empty from the template's, and repo permissions copied from the template repo (code-complete; live check pending)
 
 Done when: each tool creates on its first run and changes nothing on a second run.
 

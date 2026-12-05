@@ -84,7 +84,7 @@ class FakeAdo:
         }
         self.writes = []
         self.paged_calls = []
-        self.server_defaults = {}     # settings keys the server adds on create
+        self.server_defaults = {}     # {type id: settings keys the server adds on create}
 
     # ----------------------------------------------------- earlier-step resources
     def add_repo(self, name="PHR-ZZTEST", rid="client-repo-id"):
@@ -177,7 +177,7 @@ class FakeAdo:
         self.writes.append(("POST", url, copy.deepcopy(body)))
         self.next_policy += 1
         stored = copy.deepcopy(body)
-        stored["settings"] = {**self.server_defaults, **stored["settings"]}
+        stored["settings"] = {**self.server_defaults.get(body["type"]["id"], {}), **stored["settings"]}
         return copy.deepcopy(self._store({**stored, "id": self.next_policy}))
 
     def put_json(self, url, body, params=None):
@@ -621,11 +621,64 @@ def test_client_ci_without_client_repo_is_pending(settings):
 def test_server_default_settings_keys_do_not_cause_updates(settings):
     ado = FakeAdo()
     ado.add_all()
-    ado.server_defaults = {"serverAddedDefault": True}
+    ado.server_defaults = {MIN: {"requireVoteOnEachIteration": False, "blockLastPusherVote": False}}
     apply(ado, settings, plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")[0].id)
-    assert all(p["settings"].get("serverAddedDefault") for p in ado.client_policies())
+    added = next(p for p in ado.client_policies() if p["type"]["id"] == MIN)
+    assert added["settings"]["requireVoteOnEachIteration"] is False
     plan, res = plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
     assert plan.steps == [] and len(res["unchanged"]) == 5
+    # the same key with a non-default value is a real difference
+    added["settings"]["blockLastPusherVote"] = True
+    plan, res = plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
+    assert res["steps"][0]["changes"] == ["settings.blockLastPusherVote: true -> (absent)"]
+
+
+def test_unknown_client_only_key_is_a_change(settings):
+    ado = FakeAdo()
+    ado.add_all()
+    ado.server_defaults = {MIN: {"someUnlistedKey": False}}
+    apply(ado, settings, plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")[0].id)
+    plan, res = plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
+    assert [s["changes"] for s in res["steps"]] == [["settings.someUnlistedKey: false -> (absent)"]]
+
+
+@pytest.mark.parametrize("tpl_id, key", [(2, "filenamePatterns"), (5, "addedFilesOnly")])
+def test_template_removing_a_key_removes_it_from_the_client(settings, tpl_id, key):
+    ado = FakeAdo()
+    ado.policies[5]["settings"]["addedFilesOnly"] = True
+    ado.add_all()
+    apply(ado, settings, plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")[0].id)
+    del ado.policies[tpl_id]["settings"][key]
+    ado.writes.clear()
+    plan, res = plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
+    assert [s.params["planned_action"] for s in plan.steps] == ["update"]
+    assert any(c.startswith(f"settings.{key}") for c in res["steps"][0]["changes"])
+    apply(ado, settings, plan.id)
+    (method, _url, body), = ado.writes
+    assert method == "PUT" and key not in body["settings"]
+    assert plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")[0].steps == []
+
+
+def test_template_null_differs_from_missing(settings):
+    ado = FakeAdo()
+    ado.add_all()
+    apply(ado, settings, plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")[0].id)
+    ado.policies[3]["settings"]["filenamePatterns"] = None
+    plan, res = plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
+    assert [s.params["planned_action"] for s in plan.steps] == ["update"]
+    assert res["steps"][0]["changes"] == ["settings.filenamePatterns: (absent) -> null"]
+
+
+def test_superseded_reviewer_policy_warning(settings):
+    ado = FakeAdo()
+    ado.add_all()
+    apply(ado, settings, plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")[0].id)
+    old = next(p["id"] for p in ado.client_policies()
+               if p["type"]["id"] == REV and p["settings"]["filenamePatterns"] == ["/db/*"])
+    ado.policies[5]["settings"]["requiredReviewerIds"] = ["u-1", "g-shared"]
+    _plan, res = plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
+    assert any(f"policy {old} looks like the previous template version" in w and "remove it by hand" in w
+               for w in res["warnings"]["PHR-ZZTEST"])
 
 
 def test_extras_exclude_enterprise_and_cross_repo_policies(settings):

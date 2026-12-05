@@ -42,9 +42,10 @@ steps can never fight over one client policy). Candidates are the client's live,
 non-enterprise-managed policies whose every scope entry is on the client repo.
 
     1. A candidate equal to a desired policy is claimed: unchanged. Normalised:
-       read-only fields, key order, GUID case, reviewer order and ``None`` values
-       ignored, and only the settings keys the desired policy has are compared (the
-       server may add defaults).
+       read-only fields, key order, GUID case and reviewer order ignored. Every
+       settings key counts, including keys set to null and keys only the client has
+       (an update removes them), except a key in ``SERVER_DEFAULT_KEYS`` that only
+       the client has and that holds a default value (the server adds those itself).
     2. The rest are paired by identity key: ``type.id`` + scope entries (client repo,
        ``refName``, ``matchKind``) + ``buildDefinitionId`` for build validation, or
        ``filenamePatterns`` + the remapped reviewer set for required reviewers (a
@@ -175,9 +176,22 @@ def _template_mentions(value: Any, code: str) -> bool:
 
 
 # ---------------------------------------------------------- normalisation
+# Settings keys Azure DevOps may add on its own to a stored policy (per policy type),
+# with the default value it adds. A key listed here that only the CLIENT policy has,
+# and that holds one of the default values, is ignored when comparing; anything
+# else that only the client has is a difference (the update removes it).
+# LIVE CHECK: confirm this list on PHR-ZZTEST (POST a copy, read it back, diff keys).
+SERVER_DEFAULT_KEYS: Dict[str, frozenset] = {
+    "fa4e907d-c16b-4a4c-9dfa-4906e5d171dd": frozenset({   # Minimum number of reviewers
+        "blockLastPusherVote", "requireVoteOnLastIteration", "requireVoteOnEachIteration",
+        "resetRejectionsOnSourcePush", "allowDownvotes"}),
+}
+_DEFAULT_VALUES = (None, False, 0, [], "")
+
+
 def _norm_value(v: Any) -> Any:
     if isinstance(v, Mapping):
-        return {k: _norm_value(x) for k, x in v.items() if x is not None}
+        return {k: _norm_value(x) for k, x in v.items()}
     if isinstance(v, list):
         return [_norm_value(x) for x in v]
     return v
@@ -192,13 +206,16 @@ def _norm_scope(scope: Any) -> List[Tuple[Any, Any, Any]]:
     return sorted(out, key=lambda t: json.dumps(t, default=str))
 
 
-def _comparable(cfg: Mapping[str, Any], only: Optional[Any] = None) -> Dict[str, Any]:
+def _comparable(cfg: Mapping[str, Any], desired_keys: Optional[Any] = None) -> Dict[str, Any]:
     """The part of a policy configuration that matters, in a comparable form. With
-    ``only`` (the desired settings keys), other settings keys are ignored: the
-    server may fill in defaults the template read did not have."""
+    ``desired_keys`` (for a CLIENT policy compared with a desired one), a
+    ``SERVER_DEFAULT_KEYS`` key that the desired policy lacks and that holds a
+    default value is dropped; every other key stays."""
     settings = dict(cfg.get("settings") or {})
-    if only is not None:
-        settings = {k: v for k, v in settings.items() if k in only or k == _SCOPE_KEY}
+    if desired_keys is not None:
+        ignorable = SERVER_DEFAULT_KEYS.get(_type_id(cfg), frozenset())
+        settings = {k: v for k, v in settings.items()
+                    if k in desired_keys or k not in ignorable or v not in _DEFAULT_VALUES}
     scope = _norm_scope(settings.pop(_SCOPE_KEY, None))
     if isinstance(settings.get(_REVIEWERS_KEY), list):
         settings[_REVIEWERS_KEY] = sorted(str(x).lower() for x in settings[_REVIEWERS_KEY])
@@ -237,20 +254,27 @@ def _shown(v: Any) -> Optional[str]:
     return None
 
 
+_ABSENT = object()
+
+
 def _changes(current: Mapping[str, Any], desired: Mapping[str, Any]) -> List[str]:
-    """What differs, by field name; ``old -> new`` for boolean and numeric fields only."""
+    """What differs, by field name; ``old -> new`` for boolean, numeric and null values
+    only (never text); a key on one side only shows as ``(absent)``."""
     a, b = _comparable(current, _desired_keys(desired)), _comparable(desired)
 
     def item(name: str, x: Any, y: Any) -> str:
-        sx, sy = _shown(x), _shown(y)
+        sx = "(absent)" if x is _ABSENT else _shown(x)
+        sy = "(absent)" if y is _ABSENT else _shown(y)
         return f"{name}: {sx} -> {sy}" if sx is not None and sy is not None else name
 
     out = [item(k, a[k], b[k]) for k in ("isEnabled", "isBlocking") if a[k] != b[k]]
     if a["scope"] != b["scope"]:
         out.append("settings.scope")
     sa, sb = a["settings"], b["settings"]
-    out += [item(f"settings.{k}", sa.get(k), sb.get(k)) for k in sorted(set(sa) | set(sb))
-            if sa.get(k) != sb.get(k)]
+    for k in sorted(set(sa) | set(sb)):
+        x, y = sa.get(k, _ABSENT), sb.get(k, _ABSENT)
+        if x is _ABSENT or y is _ABSENT or x != y:
+            out.append(item(f"settings.{k}", x, y))
     return out
 
 
@@ -607,7 +631,12 @@ def _match(tpl: _Template, deps: _Deps, repo_name: str,
                 outcomes[t] = _Outcome("ambiguous", desired[t], error=(
                     f"template policies {tids} and client policies {ids} have the same type and scope "
                     "and cannot be paired; fix the client policies by hand, then plan again"))
-    extra = [{"id": cands[i].get("id"), "type": _type_name(cands[i])} for i in free]
+    created = {(_comparable(o.desired)["type"], json.dumps(_comparable(o.desired)["scope"], default=str))
+               for o in outcomes.values() if o.action == "create" and o.desired}
+    extra = [{"id": cands[i].get("id"), "type": _type_name(cands[i]),
+              "superseded": (_comparable(cands[i])["type"],
+                             json.dumps(_comparable(cands[i])["scope"], default=str)) in created}
+             for i in free]
     return outcomes, extra
 
 
@@ -684,6 +713,10 @@ def _build(ado: Any, settings: Settings, client: str) -> _Built:
             pending[str(len(steps) + 1)] = oc.needs
         steps.append(Step(id=str(len(steps) + 1), kind=KIND, target=name,
                           summary=_step_summary(name, tp, oc), permission=PERMISSION, params=params))
+    for e in (e for e in extra if e["superseded"]):
+        tpl.warnings.append(f"{name}: {e['type']} policy {e['id']} looks like the previous template "
+                            "version of a policy this plan creates (other reviewers or paths); it is "
+                            "left alone, remove it by hand if it is no longer wanted")
     if extra:
         tpl.warnings.append(f"{name} has {len(extra)} branch polic{'ies' if len(extra) != 1 else 'y'} on "
                             f"{BRANCH} that the template does not have; left alone: "

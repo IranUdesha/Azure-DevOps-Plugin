@@ -116,6 +116,35 @@ class AdoClient:
         """
         return _json_object(self._req("POST", url, json=body), url)
 
+    def get_bytes(self, url: str, params: Optional[Dict[str, Any]] = None,
+                  max_bytes: Optional[int] = None) -> bytes:
+        """GET ``url`` and return the raw body (e.g. Git Blobs ``$format=octetstream``).
+
+        Retried on 429/5xx like every GET. Raises AdoError if the body is larger than
+        ``max_bytes`` (when given).
+        """
+        r = self._req("GET", url, params=params)
+        data = r.content
+        if max_bytes is not None and len(data) > max_bytes:
+            raise AdoError(r.status_code, f"Response larger than {max_bytes} bytes", url)
+        return data
+
+    # -------------------------------------------------------- generic writes
+    # Only ensurers call these, inside apply, after the write guard. POST and PATCH
+    # are never retried (a timeout after the server accepted the call would repeat
+    # it); PUT is retried because it replaces the whole object.
+    def post_json(self, url: str, body: Any, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """WRITE: POST ``body`` and return the JSON object response. Not retried."""
+        return _json_object(self._req("POST", url, params=params, json=body), url)
+
+    def put_json(self, url: str, body: Any, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """WRITE: PUT ``body`` (full replace) and return the JSON object response."""
+        return _json_object(self._req("PUT", url, params=params, json=body), url)
+
+    def patch_json(self, url: str, body: Any, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """WRITE: PATCH ``body`` and return the JSON object response. Not retried."""
+        return _json_object(self._req("PATCH", url, params=params, json=body), url)
+
     # ---------------------------------------------------- release definitions
     def list_release_definitions(self, search: Optional[str] = None) -> List[Dict[str, Any]]:
         out, token = [], None

@@ -241,3 +241,42 @@ def test_preview_api_versions_defined_once():
     offenders = [str(f.relative_to(pkg)) for f in pkg.rglob("*.py")
                  if '"7.1-preview.1"' in f.read_text(encoding="utf-8") and f.name != "ado.py"]
     assert offenders == []
+
+
+# ------------------------------------------------------------- generic writes
+@pytest.mark.parametrize("name,method", [("post_json", "POST"), ("patch_json", "PATCH")])
+def test_post_and_patch_are_sent_once_even_on_5xx(name, method):
+    c = client([FakeResponse(status=503, body={"message": "busy"})])
+    with pytest.raises(AdoError):
+        getattr(c, name)("https://x/w", {"a": 1})
+    assert len(c.s.calls) == 1
+    assert c.s.calls[0]["method"] == method and c.s.calls[0]["json"] == {"a": 1}
+
+
+def test_put_json_is_retried_and_returns_json(monkeypatch):
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", lambda s: None)
+    c = client([FakeResponse(status=503, headers={"Retry-After": "0"}), FakeResponse(body={"id": 1})])
+    assert c.put_json("https://x/w", {"a": 1}, {"path": "\F"}) == {"id": 1}
+    assert [k["method"] for k in c.s.calls] == ["PUT", "PUT"]
+    assert c.s.calls[0]["params"] == {"path": "\F", "api-version": "7.1"}
+
+
+def test_write_409_raises_revision_conflict():
+    from phr_devops.core.ado import RevisionConflict
+    c = client([FakeResponse(status=409, body={"message": "conflict"})])
+    with pytest.raises(RevisionConflict):
+        c.post_json("https://x/w", {})
+
+
+class BytesResponse(FakeResponse):
+    def __init__(self, content, status=200):
+        super().__init__(status=status)
+        self.content = content
+
+
+def test_get_bytes_returns_raw_body_and_enforces_cap():
+    c = client([BytesResponse(b"\x00\x01bin")])
+    assert c.get_bytes("https://x/blob", {"$format": "octetstream"}) == b"\x00\x01bin"
+    c = client([BytesResponse(b"12345")])
+    with pytest.raises(AdoError):
+        c.get_bytes("https://x/blob", max_bytes=4)

@@ -101,20 +101,79 @@ def test_get_retries_on_503(monkeypatch):
     assert len(c.s.calls) == 2
 
 
-def test_403_maps_to_forbidden_message():
+def test_403_on_unknown_url_gives_generic_scope_message():
     c = client([FakeResponse(status=403, body={"message": "raw server text"})])
     with pytest.raises(AdoError) as ei:
         c.get_json("https://x/secure")
     assert ei.value.status == 403
-    assert "Forbidden: the PAT lacks a scope or permission for this call" in str(ei.value)
+    assert ("PAT is missing a required scope or permission for this call. "
+            "Check the PAT's scopes, see /phr-devops:setup.") in str(ei.value)
+    assert "raw server text" not in str(ei.value)
     assert DUMMY not in str(ei.value)
 
 
-def test_401_is_unauthorized():
-    c = client([FakeResponse(status=401)])
+@pytest.mark.parametrize("status", [401, 203])
+def test_401_and_203_say_pat_invalid_or_expired(status):
+    c = client([FakeResponse(status=status)])
     with pytest.raises(AdoError) as ei:
         c.get_json("https://x/a")
-    assert ei.value.status == 401
+    assert ei.value.status == status
+    assert ("PAT invalid or expired – create a new one and re-enter it "
+            "(see /phr-devops:setup)") in str(ei.value)
+    assert DUMMY not in str(ei.value)
+
+
+def _forbidden(call):
+    """Run ``call(client)`` against a 403 and return the AdoError."""
+    c = client([FakeResponse(status=403, body={"message": "x"})])
+    with pytest.raises(AdoError) as ei:
+        call(c)
+    assert ei.value.status == 403
+    assert DUMMY not in str(ei.value)
+    return str(ei.value)
+
+
+@pytest.mark.parametrize("call, operation, scope", [
+    (lambda c: c.get_json(f"{c.rm}/definitions"), "reading release definitions", "Release (Read)"),
+    (lambda c: c.update_release_definition({"id": 1}), "writing release definitions",
+     "Release (Read, write & execute)"),
+    (lambda c: c.create_release_definition({"name": "x"}), "writing release definitions",
+     "Release (Read, write & execute)"),
+    (lambda c: c.get_json(f"{c.core}/build/definitions"), "reading build definitions", "Build (Read)"),
+    (lambda c: c.get_json(f"{c.core}/pipelines/pipelinePermissions/repository/r1"),
+     "reading pipeline permissions", "Build (Read)"),
+    (lambda c: c.get_json(f"{c.core}/git/repositories"), "reading Git repositories", "Code (Read)"),
+    (lambda c: c.get_json(f"{c.core}/distributedtask/deploymentgroups"), "reading deployment groups",
+     "Deployment Group (Read & manage)"),
+    (lambda c: c.get_json(f"{c.vssps}/identities"), "reading identities", "Identity (Read)"),
+    (lambda c: c.get_json(f"{c.vssps}/graph/groups"), "reading security groups (Graph)", "Graph (Read)"),
+    (lambda c: c.get_json(f"{c.org_api}/projects/p"), "reading projects", "Project and Team (Read)"),
+])
+def test_403_names_operation_and_likely_scope(call, operation, scope):
+    msg = _forbidden(call)
+    assert (f"PAT is missing a required scope for {operation} (likely: {scope}). "
+            "Add it to the PAT, see /phr-devops:setup.") in msg
+
+
+def test_403_on_permission_evaluation_says_scope_unknown():
+    msg = _forbidden(lambda c: c.post_query(f"{c.org_api}/security/permissionevaluationbatch", {}))
+    assert "PAT is missing a required scope for permission evaluation" in msg
+    assert "likely: unknown" in msg
+
+
+def test_error_messages_never_contain_pat_or_auth_header(caplog):
+    import logging
+    c = AdoClient("Org", "P", DUMMY)
+    c.s = FakeSession([FakeResponse(status=401), FakeResponse(status=403)])
+    caplog.set_level(logging.DEBUG)
+    msgs = []
+    for _ in range(2):
+        with pytest.raises(AdoError) as ei:
+            c.get_json(f"{c.core}/git/repositories")
+        msgs.append(str(ei.value))
+    text = " ".join(msgs) + caplog.text
+    assert DUMMY not in text
+    assert "Authorization" not in text and "Basic " not in text
 
 
 @pytest.mark.parametrize("body", [[1, 2], "text", 42, ValueError("not json")])

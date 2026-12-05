@@ -17,8 +17,8 @@ from .mcp_support import configure_logging
 SERVER_NAME = "phr-devops"
 
 INSTRUCTIONS = (
-    "Azure DevOps tools for the organization and project set in the user's "
-    "ADO_ORG and ADO_PROJECT environment variables (run whoami to see them): "
+    "Azure DevOps tools for the organization and project set in the plugin's options "
+    "(run whoami to see them): "
     "client repos (PHR-<CODE>), CI pipelines, branch policies, security groups and "
     "classic release pipelines. Every target is PRODUCTION. The show, diff, inspect and "
     "*_plan_* tools change nothing: a plan tool only reads Azure DevOps and saves a plan. "
@@ -26,7 +26,9 @@ INSTRUCTIONS = (
     "call apply only after the user explicitly approves that plan id in the conversation, "
     "with confirm repeating the plan id. confirm must come from the user typing the plan id "
     "in the conversation; never fill it in on your own. Secrets are never accepted as values: give secret "
-    "names only; their values are set in Azure DevOps. Clients may be named RIL, ril or PHR-RIL."
+    "names only; their values are set in Azure DevOps. Clients may be named RIL, ril or PHR-RIL. "
+    "For a missing PAT, 401/403 or other connection problem, run check_connection and point "
+    "the user to /phr-devops:setup."
 )
 
 

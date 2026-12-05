@@ -2,7 +2,7 @@
 
 | Variable          | Required | Meaning                                    |
 |-------------------|----------|--------------------------------------------|
-| ADO_ORG           | yes      | Azure DevOps organization                  |
+| ADO_ORG           | yes      | Azure DevOps organization: a name or URL   |
 | ADO_PROJECT       | yes      | Azure DevOps project                       |
 | PHR_TEMPLATE      | yes      | Template release definition (e.g. PHR-ABC) |
 | PHR_DEVOPS_HOME   | no       | Runtime data folder (default ~/.phr-devops) |
@@ -14,20 +14,34 @@ user sets them. A value that is empty, blank or starts with "${" counts as unset
 (Claude Code passes an unexpanded "${VAR}" through literally when VAR is not
 defined). The PAT is never stored on Settings.
 
+ADO_ORG may be an organization name (``PeoplesHR``) or URL
+(``https://dev.azure.com/PeoplesHR[/...]`` or ``https://PeoplesHR.visualstudio.com[/...]``);
+``Settings.org`` always holds the bare name. In Claude Code the plugin's userConfig
+supplies these values through ``.mcp.json`` (ADR-0017); the CLI reads them from the
+environment.
+
 Write guard: ``can_write(name)`` is True only for a name in ``write_targets``
 (case-insensitive) that is not the template. Every apply checks it.
 """
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Optional, Tuple
+from urllib.parse import unquote, urlsplit
 
 PAT_ENV = "ADO_PAT"
 REQUIRED_ENV = ("ADO_ORG", "ADO_PROJECT", "PHR_TEMPLATE")
 WRITE_TARGETS_ENV = "PHR_WRITE_TARGETS"
 DEFAULT_WRITE_TARGETS: Tuple[str, ...] = ("PHR-ZZTEST",)
+
+# Azure DevOps organization names: letters, digits and hyphens, starting and ending
+# with a letter or digit, at most 50 characters.
+ORG_NAME_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,48}[A-Za-z0-9])?$")
+ORG_ERROR = ("ADO_ORG is not a valid Azure DevOps organization: give the organization "
+             "name or its URL, https://dev.azure.com/<org> or https://<org>.visualstudio.com.")
 
 
 class ConfigError(Exception):
@@ -55,15 +69,15 @@ class Settings:
         if missing:
             raise ConfigError(
                 f"Missing required environment variable(s): {', '.join(missing)}. "
-                "Set them as user environment variables, then restart Claude Code "
-                "(or open a new terminal for the CLI).")
+                "In Claude Code, fill in the plugin options (see /phr-devops:setup) and "
+                "restart Claude Code; for the CLI, set them as environment variables.")
         raw_home = _value(env, "PHR_DEVOPS_HOME")
         kwargs = {}
         if raw_home:
             kwargs["home"] = Path(raw_home).expanduser().resolve()
         kwargs["write_targets"] = _write_targets(_value(env, WRITE_TARGETS_ENV))
         return cls(
-            org=values["ADO_ORG"],
+            org=parse_org(values["ADO_ORG"]),
             project=values["ADO_PROJECT"],
             template=values["PHR_TEMPLATE"],
             **kwargs,
@@ -97,6 +111,40 @@ class Settings:
         if value is None:
             raise ConfigError(f"Environment variable {PAT_ENV} is not set (Azure DevOps PAT).")
         return value
+
+
+def parse_org(value: str) -> str:
+    """The organization name from a name or an Azure DevOps organization URL.
+
+    Accepts ``PeoplesHR``, ``https://dev.azure.com/PeoplesHR[/...]`` and
+    ``https://PeoplesHR.visualstudio.com[/...]`` (scheme and host in any case,
+    trailing slashes allowed). Anything else raises ConfigError naming ADO_ORG;
+    the message never repeats the input.
+    """
+    value = (value or "").strip()
+    if ORG_NAME_RE.match(value):
+        return value
+    if len(value) > 300 or "://" not in value:
+        raise ConfigError(ORG_ERROR)
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        raise ConfigError(ORG_ERROR) from None
+    host = (parts.hostname or "").lower()
+    if (parts.scheme.lower() != "https" or port is not None or parts.username is not None
+            or parts.password is not None or parts.query or parts.fragment):
+        raise ConfigError(ORG_ERROR)
+    name = ""
+    if host == "dev.azure.com":
+        segments = [p for p in parts.path.split("/") if p]
+        name = unquote(segments[0]) if segments else ""
+    elif host.endswith(".visualstudio.com") and host.count(".") == 2:
+        # urlsplit lower-cases hostname; keep the org's case from netloc.
+        name = parts.netloc.split(".", 1)[0]
+    if not ORG_NAME_RE.match(name):
+        raise ConfigError(ORG_ERROR)
+    return name
 
 
 def _write_targets(raw: Optional[str]) -> Tuple[str, ...]:

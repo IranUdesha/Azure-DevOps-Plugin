@@ -1,6 +1,6 @@
 # phr-devops server
 
-Python MCP server and CLI for the `phr-devops` plugin. The MCP server plans and applies changes to the **PHR classic release pipelines** in Azure DevOps (create, update, bulk sync, rollback), using a template release definition (PHR-ABC at PeoplesHR). The CLI lists, shows, and applies or rolls back saved plans. The organization, project and template come from required environment variables; there are no built-in defaults.
+Python MCP server and CLI for the `phr-devops` plugin. The MCP server plans and applies changes to the **PHR classic release pipelines** in Azure DevOps (create, update, bulk sync, rollback), using a template release definition (PHR-ABC at PeoplesHR). The CLI lists, shows, and applies or rolls back saved plans. The organization, project, template and PAT come from the plugin's options, entered in Claude Code when the plugin is enabled (ADR-0017); the CLI reads the same values from environment variables. The Python code has no built-in defaults.
 
 Created by Iran Udesha, Senior DevOps Engineer.
 
@@ -13,11 +13,12 @@ Created by Iran Udesha, Senior DevOps Engineer.
 
 ## MCP server
 
-`phr-devops-mcp` is a stdio MCP server that the plugin's `.mcp.json` starts with `uv`. It gives Claude Code 15 tools for the PRODUCTION Azure DevOps organization and project set in `ADO_ORG` and `ADO_PROJECT`. Fourteen are read-only or only save a plan; `apply` is the one tool that writes. Clients may be named `RIL`, `ril` or `PHR-RIL`.
+`phr-devops-mcp` is a stdio MCP server that the plugin's `.mcp.json` starts with `uv`. It gives Claude Code 16 tools for the PRODUCTION Azure DevOps organization and project set in the plugin's options. Fifteen are read-only or only save a plan; `apply` is the one tool that writes. Clients may be named `RIL`, `ril` or `PHR-RIL`.
 
 | Tool | What it does |
 |---|---|
 | `whoami` | Shows the identity behind the PAT and probes which scopes and permissions work. |
+| `check_connection` | Checks the connection and PAT: OK or FAILED, with the missing PAT scope and a one-line fix per problem. |
 | `release_list` | Lists classic release pipelines, optionally filtered by name. |
 | `release_show` | Summarises a release pipeline (artifact, triggers, stages, approvals, variables), secrets masked. |
 | `release_diff` | Diffs a client's release pipeline against the template (structure only, no values). |
@@ -48,33 +49,37 @@ The result lists each step as `changed`, `unchanged`, `failed` or `skipped`, wit
 
 Tools return compact summaries because Claude Code limits MCP output to 25,000 tokens by default (`MAX_MCP_OUTPUT_TOKENS`). The `full` flag on the show tools returns the whole JSON, with secrets masked.
 
-### Setup
+### Installation & first-time setup
 
-1. Install the plugin from the local marketplace (the marketplace name is `phr-devops-plugins`):
+1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/). Nothing else is needed.
+2. Add the marketplace and install the plugin (the marketplace name is `phr-devops-plugins`):
 
    ```powershell
    claude plugin marketplace add "<path to this repo>"
    claude plugin install phr-devops@phr-devops-plugins --scope user
    ```
 
-   Inside a Claude Code session you can use `/plugin marketplace add` and `/plugin install` instead.
-2. Set these persistent **user** environment variables (Windows: Settings, search "environment variables", User variables). See "Environment variables" below.
-   - `ADO_ORG` (for PeoplesHR: `PeoplesHR`)
-   - `ADO_PROJECT` (for PeoplesHR: `Production-Customizations`)
-   - `PHR_TEMPLATE` (for PeoplesHR: `PHR-ABC`)
-   - `ADO_PAT`: a developer PAT (see "PAT scopes"). Never type the PAT into a Claude Code prompt.
-3. Fully restart Claude Code so it sees the variables. `.mcp.json` passes each one on as `${NAME:-}`.
-4. After a plugin change, run `/reload-plugins`. Check the server with `/mcp` or `claude mcp list`.
-5. Ask Claude to run `whoami` first. It reports the PAT's identity and missing scopes.
+   Inside a Claude Code session, `/plugin marketplace add` and `/plugin install` do the same.
+3. Fill in the options dialog that Claude Code shows when the plugin is enabled. Keep the defaults (`https://dev.azure.com/PeoplesHR`, `Production-Customizations`, `PHR-ABC`) and paste your PAT (see "PAT scopes"). Never type the PAT into a Claude Code prompt.
+4. Restart Claude Code, then run `/phr-devops:setup`. It explains the PAT and runs `check_connection`.
+
+To re-enter a value later (for example after rotating the PAT): `claude plugin configure phr-devops@phr-devops-plugins` (Claude Code v2.1.285 or later), or `/plugin` → Installed → phr-devops → Configure options; then restart Claude Code. If you set `ADO_*` environment variables for 0.4.0 or earlier, fill in the dialog once: the MCP server no longer reads them.
 
 ### Troubleshooting
 
+Run `check_connection` first; it names the problem and the fix.
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| "Azure DevOps PAT not configured. Run /phr-devops:setup." | No PAT entered, or Claude Code did not pass it. | Enter the PAT in the plugin options; restart Claude Code. |
+| "PAT invalid or expired" (HTTP 401/203) | Token wrong, expired, revoked, or for another organization. | Create a new PAT and re-enter it; restart Claude Code. |
+| "PAT is missing a required scope for ... (likely: ...)" (HTTP 403) | The PAT lacks that scope, or you lack the project permission. | Add the named scope to the PAT. If it is already there, ask the DevOps Engineer for the permission. |
+| Wrong organization or project; "ADO_ORG is not a valid Azure DevOps organization" | An option is wrong. | `check_connection` shows the org and project in use (even without a PAT); re-enter the options. |
+| "Missing required environment variable(s): ..." | An option is empty, or left as an unexpanded `${user_config.<key>}` (Claude Code did not substitute it). | Re-enter the options; restart Claude Code. For the CLI, set the environment variables. |
+
 - **Server missing or "failed" in `/mcp`:** the first start installs the server's dependencies with `uv`, which can exceed the startup timeout. Run `uv sync --frozen` once in `plugins/phr-devops/server`, or raise `MCP_TIMEOUT` (milliseconds).
-- **"ADO_PAT is not set" or "Missing required environment variable(s): ...":** the variables were not set before Claude Code started. Set them as user variables and restart Claude Code fully.
-- **Wrong organization or project:** run `whoami`; it shows the org, project and template in use.
-- **401/403 from one tool:** the PAT lacks that scope. Run `whoami`. `client_inspect` lists such sections under `warnings`.
 - **OneDrive or cross-drive hardlink warning:** `.mcp.json` already sets `UV_LINK_MODE=copy`.
-- **Logs:** the server writes only to stderr; stdout is the MCP channel.
+- **Logs:** the server writes only to stderr; stdout is the MCP channel. After a plugin change, run `/reload-plugins`; check the server with `/mcp` or `claude mcp list`.
 
 ## What it is
 
@@ -86,7 +91,7 @@ A CLI, `phr-devops`, and the MCP server for the release-pipeline toolset (`tools
 - Python 3.12. The version is pinned in `.python-version` (`requires-python >=3.12`); uv downloads it if it is missing.
 - Works on Windows and Linux.
 
-## Setup
+## Development setup
 
 Run everything from `plugins/phr-devops/server`.
 
@@ -99,20 +104,25 @@ uv run --frozen pytest
 
 If the repo is on OneDrive, or the uv cache is on another drive than the repo, uv may warn that it cannot hardlink. Set `UV_LINK_MODE=copy` (`$env:UV_LINK_MODE = "copy"` in PowerShell, `export UV_LINK_MODE=copy` in bash) before running uv.
 
-## Environment variables
+## Settings and environment variables
 
-The Azure DevOps target has **no built-in defaults**: every user sets `ADO_ORG`, `ADO_PROJECT` and `PHR_TEMPLATE` (ADR-0014). A value that is empty, blank or an unexpanded `${...}` counts as unset. A missing variable is reported by name: the CLI exits with code 2, and each MCP tool returns the error (the server itself still starts).
+The Azure DevOps target has **no built-in defaults in the code** (ADR-0014). Where the values come from (ADR-0017):
+
+- **MCP server (Claude Code):** the plugin options. `.mcp.json` passes them to the server as environment variables: `ado_org_url` → `ADO_ORG`, `ado_project` → `ADO_PROJECT`, `phr_template` → `PHR_TEMPLATE`, `ado_pat` → `ADO_PAT`. The defaults are in `plugin.json` and shown in the enable dialog. Your own `ADO_*` and `PHR_TEMPLATE` environment variables are not read by the MCP server. `PHR_DEVOPS_HOME` and `PHR_WRITE_TARGETS` still come from your environment.
+- **CLI (and the `PHR-Onboarding` pipeline):** the environment variables below.
+
+A value that is empty, blank or an unexpanded `${...}` counts as unset. A missing value is reported by name: the CLI exits with code 2, and each MCP tool returns the error (the server itself still starts). `ADO_ORG` accepts a name (`PeoplesHR`) or URL (`https://dev.azure.com/PeoplesHR`, `https://PeoplesHR.visualstudio.com`).
 
 | Variable | Required | PeoplesHR value | Purpose |
 |---|---|---|---|
-| `ADO_ORG` | yes | `PeoplesHR` | Azure DevOps organization. |
+| `ADO_ORG` | yes | `PeoplesHR` | Azure DevOps organization (name or URL). |
 | `ADO_PROJECT` | yes | `Production-Customizations` | Azure DevOps project. |
 | `PHR_TEMPLATE` | yes | `PHR-ABC` | Template release definition. |
-| `ADO_PAT` | for any Azure DevOps call | your PAT | Azure DevOps personal access token. |
+| `ADO_PAT` | for any Azure DevOps call | your PAT | Azure DevOps personal access token. The only source of the PAT. |
 | `PHR_DEVOPS_HOME` | no (default `~/.phr-devops`) | | Runtime data folder (backups, plans, audit). |
 | `PHR_WRITE_TARGETS` | no (default `PHR-ZZTEST`) | `PHR-ZZTEST` | Comma-separated clients that `apply` may write (ADR-0015). |
 
-Set the non-secret variables persistently, for your user (PowerShell):
+For the CLI, set the non-secret variables persistently, for your user (PowerShell):
 
 ```powershell
 [Environment]::SetEnvironmentVariable('ADO_ORG', 'PeoplesHR', 'User')
@@ -126,16 +136,16 @@ bash (add to `~/.bashrc` or `~/.profile`):
 export ADO_ORG=PeoplesHR ADO_PROJECT=Production-Customizations PHR_TEMPLATE=PHR-ABC
 ```
 
-Set the PAT without it landing in your shell history. Never put it in a file or commit it.
+Give the CLI the PAT for the current session only, without it landing in your shell history. Never put it in a file or commit it.
 
-PowerShell (persistent, user scope):
+PowerShell:
 
 ```powershell
 $s = Read-Host 'ADO PAT' -AsSecureString
-[Environment]::SetEnvironmentVariable('ADO_PAT', [Net.NetworkCredential]::new('', $s).Password, 'User')
+$env:ADO_PAT = [Net.NetworkCredential]::new('', $s).Password
 ```
 
-bash (this session only):
+bash:
 
 ```bash
 read -rs ADO_PAT && export ADO_PAT
@@ -207,38 +217,26 @@ Runtime data lives in `~/.phr-devops/` (or `PHR_DEVOPS_HOME`), never inside the 
 
 ## PAT scopes
 
-> **Signed off by the Senior DevOps Engineer on 2026-12-04.** Verified against the Azure DevOps REST API 7.1 docs on 2026-12-04.
+> **Signed off by the Senior DevOps Engineer on 2026-12-04.** Verified against the Azure DevOps REST API 7.1 docs on 2026-12-04. **Revised on 2026-12-05** to the minimum for today's tools (ADR-0017); not yet re-signed.
 
-Use organization-scoped PATs (organization `PeoplesHR`) with a short expiry.
+Use an organization-scoped PAT (organization `PeoplesHR`) with an expiry as short as practical; the organization's policy sets the maximum. Choose **Custom defined** scopes. Names are as the Azure DevOps token page shows them.
 
-### Developer PAT (read, plan, queue `PHR-Onboarding`)
+| Scope | Scope id | Needed for | Who |
+|---|---|---|---|
+| Code (Read) | `vso.code` | `repo_show`, `policy_show`, `ci_show`, `client_inspect` | everyone |
+| Build (Read) | `vso.build` | `ci_show` (definitions, pipeline permissions); CI lookup in release plans | everyone |
+| Release (Read) | `vso.release` | `release_list`, `release_show`, `release_diff`, `release_plan_*` | everyone |
+| Project and Team (Read) | `vso.project` | project lookups (`group_show`, `whoami`) | everyone |
+| Identity (Read) | `vso.identity` | approver e-mails to identities | everyone |
+| Graph (Read) | `vso.graph` | security groups and members (`group_show`). Privileged read. | everyone |
+| Deployment Group (Read & manage) | `vso.machinegroup_manage` | deployment group lookups. Microsoft documents no read-only scope: high privilege. | everyone |
+| Release (Read, write & execute) | `vso.release_execute` | `apply` (create, update, sync, rollback release definitions) | only those who apply (DevOps Engineer) |
 
-| Scope (PAT UI name) | Scope id | Why |
-|---|---|---|
-| Code (read) | `vso.code` | Read repos, branches and branch policies |
-| Build (read and execute) | `vso.build_execute` | Read CI definitions; queue the `PHR-Onboarding` pipeline |
-| Release (read) | `vso.release` | List and read release definitions |
-| Graph (read) | `vso.graph` | Read security groups and memberships |
-| Identity (read) | `vso.identity` | Resolve approver e-mails to identities |
-| Project and team (read) | `vso.project` | Read project details |
-| Deployment group (read, manage) | `vso.machinegroup_manage` | Look up deployment groups by name. Microsoft documents no read-only scope for this call (high privilege; see open questions) |
-
-### Admin PAT (local apply route)
-
-Everything in the developer list, with these raised scopes:
-
-| Scope (PAT UI name) | Scope id | Why |
-|---|---|---|
-| Code (read, write, and manage) | `vso.code_manage` | Create repos (`vso.code_manage`); branch policies (`vso.code_write`, included) |
-| Build (read and execute) | `vso.build_execute` | Create and update CI definitions |
-| Release (read, write, and execute) | `vso.release_execute` | Create and update release definitions; rollback |
-| Graph (manage) | `vso.graph_manage` | Create security groups and manage members |
-| Identity (read) | `vso.identity` | Resolve identities |
-| Security (manage) | `vso.security_manage` | Set repo permissions (access control entries) |
-| Project and team (read) | `vso.project` | Read project details |
-| Deployment group (read, manage) | `vso.machinegroup_manage` | Look up deployment groups |
+Later phases will also need **Security (Manage)** (`vso.security_manage`, repo permissions), **Build (Read & execute)** (`vso.build_execute`, CI definitions and queueing `PHR-Onboarding`), **Code (Read, write & manage)** and **Graph (Manage)**. Do not add them until those tools exist.
 
 Not needed: `vso.release_manage` (only adds deleting release artifacts), Full access.
+
+The permission-evaluation probe in `whoami` (`POST _apis/security/permissionevaluationbatch`) has no documented scope; `check_connection` reports it for information only.
 
 ### Open questions
 
@@ -254,14 +252,14 @@ phr_devops/
   cli.py                    argparse CLI (entry point: phr-devops)
   core/                     shared by the CLI and the MCP server; no MCP code, no toolset imports
     ado.py                  Azure DevOps REST client (paging, retries, 409 handling, api-versions)
-    settings.py             environment-variable settings
+    settings.py             environment-variable settings (org name or URL)
     naming.py               client names: RIL / ril / PHR-RIL -> PHR-RIL
     plans.py                plan/apply engine (saved plans, audit log on apply)
     redact.py               secret name/value patterns, message scrubbing, definition masking
     backup.py               backups before every PUT
     diff.py                 masked diffs
   toolsets/                 each: service.py (pure functions) + tools.py (MCP wrappers)
-    core_tools/             whoami, plan_show, apply
+    core_tools/             whoami, check_connection, plan_show, apply
     release/                release_list, release_show, release_diff, release_plan_* (service, plans, transform)
     repos/                  repo_show
     pipelines/              ci_show

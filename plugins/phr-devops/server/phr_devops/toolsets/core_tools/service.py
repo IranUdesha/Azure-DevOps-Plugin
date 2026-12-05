@@ -1,4 +1,5 @@
-"""Core toolset service: ``whoami`` (identity and PAT scope probes). Read-only.
+"""Core toolset service: ``whoami`` (identity and PAT scope probes) and
+``check_connection`` (the same probes as a pass/fail with fixes). Read-only.
 
 Every probe is a cheap read. The one POST, ``_apis/security/permissionevaluationbatch``,
 only evaluates the caller's own permissions and changes nothing. Each probe catches
@@ -7,11 +8,14 @@ never part of the output.
 """
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 import requests
 
-from ...core.ado import GRAPH_API_VERSION, AdoError, seg
+from ...core.ado import (GRAPH_API_VERSION, SCOPE_BUILD_READ, SCOPE_CODE_READ,
+                         SCOPE_DEPLOYMENT_GROUP, SCOPE_GRAPH_READ, SCOPE_IDENTITY_READ,
+                         SCOPE_PROJECT_READ, SCOPE_RELEASE_READ, UNAUTHORIZED_MESSAGE,
+                         AdoError, seg)
 
 # Git Repositories security namespace and its CreateRepository bit. Verified against
 # learn.microsoft.com: namespace-reference (id, token format) and the REST 7.1
@@ -112,4 +116,93 @@ def whoami(ado: Any, settings: Any) -> Dict[str, Any]:
         "project_id": project_id,
         "user": user,
         "scopes": scopes,
+    }
+
+
+# ------------------------------------------------------------ check_connection
+
+# whoami probe -> PAT scope name as the Azure DevOps "New Token" page shows it.
+PROBE_SCOPES: Dict[str, str] = {
+    "code": SCOPE_CODE_READ,
+    "build": SCOPE_BUILD_READ,
+    "release": SCOPE_RELEASE_READ,
+    "graph": SCOPE_GRAPH_READ,
+    "identity": SCOPE_IDENTITY_READ,
+    "project": SCOPE_PROJECT_READ,
+    "deployment_groups": SCOPE_DEPLOYMENT_GROUP,
+}
+SETUP_HINT = "see /phr-devops:setup"
+
+
+def _network_fix(error: str) -> str:
+    return (f"Could not reach Azure DevOps ({error}): check the network, VPN or proxy, "
+            "then try again.")
+
+
+def _probe_result(name: str, st: Dict[str, Any], settings: Any) -> Dict[str, Any]:
+    """One probe for check_connection: its status plus, when not ok, scope and fix."""
+    status = st.get("status")
+    out: Dict[str, Any] = {"status": status}
+    if "http" in st:
+        out["http"] = st["http"]
+    if status == "ok":
+        return out
+    scope = PROBE_SCOPES[name]
+    out["scope"] = scope
+    if status == "missing":
+        if st.get("http") in (401, 203):
+            out["fix"] = UNAUTHORIZED_MESSAGE
+        else:
+            out["fix"] = (f"Add {scope} to the PAT (edit the token in Azure DevOps, or create "
+                          f"a new one and re-enter it; {SETUP_HINT}).")
+    elif status == "skipped":
+        out["fix"] = f"Not checked: {st.get('reason', 'an earlier probe failed')}."
+    elif "error" in st:
+        out["fix"] = _network_fix(st["error"])
+    elif name == "project" and st.get("http") == 404:
+        out["fix"] = (f"Project {settings.project!r} was not found: check the project option "
+                      f"(ado_project; {SETUP_HINT}).")
+    else:
+        out["fix"] = (f"Azure DevOps returned HTTP {st.get('http')}: check the organization "
+                      f"and project options ({SETUP_HINT}).")
+    return out
+
+
+def check_connection(ado: Any, settings: Any) -> Dict[str, Any]:
+    """Run whoami's probes and report OK/FAILED with a scope and a fix per failed probe.
+
+    OK needs the identity call and every probe in PROBE_SCOPES to succeed. The
+    permission-evaluation probe (no documented scope) is informational only. The PAT
+    is never part of the output.
+    """
+    who = whoami(ado, settings)
+    user = who.get("user") or {}
+    problems: List[str] = []
+    if user.get("status") != "ok":
+        http = user.get("http")
+        if http in (401, 203):
+            problems.append(UNAUTHORIZED_MESSAGE)
+        elif "error" in user:
+            problems.append(_network_fix(user["error"]))
+        elif http == 404:
+            problems.append(f"Organization {settings.org!r} was not found: check the organization "
+                            f"option (ado_org_url; {SETUP_HINT}).")
+        else:
+            problems.append(f"Could not identify the PAT's user (HTTP {http}): check the "
+                            f"organization option and the PAT ({SETUP_HINT}).")
+    probes: Dict[str, Dict[str, Any]] = {}
+    scopes = who.get("scopes") or {}
+    for name in PROBE_SCOPES:
+        probes[name] = _probe_result(name, scopes.get(name) or {"status": "skipped"}, settings)
+    if not problems:
+        problems.extend(f"{name}: {p['fix']}" for name, p in probes.items() if p["status"] != "ok")
+    pe = scopes.get("permission_evaluation") or {}
+    return {
+        "status": "OK" if not problems else "FAILED",
+        "org": settings.org,
+        "project": settings.project,
+        "user": user.get("name"),
+        "probes": probes,
+        "problems": problems,
+        "create_repository": pe.get("create_repository"),
     }

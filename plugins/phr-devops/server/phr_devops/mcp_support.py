@@ -27,7 +27,7 @@ from .core.settings import PAT_ENV, ConfigError, Settings
 __all__ = ["MCPServer", "ToolError", "ToolAnnotations", "READ_ONLY", "WRITE", "PAT_MISSING_MESSAGE", "configure_logging",
            "get_settings", "get_ado", "run_tool"]
 
-PAT_MISSING_MESSAGE = "ADO_PAT is not set. Set it as a user environment variable and restart Claude Code."
+PAT_MISSING_MESSAGE = "Azure DevOps PAT not configured. Run /phr-devops:setup."
 MAX_ERROR_CHARS = 500
 
 # Every Phase 1 tool only reads (readOnlyHint) from Azure DevOps, an external system
@@ -57,7 +57,8 @@ def configure_logging(level: int = logging.INFO) -> logging.Logger:
 
 
 def get_settings() -> Settings:
-    """Settings from the environment (org, project, template, home).
+    """Settings from the environment (org, project, template, home). In Claude Code the
+    plugin's userConfig fills that environment through ``.mcp.json`` (ADR-0017).
 
     Raises ToolError naming every missing ADO_ORG / ADO_PROJECT / PHR_TEMPLATE, so the
     server starts without them and each tool call says what to set.

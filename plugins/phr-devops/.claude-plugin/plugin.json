@@ -1,9 +1,39 @@
 {
   "name": "phr-devops",
-  "version": "0.4.0",
-  "description": "Create and maintain PHR client repos, CI, branch policies, groups, permissions and classic release pipelines in Azure DevOps (organization and project set by ADO_ORG and ADO_PROJECT)",
+  "version": "0.5.0",
+  "description": "Create and maintain PHR client repos, CI, branch policies, groups, permissions and classic release pipelines in Azure DevOps. The organization, project, template and PAT are set in the plugin options when you enable it; run /phr-devops:setup for help.",
   "author": {
     "name": "Iran Udesha",
     "email": "iran.u@hsenidbiz.com"
+  },
+  "userConfig": {
+    "ado_org_url": {
+      "type": "string",
+      "title": "Azure DevOps organization",
+      "description": "Organization URL or name, e.g. https://dev.azure.com/PeoplesHR or PeoplesHR.",
+      "required": true,
+      "default": "https://dev.azure.com/PeoplesHR"
+    },
+    "ado_project": {
+      "type": "string",
+      "title": "Azure DevOps project",
+      "description": "Project that holds the client repos and release pipelines.",
+      "required": true,
+      "default": "Production-Customizations"
+    },
+    "phr_template": {
+      "type": "string",
+      "title": "Template release pipeline",
+      "description": "Release definition that client pipelines are built from.",
+      "required": true,
+      "default": "PHR-ABC"
+    },
+    "ado_pat": {
+      "type": "string",
+      "title": "Azure DevOps personal access token (PAT)",
+      "description": "In Azure DevOps: User settings → Personal access tokens → New Token. Organization: PeoplesHR. Scopes: Custom defined → Code (Read), Build (Read), Release (Read), Project and Team (Read), Identity (Read), Graph (Read), Deployment Group (Read & manage); add Release (Read, write & execute) only if you apply changes. Copy the token immediately: it is shown only once. Run /phr-devops:setup for help.",
+      "required": true,
+      "sensitive": true
+    }
   }
 }

@@ -23,9 +23,9 @@ SERVER_DIR = PKG.parent
 DUMMY = "dummy-not-a-token"
 
 # Tools the server must expose: 9 read-only (Phase 1) + 4 release plan tools,
-# plan_show and apply (Phase 2). Only apply writes.
+# plan_show and apply (Phase 2) + check_connection (setup). Only apply writes.
 EXPECTED_TOOLS: list[str] = [
-    "whoami", "release_list", "release_show", "release_diff", "repo_show",
+    "whoami", "check_connection", "release_list", "release_show", "release_diff", "repo_show",
     "ci_show", "policy_show", "group_show", "client_inspect",
     "release_plan_create", "release_plan_sync", "release_plan_update", "release_plan_rollback",
     "plan_show", "apply",
@@ -139,8 +139,9 @@ def test_run_tool_passes_result_through():
 
 
 @pytest.mark.parametrize("exc, expected", [
-    (AdoError(403, "Forbidden: the PAT lacks a scope or permission for this call", "https://x"),
-     "HTTP 403: Forbidden"),
+    (AdoError(403, "PAT is missing a required scope for reading Git repositories (likely: Code (Read)). "
+               "Add it to the PAT, see /phr-devops:setup.", "https://x"),
+     "HTTP 403: PAT is missing a required scope for reading Git repositories (likely: Code (Read))"),
     (ValueError("Invalid client 'x!'"), "Invalid client"),
     (ConfigError("Environment variable ADO_PAT is not set (Azure DevOps PAT)."), PAT_MISSING_MESSAGE),
 ])
@@ -229,18 +230,88 @@ def test_run_tool_maps_shape_errors(exc):
 
 def test_all_tools_but_apply_annotated_read_only():
     tools = anyio.run(server.build_server().list_tools)
-    assert len(EXPECTED_TOOLS) == 15
+    assert len(EXPECTED_TOOLS) == 16
     assert {t.name for t in tools} == set(EXPECTED_TOOLS)
     for t in tools:
         assert t.annotations is not None, t.name
         assert t.annotations.read_only_hint is (t.name not in WRITE_TOOLS), t.name
 
 
-def test_mcp_json_passes_every_setting_to_the_server():
-    """The plugin's .mcp.json must forward each variable Settings reads (empty when unset)."""
+PLUGIN_DIR = Path(__file__).resolve().parents[2]
+USER_CONFIG_ENV = {"ADO_ORG": "ado_org_url", "ADO_PROJECT": "ado_project",
+                   "PHR_TEMPLATE": "phr_template", "ADO_PAT": "ado_pat"}
+
+
+def _load(rel):
     import json
+    return json.loads((PLUGIN_DIR / rel).read_text(encoding="utf-8"))
+
+
+def test_mcp_json_passes_every_setting_to_the_server():
+    """The target and PAT come from plugin userConfig (ADR-0017); the rest stay ${VAR:-}."""
     from phr_devops.core.settings import PAT_ENV, REQUIRED_ENV
-    cfg = json.loads((Path(__file__).resolve().parents[2] / ".mcp.json").read_text(encoding="utf-8"))
-    env = cfg["mcpServers"]["phr-devops"]["env"]
-    for name in (*REQUIRED_ENV, PAT_ENV, "PHR_DEVOPS_HOME", "PHR_WRITE_TARGETS"):
+    server_cfg = _load(".mcp.json")["mcpServers"]["phr-devops"]
+    env = server_cfg["env"]
+    assert set(USER_CONFIG_ENV) == {*REQUIRED_ENV, PAT_ENV}
+    for name, key in USER_CONFIG_ENV.items():
+        assert env.get(name) == "${user_config." + key + "}", name
+    for name in ("PHR_DEVOPS_HOME", "PHR_WRITE_TARGETS"):
         assert env.get(name) == "${" + name + ":-}", name
+    assert env.get("UV_LINK_MODE") == "copy"
+    assert server_cfg["command"] == "uv"
+    assert server_cfg["args"] == ["run", "--frozen", "--no-dev", "--quiet", "--project",
+                                  "${CLAUDE_PLUGIN_ROOT}/server", "phr-devops-mcp"]
+
+
+def test_mcp_json_user_config_keys_exist_in_plugin_json():
+    """Every ${user_config.X} used by .mcp.json is declared; the PAT is sensitive and has no default."""
+    import re as _re
+    text = (PLUGIN_DIR / ".mcp.json").read_text(encoding="utf-8")
+    used = set(_re.findall(r"\$\{user_config\.([A-Za-z0-9_]+)\}", text))
+    options = _load(".claude-plugin/plugin.json")["userConfig"]
+    assert used == set(USER_CONFIG_ENV.values())
+    assert used <= set(options)
+    for key, opt in options.items():
+        assert opt["type"] == "string" and opt["title"] and opt["description"], key
+        assert opt.get("required") is True, key
+    assert options["ado_pat"].get("sensitive") is True
+    assert "default" not in options["ado_pat"]
+    assert options["ado_org_url"]["default"] == "https://dev.azure.com/PeoplesHR"
+    assert options["ado_project"]["default"] == "Production-Customizations"
+    assert options["phr_template"]["default"] == "PHR-ABC"
+
+
+def test_plugin_versions_match():
+    from phr_devops import __version__
+    plugin = _load(".claude-plugin/plugin.json")
+    market = _load("../../.claude-plugin/marketplace.json")
+    (entry,) = [p for p in market["plugins"] if p["name"] == "phr-devops"]
+    assert plugin["version"] == entry["version"] == __version__
+    assert plugin["author"]["name"] == "Iran Udesha"
+
+
+def test_pat_missing_message_text():
+    assert PAT_MISSING_MESSAGE == "Azure DevOps PAT not configured. Run /phr-devops:setup."
+
+
+def test_run_tool_never_logs_pat(monkeypatch, caplog):
+    import logging
+    monkeypatch.setenv("ADO_PAT", DUMMY)
+    logger = logging.getLogger("phr_devops")
+    logger.addHandler(caplog.handler)
+    caplog.set_level(logging.DEBUG, logger="phr_devops")
+    try:
+        for exc in (AdoError(401, f"echo {DUMMY}", "https://x"),
+                    AdoError(403, f"Authorization: Basic {DUMMY}", "https://x"),
+                    ConfigError("Environment variable ADO_PAT is not set (Azure DevOps PAT).")):
+            def boom(exc=exc):
+                raise exc
+            with pytest.raises(ToolError) as ei:
+                run_tool(boom)
+            assert DUMMY not in str(ei.value)
+    finally:
+        logger.removeHandler(caplog.handler)
+    records = [r.getMessage() for r in caplog.records if r.name == "phr_devops"]
+    assert any("tool error" in m for m in records)
+    assert all(DUMMY not in m for m in records)
+    assert DUMMY not in caplog.text

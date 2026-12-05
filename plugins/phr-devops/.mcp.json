@@ -12,10 +12,10 @@
         "phr-devops-mcp"
       ],
       "env": {
-        "ADO_ORG": "${ADO_ORG:-}",
-        "ADO_PROJECT": "${ADO_PROJECT:-}",
-        "PHR_TEMPLATE": "${PHR_TEMPLATE:-}",
-        "ADO_PAT": "${ADO_PAT:-}",
+        "ADO_ORG": "${user_config.ado_org_url}",
+        "ADO_PROJECT": "${user_config.ado_project}",
+        "PHR_TEMPLATE": "${user_config.phr_template}",
+        "ADO_PAT": "${user_config.ado_pat}",
         "PHR_DEVOPS_HOME": "${PHR_DEVOPS_HOME:-}",
         "PHR_WRITE_TARGETS": "${PHR_WRITE_TARGETS:-}",
         "UV_LINK_MODE": "copy"

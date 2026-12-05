@@ -304,3 +304,15 @@ def test_unrelated_404_is_reported(ado, settings, monkeypatch):
                         lambda name: (_ for _ in ()).throw(AdoError(400, "More than one", "u")))
     with pytest.raises(ValueError, match="More than one"):
         access.plan_access_apply(ado, settings, "zztest")
+
+
+def test_stage_token_ending_in_the_template_id_is_not_a_definition_token(ado, settings):
+    ado.ns_acls[RNS] = {f"{PID}/7/Environment/1": {ado.ace("PHR-ABC Developers"): {"allow": 1, "deny": 0}}}
+    _plan, res = access.plan_access_apply(ado, settings, "zztest")
+    assert any("LIVE CHECK" in w and "release pipeline" in w for w in res["warnings"]["PHR-ZZTEST"])
+
+
+def test_backslash_template_token_refuses(ado, settings):
+    ado.ns_acls[BNS] = {f"{PID}\\PHR-ABC\\10": {ado.ace("PHR-ABC Developers"): {"allow": 1, "deny": 0}}}
+    with pytest.raises(ValueError, match="token form is unknown"):
+        access.plan_access_apply(ado, settings, "zztest")

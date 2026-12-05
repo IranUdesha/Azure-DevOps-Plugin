@@ -43,6 +43,7 @@ permission reference"):
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from ...core.ado import READBACK_ATTEMPTS, AdoError, read_back, seg
@@ -111,7 +112,14 @@ def _check_token_form(ado: Any, namespace: str, project_id: str, tpl_id: Any, tp
                         {"token": project_id, "recurse": "true", "includeExtendedInfo": "false"})
     want = str(tpl_id)
     found = [str(a.get("token") or "") for a in data.get("value") or [] if isinstance(a, dict)]
-    mine = [t for t in found if t.split("/")[-1] == want and t.casefold().startswith(project_id.casefold())]
+    mine = []
+    for t in found:
+        parts = [x for x in re.split(r"[/\\]", t) if x]
+        # Stage tokens ({...}/{defId}/Environment/{envId}) are not definition tokens.
+        if not parts or any(x.casefold() == "environment" for x in parts):
+            continue
+        if parts[0].casefold() == project_id.casefold() and parts[-1] == want:
+            mine.append(t)
     if any(t.casefold() == tpl_token.casefold() for t in mine):
         return None
     if mine:

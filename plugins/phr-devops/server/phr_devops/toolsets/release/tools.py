@@ -9,19 +9,12 @@ from typing import Any, Dict, List, Optional, Union
 
 from ...core import backup as backups
 from ...core.naming import client_name
-from ...mcp_support import READ_ONLY, MCPServer, get_ado, get_settings, run_tool
+from ...mcp_support import (NEXT_STEP, NO_STEPS, READ_ONLY, MCPServer, get_ado, get_settings,  # noqa: F401
+                             run_tool, with_next)
 from . import plans, read
 
-NEXT_STEP = ("Show this plan to the user. It changes nothing until the user explicitly approves "
-             "plan id {plan_id}; only then call apply(plan_id, confirm=plan_id).")
-NO_STEPS = "Nothing to change: this plan has no steps, so there is nothing to apply."
-
-
-def _with_next(result: Dict[str, Any]) -> Dict[str, Any]:
-    """Add the approval reminder for the model (or say there is nothing to apply)."""
-    out = dict(result)
-    out["next"] = NEXT_STEP.format(plan_id=out.get("plan_id")) if out.get("steps") else NO_STEPS
-    return out
+# The approval reminder is shared with the provisioning plan tools (mcp_support.with_next).
+_with_next = with_next
 
 
 def register(mcp: MCPServer) -> None:

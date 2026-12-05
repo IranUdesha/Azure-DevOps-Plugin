@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 import sys
-from typing import Any, Callable, Optional, TypeVar
+from typing import Any, Callable, Dict, List, Optional, TypeVar
 
 import requests
 from mcp.server.mcpserver import MCPServer
@@ -25,10 +25,69 @@ from .core.redact import scrub
 from .core.settings import PAT_ENV, ConfigError, Settings
 
 __all__ = ["MCPServer", "ToolError", "ToolAnnotations", "READ_ONLY", "WRITE", "PAT_MISSING_MESSAGE", "configure_logging",
-           "get_settings", "get_ado", "run_tool"]
+           "get_settings", "get_ado", "run_tool", "NEXT_STEP", "NO_STEPS", "PENDING_NOTE",
+           "MAX_LIST_ITEMS", "cap_lists", "with_next"]
 
 PAT_MISSING_MESSAGE = "Azure DevOps PAT not configured. Run /phr-devops:setup."
 MAX_ERROR_CHARS = 500
+
+# ------------------------------------------------------------ plan tool results
+NEXT_STEP = ("Show this plan to the user. It changes nothing until the user explicitly approves "
+             "plan id {plan_id}; only then call apply(plan_id, confirm=plan_id).")
+NO_STEPS = "Nothing to change: this plan has no steps, so there is nothing to apply."
+PENDING_NOTE = ("Step(s) {ids} are pending: they need a resource that an earlier step creates "
+                "(an earlier step of this plan, or an earlier plan in the onboarding order "
+                "repo -> groups -> permissions -> CI -> policies -> release). Apply that first; "
+                "a step still pending at apply fails and writes nothing.")
+MAX_LIST_ITEMS = 200
+
+
+def cap_lists(result: Dict[str, Any], limit: int = MAX_LIST_ITEMS) -> Dict[str, Any]:
+    """Copy of a plan result with every list longer than ``limit`` cut to ``limit``
+    items, at any depth. The top-level ``steps`` list is never cut (the user approves
+    every step), but lists inside a step are. ``truncated`` maps each cut list's path
+    to its full length (absent when nothing was cut)."""
+    cut: Dict[str, int] = {}
+
+    def walk(v: Any, path: str, keep_all: bool = False) -> Any:
+        if isinstance(v, dict):
+            return {k: walk(x, f"{path}.{k}" if path else str(k)) for k, x in v.items()}
+        if isinstance(v, (list, tuple)):
+            items = list(v)
+            if not keep_all and len(items) > limit:
+                cut[path] = len(items)
+                items = items[:limit]
+            return [walk(x, f"{path}[{i}]") for i, x in enumerate(items)]
+        return v
+
+    out = {k: walk(v, k, keep_all=(k == "steps")) for k, v in result.items()}
+    if cut:
+        out["truncated"] = cut
+    return out
+
+
+def _is_pending(step: Any) -> bool:
+    if not isinstance(step, dict):
+        return False
+    state = str(step.get("state") or "")
+    return (state.startswith("pending") or bool(step.get("pending"))
+            or "[pending:" in str(step.get("summary") or ""))
+
+
+def with_next(result: Dict[str, Any]) -> Dict[str, Any]:
+    """Add ``next`` for the model: the approval reminder (or that there is nothing to
+    apply), plus a note when some steps wait on a resource an earlier step creates."""
+    out = dict(result)
+    steps = out.get("steps") or []
+    if not steps:
+        out["next"] = NO_STEPS
+        return out
+    text = NEXT_STEP.format(plan_id=out.get("plan_id"))
+    pending: List[str] = [str(s.get("id")) for s in steps if _is_pending(s)]
+    if pending:
+        text += " " + PENDING_NOTE.format(ids=", ".join(pending))
+    out["next"] = text
+    return out
 
 # Every Phase 1 tool only reads (readOnlyHint) from Azure DevOps, an external system
 # (openWorldHint). Pass as @mcp.tool(annotations=READ_ONLY).

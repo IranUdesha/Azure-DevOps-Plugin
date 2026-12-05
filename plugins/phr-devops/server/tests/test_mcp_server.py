@@ -23,11 +23,14 @@ SERVER_DIR = PKG.parent
 DUMMY = "dummy-not-a-token"
 
 # Tools the server must expose: 9 read-only (Phase 1) + 4 release plan tools,
-# plan_show and apply (Phase 2) + check_connection (setup). Only apply writes.
+# plan_show and apply (Phase 2) + check_connection (setup) + 5 provisioning plan
+# tools (Phase 5). Only apply writes.
 EXPECTED_TOOLS: list[str] = [
     "whoami", "check_connection", "release_list", "release_show", "release_diff", "repo_show",
     "ci_show", "policy_show", "group_show", "client_inspect",
     "release_plan_create", "release_plan_sync", "release_plan_update", "release_plan_rollback",
+    "repo_plan_create", "group_plan_create", "permissions_plan_apply", "ci_plan_create",
+    "policy_plan_apply",
     "plan_show", "apply",
 ]
 WRITE_TOOLS = {"apply"}
@@ -189,7 +192,8 @@ def test_nothing_writes_stdout_in_server_reachable_code():
 # ------------------------------------------------- fix wave: tool errors and hints
 
 CLIENT_TOOLS = ["release_show", "release_diff", "repo_show", "ci_show", "policy_show",
-                "group_show", "client_inspect"]
+                "group_show", "client_inspect", "repo_plan_create", "group_plan_create",
+                "permissions_plan_apply", "ci_plan_create", "policy_plan_apply"]
 
 
 class _ExplodingAdo:
@@ -231,7 +235,7 @@ def test_run_tool_maps_shape_errors(exc):
 
 def test_all_tools_but_apply_annotated_read_only():
     tools = anyio.run(server.build_server().list_tools)
-    assert len(EXPECTED_TOOLS) == 16
+    assert len(EXPECTED_TOOLS) == 21
     assert {t.name for t in tools} == set(EXPECTED_TOOLS)
     for t in tools:
         assert t.annotations is not None, t.name

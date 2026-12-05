@@ -1,7 +1,9 @@
-"""phr-devops: read and restore PHR classic release pipelines.
+"""phr-devops: read PHR classic release pipelines and apply saved plans.
 
 Read-only: list, show, export, plans, plan-show. plan-rollback saves a plan and changes
-nothing. Only `apply <plan id>` writes to Azure DevOps (it asks you to type the plan id
+nothing. Other plans (release, repo, groups, permissions, CI, policies) are made in
+Claude Code with the *_plan_* tools; `plans`, `plan-show` and `apply` handle every kind.
+Only `apply <plan id>` writes to Azure DevOps (it asks you to type the plan id
 unless --yes); a plan with any target the write guard refuses is not applied at all.
 Exit codes: 0 ok, 1 step failed/skipped or aborted, 2 config error.
 
@@ -45,7 +47,7 @@ def _confirm(args, plan) -> bool:
     if args.yes:
         return True
     try:
-        answer = input(f"\nThese pipelines deploy to PRODUCTION.\nType the plan id ({plan.id}) to apply: ")
+        answer = input(f"\nThis plan changes PRODUCTION Azure DevOps.\nType the plan id ({plan.id}) to apply: ")
     except EOFError:
         return False
     return answer.strip() == plan.id
@@ -116,6 +118,7 @@ def cmd_plan_show(args, settings):
         params = {k: v for k, v in s.params.items() if k != "inputs"}
         print(f"\nStep {s.id} params ({s.kind}, inputs not shown):")
         print(json.dumps(mask_secret_keys(params), indent=2, sort_keys=True))
+    print("\nWarnings are shown when a plan is made; they are not saved in the plan file.")
     return 0
 
 
@@ -164,6 +167,9 @@ def cmd_apply(args, settings):
         backup_file = (r.get("result") or {}).get("backup")
         if backup_file:
             print(f"    backup: {backup_file}")
+        warning = (r.get("result") or {}).get("warning")
+        if warning:
+            print(f"    warning: {scrub(str(warning), cap=500)}")
         if r["status"] in ("failed", "skipped"):
             bad += 1
     print(f"\nSummary: {len(results) - bad} ok, {bad} failed or skipped")

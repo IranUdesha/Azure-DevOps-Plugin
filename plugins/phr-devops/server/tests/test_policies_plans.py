@@ -29,7 +29,7 @@ def template_policies():
         {"id": 1, "isEnabled": True, "isBlocking": True, "type": {"id": MIN},
          "settings": {"minimumApproverCount": 2, "creatorVoteCounts": False, "scope": scope()}},
         {"id": 2, "isEnabled": True, "isBlocking": True, "type": {"id": BUILD},
-         "settings": {"buildDefinitionId": 10, "displayName": "PHR-ABC CI", "validDuration": 720,
+         "settings": {"buildDefinitionId": 10, "displayName": "PHR-ABC CI", "validDuration": 720, "filenamePatterns": ["/ABC/*"],
                       "queueOnSourceUpdateOnly": True, "manualQueueOnly": False, "scope": scope()}},
         {"id": 3, "isEnabled": True, "isBlocking": False, "type": {"id": BUILD},
          "settings": {"buildDefinitionId": 20, "displayName": "lint", "validDuration": 0,
@@ -84,14 +84,15 @@ class FakeAdo:
         }
         self.writes = []
         self.paged_calls = []
+        self.server_defaults = {}     # settings keys the server adds on create
 
     # ----------------------------------------------------- earlier-step resources
     def add_repo(self, name="PHR-ZZTEST", rid="client-repo-id"):
         self.repos[name] = {"id": rid, "name": name}
 
-    def add_ci(self, name="PHR-ZZTEST"):
+    def add_ci(self, name="PHR-ZZTEST", repo="client-repo-id"):
         self.next_build += 1
-        self.builds[self.next_build] = {"id": self.next_build, "name": name, "repository": {"id": "x"}}
+        self.builds[self.next_build] = {"id": self.next_build, "name": name, "repository": {"id": repo}}
         return self.next_build
 
     def add_group(self, name="PHR-ZZTEST Developers", ident="g-zz-dev"):
@@ -175,7 +176,9 @@ class FakeAdo:
         assert url == f"{self.core}/policy/configurations", url
         self.writes.append(("POST", url, copy.deepcopy(body)))
         self.next_policy += 1
-        return copy.deepcopy(self._store({**body, "id": self.next_policy}))
+        stored = copy.deepcopy(body)
+        stored["settings"] = {**self.server_defaults, **stored["settings"]}
+        return copy.deepcopy(self._store({**stored, "id": self.next_policy}))
 
     def put_json(self, url, body, params=None):
         assert url.startswith(f"{self.core}/policy/configurations/"), url
@@ -218,7 +221,7 @@ def test_plan_with_dependencies_pending_writes_nothing(settings):
     assert len(plan.steps) == 5
     for s in plan.steps:
         assert s.kind == plans.KIND and s.target == "PHR-ZZTEST" and s.params["target"] == "PHR-ZZTEST"
-        assert "pending: needs repo PHR-ZZTEST" in s.summary and "earlier step" in s.summary
+        assert "pending, needs repo PHR-ZZTEST" in s.summary and "earlier step" in s.summary
         assert s.params["repo_template"] == "PHR-ABC"
     # the CI and group dependencies are named too
     summaries = " ".join(s.summary for s in plan.steps)
@@ -245,7 +248,7 @@ def test_plan_skips_and_warns(settings):
     w = " | ".join(res["warnings"]["PHR-ZZTEST"])
     assert "shared build definition 'Shared-Lint' (20)" in w
     assert "Release Approvers" in w and "Jane Doe" in w
-    assert "displayName mention the template code" in w
+    assert "filenamePatterns mention the template code" in w
     assert res["unchanged"] == [] and res["step_errors"] == {}
     # the template's policy listing was paged
     assert sum(1 for u, _ in ado.paged_calls if u.endswith("/git/policy/configurations")) > 1
@@ -276,7 +279,8 @@ def test_apply_creates_then_replan_and_reapply_are_unchanged(settings):
     builds = sorted(b["settings"]["buildDefinitionId"] for b in bodies if b["type"]["id"] == BUILD)
     assert builds == sorted([ci, 20])
     ci_body = next(b for b in bodies if b["settings"].get("buildDefinitionId") == ci)
-    assert ci_body["settings"]["displayName"] == "PHR-ABC CI"  # kept as-is (warned)
+    assert ci_body["settings"]["displayName"] == "PHR-ZZTEST CI"   # display label renamed
+    assert ci_body["settings"]["filenamePatterns"] == ["/ABC/*"]   # kept as-is (warned)
     revs = [b["settings"]["requiredReviewerIds"] for b in bodies if b["type"]["id"] == REV]
     assert ["g-zz-dev", "g-shared"] in revs and ["u-1"] in revs
     # template policies untouched
@@ -300,7 +304,7 @@ def test_update_puts_full_object_and_reports_fields(settings):
     ado.writes.clear()
     plan, res = plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
     assert len(plan.steps) == 1 and plan.steps[0].params["planned_action"] == "update"
-    assert res["steps"][0]["changes"] == ["isBlocking", "settings.minimumApproverCount"]
+    assert res["steps"][0]["changes"] == ["isBlocking: false -> true", "settings.minimumApproverCount: 1 -> 2"]
     assert ado.writes == []
     out = apply(ado, settings, plan.id)
     assert out[0]["status"] == "changed"
@@ -330,26 +334,34 @@ def test_two_reviewer_policies_do_not_overwrite_each_other(settings):
     assert plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")[0].steps == []
 
 
-def test_one_changed_reviewer_policy_updates_only_its_counterpart(settings):
+@pytest.mark.parametrize("change", [
+    {"requiredReviewerIds": ["u-1", "g-shared"]},     # other reviewers
+    {"filenamePatterns": ["/db2/*"]},                  # other paths
+])
+def test_reviewer_policy_with_other_reviewers_or_paths_is_never_rewritten(settings, change):
     ado = FakeAdo()
     ado.add_all()
     apply(ado, settings, plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")[0].id)
     db = next(p["id"] for p in ado.client_policies()
               if p["type"]["id"] == REV and p["settings"]["filenamePatterns"] == ["/db/*"])
-    ado.policies[5]["settings"]["requiredReviewerIds"] = ["u-1", "g-shared"]
+    ado.policies[5]["settings"].update(change)
     ado.writes.clear()
     plan, res = plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
-    assert len(plan.steps) == 1 and res["steps"][0]["changes"] == ["settings.requiredReviewerIds"]
+    assert [s.params["planned_action"] for s in plan.steps] == ["create"]
+    assert any("left alone" in w and str(db) in w for w in res["warnings"]["PHR-ZZTEST"])
     apply(ado, settings, plan.id)
-    assert [(w[0], int(w[1].rsplit("/", 1)[1])) for w in ado.writes] == [("PUT", db)]
+    assert [w[0] for w in ado.writes] == ["POST"]
+    assert ado.policies[db]["revision"] == 1        # the client's own policy untouched
 
 
 def test_unpairable_policies_fail_closed(settings):
     ado = FakeAdo()
+    ado._store({"id": 11, "isEnabled": True, "isBlocking": True, "type": {"id": MIN},
+                "settings": {"minimumApproverCount": 5, "scope": scope()}})
     ado.add_all()
     apply(ado, settings, plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")[0].id)
-    ado.policies[4]["settings"]["filenamePatterns"] = ["/src2/*"]
-    ado.policies[5]["settings"]["filenamePatterns"] = ["/db2/*"]
+    for n, p in enumerate(x for x in ado.client_policies() if x["type"]["id"] == MIN):
+        p["settings"]["minimumApproverCount"] = 7 + n
     with pytest.raises(ValueError, match="cannot be paired"):
         plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
 
@@ -498,10 +510,15 @@ def test_near_miss_names_are_not_remapped(settings):
     w = " | ".join(res["warnings"]["PHR-ZZTEST"])
     assert "not treated as the template's: PHR-ABC-Lint" in w
     assert "not treated as the template's: PHR-ABC-UK Approvers" in w
+    # the build near-miss is a shared definition (kept); the reviewer near-miss refuses its step
+    assert [k for k in res["step_errors"]] == ["Required reviewers (template policy 4)"]
+    assert "mentions the template code but is not the template's" in res["step_errors"][
+        "Required reviewers (template policy 4)"][0]
+    assert 4 not in [s.params["template_policy_id"] for s in plan.steps]
     apply(ado, settings, plan.id)
     bodies = [b for _, _, b in ado.writes]
     assert 20 in [b["settings"].get("buildDefinitionId") for b in bodies]
-    assert ["g-zz-dev", "g-shared"] in [b["settings"].get("requiredReviewerIds") for b in bodies]
+    assert len(bodies) == 4
 
 
 def test_apply_refuses_template_repo_resource(settings, monkeypatch):
@@ -522,3 +539,104 @@ def test_dry_run_partial_dependencies(settings):
     by_tpl = {s.params["template_policy_id"]: r.status for s, r in zip(plan.steps, results)}
     assert by_tpl == {1: "would_change", 2: "pending", 3: "would_change", 4: "pending", 5: "would_change"}
     assert ado.writes == []
+
+
+# ------------------------------------------------------------- fix round 1
+@pytest.mark.parametrize("broken", ["missing", "no_flag", "no_name"])
+def test_unreadable_reviewer_identity_fails_closed(settings, broken):
+    ado = FakeAdo()
+    ado.add_all()
+    if broken == "missing":
+        del ado.identities["g-shared"]
+    elif broken == "no_flag":
+        del ado.identities["g-shared"]["isContainer"]
+    else:
+        ado.identities["g-shared"]["providerDisplayName"] = ""
+    plan, res = plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
+    err = res["step_errors"]["Required reviewers (template policy 4)"][0]
+    assert "g-shared could not be resolved" in err
+    assert 4 not in [s.params["template_policy_id"] for s in plan.steps] and len(plan.steps) == 4
+
+
+def test_apply_refuses_when_create_became_update(settings):
+    ado = FakeAdo()
+    ado.add_all()
+    plan, _ = plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
+    # someone adds a different minimum-reviewers policy on the client before apply
+    ado._store({"id": 990, "isEnabled": True, "isBlocking": False, "type": {"id": MIN},
+                "settings": {"minimumApproverCount": 9, "scope": scope(repo="client-repo-id")}})
+    results = apply(ado, settings, plan.id)
+    first = next(r for r, s in zip(results, plan.steps) if s.params["template_policy_id"] == 1)
+    assert first["status"] == "failed" and "client changed: create a new plan" in first["detail"]
+    assert all(w[0] == "POST" for w in ado.writes)          # a create plan never PUTs
+    assert ado.policies[990]["revision"] == 1
+
+
+def test_apply_refuses_update_when_client_policy_changed(settings):
+    ado = FakeAdo()
+    ado.add_all()
+    apply(ado, settings, plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")[0].id)
+    target = next(p for p in ado.client_policies() if p["type"]["id"] == MIN)
+    target["settings"]["minimumApproverCount"] = 1
+    plan, _ = plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
+    assert plan.steps[0].params["client_policy_id"] == target["id"]
+    target["settings"]["minimumApproverCount"] = 0           # changed again after planning
+    ado.writes.clear()
+    results = apply(ado, settings, plan.id)
+    assert results[0]["status"] == "failed" and "client changed: create a new plan" in results[0]["detail"]
+    assert ado.writes == []
+
+
+def test_pending_plan_may_become_create_but_not_update(settings):
+    ado = FakeAdo()
+    plan, _ = plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
+    ado.add_all()
+    ado._store({"id": 990, "isEnabled": True, "isBlocking": False, "type": {"id": MIN},
+                "settings": {"minimumApproverCount": 9, "scope": scope(repo="client-repo-id")}})
+    results = combined.apply_plan_id(ado, settings, plan.id, continue_on_error=True)
+    by_tpl = {s.params["template_policy_id"]: r for s, r in zip(plan.steps, results)}
+    assert by_tpl[1]["status"] == "failed" and "client changed" in by_tpl[1]["detail"]
+    assert all(by_tpl[i]["status"] == "changed" for i in (2, 3, 4, 5))
+    assert ado.policies[990]["revision"] == 1
+
+
+def test_client_ci_must_build_the_client_repo(settings):
+    ado = FakeAdo()
+    ado.add_repo()
+    ado.add_group()
+    ado.add_ci(repo="some-other-repo")
+    with pytest.raises(ValueError, match="does not build the client repo"):
+        plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
+
+
+def test_client_ci_without_client_repo_is_pending(settings):
+    ado = FakeAdo()
+    ado.add_ci()
+    ado.add_group()
+    plan, _ = plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
+    results = execute(plan, reg(settings), ado)
+    assert {r.status for r in results} == {"pending"}
+
+
+def test_server_default_settings_keys_do_not_cause_updates(settings):
+    ado = FakeAdo()
+    ado.add_all()
+    ado.server_defaults = {"serverAddedDefault": True}
+    apply(ado, settings, plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")[0].id)
+    assert all(p["settings"].get("serverAddedDefault") for p in ado.client_policies())
+    plan, res = plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
+    assert plan.steps == [] and len(res["unchanged"]) == 5
+
+
+def test_extras_exclude_enterprise_and_cross_repo_policies(settings):
+    ado = FakeAdo()
+    ado.add_all()
+    apply(ado, settings, plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")[0].id)
+    ado._store({"id": 997, "isEnabled": True, "isBlocking": True, "type": {"id": COMMENTS},
+                "isEnterpriseManaged": True, "settings": {"scope": scope(repo="client-repo-id")}})
+    ado._store({"id": 998, "isEnabled": True, "isBlocking": True, "type": {"id": COMMENTS},
+                "settings": {"scope": scope(repo="client-repo-id") + scope(repo="other")}})
+    plan, res = plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
+    assert plan.steps == [] and res["warnings"].get("PHR-ZZTEST") is not None
+    w = " | ".join(res["warnings"]["PHR-ZZTEST"])
+    assert "997" not in w and "998" not in w

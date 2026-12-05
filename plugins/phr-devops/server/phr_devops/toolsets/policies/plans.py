@@ -22,42 +22,53 @@ The desired client policy
     * ``settings.buildDefinitionId`` (build validation): when it is the template CI
       (``is_template_token`` of its name), the client CI definition named
       ``swap_template(<template CI name>)``, resolved at apply via
-      ``build/definitions?name=``. A definition built from the template repo whose
-      name does NOT mention the template code fails closed (it would leave the client
-      policy on the template's own CI). Any other (shared) definition is kept, with a
-      warning.
-    * ``settings.requiredReviewerIds``: an id whose identity is a group whose display
-      name is a template token (``is_template_token``) -> the identity id of the client group of the
-      swapped name (Graph groups of the project + ``identities?subjectDescriptors=``,
-      at apply). Other ids (shared groups, users, unresolvable ids) are kept, with a
-      warning.
-    * Any other settings value mentioning the template code is kept as-is, with a
+      ``build/definitions?name=``; it must build the client repo (``repository.id``),
+      else the step fails. A definition built from the template repo whose name is
+      not a template token fails closed. Any other (shared) definition is kept, with
+      a warning.
+    * ``settings.requiredReviewerIds``: a group identity whose display name is a
+      template token -> the identity id of the client group of the swapped name
+      (Graph groups of the project + ``identities?subjectDescriptors=``, at apply).
+      Shared groups and users are kept, with a warning. Fail closed (the policy gets
+      no step, ``step_errors`` says why): an id whose identity, group flag or name
+      cannot be read, or a name that mentions the template code without being a
+      template token ("not treated as the template's").
+    * Display labels (``displayName``) are renamed with ``swap_template`` when the
+      code is a token. Any other settings value mentioning the code is kept, with a
       warning.
 
 Identity and writes (one step per template policy, matched over the WHOLE set so two
-steps can never fight over one client policy):
+steps can never fight over one client policy). Candidates are the client's live,
+non-enterprise-managed policies whose every scope entry is on the client repo.
 
-    1. A client policy equal to a desired policy (normalised: read-only fields, key
-       order, GUID case, reviewer order and ``None`` values ignored) is claimed:
-       unchanged.
+    1. A candidate equal to a desired policy is claimed: unchanged. Normalised:
+       read-only fields, key order, GUID case, reviewer order and ``None`` values
+       ignored, and only the settings keys the desired policy has are compared (the
+       server may add defaults).
     2. The rest are paired by identity key: ``type.id`` + scope entries (client repo,
-       ``refName``, ``matchKind``) + ``buildDefinitionId`` for build validation.
-       Within a key, required-reviewer policies are first paired by reviewer ids and
-       ``filenamePatterns`` when that is unique on both sides. Then: no client
-       candidate -> create (POST); one template policy and one candidate -> update
-       (PUT of the full object; the plan reports the differing field names; policies
-       follow the template, so this is an explicit update kind); anything else fails
-       closed, naming the policy ids.
+       ``refName``, ``matchKind``) + ``buildDefinitionId`` for build validation, or
+       ``filenamePatterns`` + the remapped reviewer set for required reviewers (a
+       client policy with other reviewers or paths is never rewritten: the
+       template's is created and the client's is reported). Then: no candidate ->
+       create (POST); one template policy and one candidate -> update (PUT of the
+       full object; the plan shows the differing fields, ``old -> new`` for booleans
+       and numbers; policies follow the template, so this is an explicit update
+       kind); anything else fails closed, naming the policy ids.
     Client policies that match no template policy are reported and left alone.
 
-Stale guard: each step stores ``policy_hash`` (its id-free, client-renamed rendering)
-and ``template_hash`` (all copied template policies). ``apply`` re-derives both from
-the live template and refuses with "template changed: create a new plan".
+Stale guards, at apply:
+    * ``policy_hash`` (this policy's id-free, client-renamed rendering) and
+      ``template_hash`` (all copied template policies) re-derived from the live
+      template: "template changed: create a new plan".
+    * ``planned_action``: apply only does what the plan showed; ``pending`` may
+      become create or no change, anything else differing is refused ("client
+      changed: create a new plan"). A plan that said create never PUTs.
+    * update: ``client_policy_id`` and ``client_policy_hash`` (the client policy as
+      read at plan time) must still match.
 
 Dependencies: the client repo, CI definition and groups may not exist at plan time
-(earlier onboarding steps create them). They are referenced by NAME; the plan and a
-dry-run ``check`` show them as pending; ``apply`` fails the step if one is still
-missing.
+(earlier onboarding steps create them). They are referenced by NAME; a dry-run
+``check`` returns ``core.plans.Pending``; at apply a still-missing one fails the step.
 
 REST (Azure DevOps 7.1, see ``.superpowers/sdd/phase-5/rest-reference.md``):
     * read  ``GET {core}/git/policy/configurations?repositoryId&refName`` (vso.code)
@@ -112,8 +123,13 @@ _SCOPE_KEY = "scope"
 _TARGET_KEYS = ("org", "project", "repo_template")
 REQUIRED_PARAMS: Tuple[str, ...] = (
     "client", TARGET_PARAM, *_TARGET_KEYS, "repo_name", "ref_name", "template_repo_id",
-    "template_policy_id", "policy_type", "policy_hash", "template_hash")
+    "template_policy_id", "policy_type", "policy_hash", "template_hash", "planned_action")
 STALE = "template changed: create a new plan"
+CLIENT_CHANGED = "client changed: create a new plan"
+# Settings that are display labels: renamed with swap_template when the template code is a token.
+_LABEL_KEYS = ("displayName",)
+# Planned action -> live actions apply accepts (anything else: CLIENT_CHANGED).
+_ALLOWED_LIVE = {"create": ("create",), "update": ("update",), "pending": ("create", "unchanged")}
 
 
 # ------------------------------------------------------------------ helpers
@@ -176,9 +192,13 @@ def _norm_scope(scope: Any) -> List[Tuple[Any, Any, Any]]:
     return sorted(out, key=lambda t: json.dumps(t, default=str))
 
 
-def _comparable(cfg: Mapping[str, Any]) -> Dict[str, Any]:
-    """The part of a policy configuration that matters, in a comparable form."""
+def _comparable(cfg: Mapping[str, Any], only: Optional[Any] = None) -> Dict[str, Any]:
+    """The part of a policy configuration that matters, in a comparable form. With
+    ``only`` (the desired settings keys), other settings keys are ignored: the
+    server may fill in defaults the template read did not have."""
     settings = dict(cfg.get("settings") or {})
+    if only is not None:
+        settings = {k: v for k, v in settings.items() if k in only or k == _SCOPE_KEY}
     scope = _norm_scope(settings.pop(_SCOPE_KEY, None))
     if isinstance(settings.get(_REVIEWERS_KEY), list):
         settings[_REVIEWERS_KEY] = sorted(str(x).lower() for x in settings[_REVIEWERS_KEY])
@@ -187,30 +207,56 @@ def _comparable(cfg: Mapping[str, Any]) -> Dict[str, Any]:
             "settings": _norm_value(settings)}
 
 
+def _desired_keys(desired: Mapping[str, Any]) -> set:
+    return set((desired.get("settings") or {}).keys())
+
+
+def _matches(current: Mapping[str, Any], desired: Mapping[str, Any]) -> bool:
+    return _comparable(current, _desired_keys(desired)) == _comparable(desired)
+
+
 def _identity_key(cfg: Mapping[str, Any]) -> Tuple[Any, ...]:
+    """Type + scope; build validation adds ``buildDefinitionId``; required reviewers
+    add ``filenamePatterns`` and the (remapped) reviewer set, so a client policy with
+    other reviewers or paths is never rewritten into the template's."""
     c = _comparable(cfg)
-    build = c["settings"].get(_BUILD_KEY) if c["type"] == BUILD_TYPE else None
-    return (c["type"], json.dumps(c["scope"], default=str), json.dumps(build, default=str))
-
-
-def _secondary_key(cfg: Mapping[str, Any]) -> Optional[str]:
-    """Tiebreaker within an identity key: required reviewers + file patterns."""
-    c = _comparable(cfg)
-    if c["type"] != REQUIRED_REVIEWERS_TYPE:
-        return None
     s = c["settings"]
-    return json.dumps([s.get(_REVIEWERS_KEY), s.get("filenamePatterns")], sort_keys=True, default=str)
+    if c["type"] == BUILD_TYPE:
+        extra: Any = s.get(_BUILD_KEY)
+    elif c["type"] == REQUIRED_REVIEWERS_TYPE:
+        extra = [s.get("filenamePatterns"), s.get(_REVIEWERS_KEY)]
+    else:
+        extra = None
+    return (c["type"], json.dumps(c["scope"], default=str), json.dumps(extra, sort_keys=True, default=str))
+
+
+def _shown(v: Any) -> Optional[str]:
+    """A value safe to show in a plan: booleans, numbers and null only (never text)."""
+    if v is None or isinstance(v, (bool, int, float)):
+        return json.dumps(v)
+    return None
 
 
 def _changes(current: Mapping[str, Any], desired: Mapping[str, Any]) -> List[str]:
-    """Field names (never values) that differ between two policies."""
-    a, b = _comparable(current), _comparable(desired)
-    out = [k for k in ("isEnabled", "isBlocking") if a[k] != b[k]]
+    """What differs, by field name; ``old -> new`` for boolean and numeric fields only."""
+    a, b = _comparable(current, _desired_keys(desired)), _comparable(desired)
+
+    def item(name: str, x: Any, y: Any) -> str:
+        sx, sy = _shown(x), _shown(y)
+        return f"{name}: {sx} -> {sy}" if sx is not None and sy is not None else name
+
+    out = [item(k, a[k], b[k]) for k in ("isEnabled", "isBlocking") if a[k] != b[k]]
     if a["scope"] != b["scope"]:
         out.append("settings.scope")
     sa, sb = a["settings"], b["settings"]
-    out += [f"settings.{k}" for k in sorted(set(sa) | set(sb)) if sa.get(k) != sb.get(k)]
+    out += [item(f"settings.{k}", sa.get(k), sb.get(k)) for k in sorted(set(sa) | set(sb))
+            if sa.get(k) != sb.get(k)]
     return out
+
+
+def _client_hash(cfg: Mapping[str, Any]) -> str:
+    """The client policy as read at plan time (id + normalised body): the update stale check."""
+    return _hash({"id": cfg.get("id"), "body": _comparable(cfg)})
 
 
 # ----------------------------------------------------------- the template
@@ -227,12 +273,13 @@ class _TplPolicy:
     build: Optional[Dict[str, Any]] = None        # {"client_ci": name} | {"keep": id}
     reviewers: Optional[List[Dict[str, Any]]] = None  # [{"group": name} | {"keep": id}]
     warnings: List[str] = field(default_factory=list)
+    error: str = ""                       # set: this policy is not planned (fail closed)
 
     @property
     def spec(self) -> Dict[str, Any]:
         return {"type": self.type_id, "isEnabled": self.is_enabled, "isBlocking": self.is_blocking,
                 "settings": self.settings, "scope": self.scope, "build": self.build,
-                "reviewers": self.reviewers}
+                "reviewers": self.reviewers, "error": self.error}
 
     @property
     def hash(self) -> str:
@@ -325,26 +372,37 @@ def _build_ref(ado: Any, settings: Settings, tpl_repo_id: str, client: str,
 
 
 def _reviewer_refs(settings: Settings, client: str, ids: List[Any],
-                   idents: Mapping[str, Mapping[str, Any]], label: str) -> Tuple[List[Dict[str, Any]], List[str]]:
+                   idents: Mapping[str, Mapping[str, Any]],
+                   label: str) -> Tuple[List[Dict[str, Any]], List[str], str]:
+    """(refs, warnings, error). Fails closed (error set) when a reviewer id cannot be
+    read completely, or when a kept reviewer's name mentions the template code
+    without being a template token (a near miss nobody decided about)."""
     refs: List[Dict[str, Any]] = []
     kept: List[str] = []
-    near: List[str] = []
+    warnings: List[str] = []
+    errors: List[str] = []
     for rid in ids:
         ident = idents.get(str(rid).lower())
-        if ident is None:
-            refs.append({"keep": rid})
-            kept.append(f"{rid} (unresolved)")
+        display = _strip_project(str((ident or {}).get("providerDisplayName")
+                                     or (ident or {}).get("customDisplayName") or ""))
+        if ident is None or not isinstance(ident.get("isContainer"), bool) or not display:
+            errors.append(f"required reviewer {rid} could not be resolved (identity, group flag or name "
+                          "missing)")
             continue
-        display = _strip_project(str(ident.get("providerDisplayName") or ident.get("customDisplayName") or ""))
-        if ident.get("isContainer") and is_template_token(display, settings.repo_template):
+        if ident["isContainer"] and is_template_token(display, settings.repo_template):
             refs.append({"group": swap_template(display, settings.repo_template, client)})
-        else:
-            refs.append({"keep": rid})
-            kept.append(display or str(rid))
-            if mentions_template(display, settings.repo_template):
-                near.append(f"{label}: not treated as the template's: {display}")
-    warnings = near + [f"{label}: required reviewers kept as-is (shared groups or users): {', '.join(kept)}"] if kept else []
-    return refs, warnings
+            continue
+        if mentions_template(display, settings.repo_template):
+            warnings.append(f"{label}: not treated as the template's: {display}")
+            errors.append(f"required reviewer {display!r} mentions the template code but is not the "
+                          "template's; rename it or remove it from the template policy")
+            continue
+        refs.append({"keep": rid})
+        kept.append(display)
+    if kept:
+        warnings.append(f"{label}: required reviewers kept as-is (shared groups or users): {', '.join(kept)}")
+    error = f"{label} not planned: " + "; ".join(errors) if errors else ""
+    return refs, warnings, error
 
 
 def _load_template(ado: Any, settings: Settings, client: str) -> _Template:
@@ -384,8 +442,11 @@ def _load_template(ado: Any, settings: Settings, client: str) -> _Template:
             tp.build, w = _build_ref(ado, settings, tpl_repo_id, client, s.pop(_BUILD_KEY), label)
             tp.warnings += w
         if isinstance(s.get(_REVIEWERS_KEY), list):
-            tp.reviewers, w = _reviewer_refs(settings, client, s.pop(_REVIEWERS_KEY), idents, label)
+            tp.reviewers, w, tp.error = _reviewer_refs(settings, client, s.pop(_REVIEWERS_KEY), idents, label)
             tp.warnings += w
+        for k in _LABEL_KEYS:
+            if isinstance(s.get(k), str) and is_template_token(s[k], settings.repo_template):
+                s[k] = swap_template(s[k], settings.repo_template, client)
         mentioned = sorted(k for k, v in s.items() if _template_mentions(v, settings.repo_template))
         if mentioned:
             tp.warnings.append(f"{label}: setting(s) {', '.join(mentioned)} mention the template code; "
@@ -413,12 +474,22 @@ class _Deps:
         return out
 
 
-def _find_ci(ado: Any, name: str) -> Optional[int]:
+def _find_ci(ado: Any, name: str, repo_id: Optional[str]) -> Optional[int]:
+    """Id of the client CI definition named ``name``; None when it does not exist yet
+    (or the client repo does not, so it cannot be checked). Raises ValueError when it
+    does not build the client repo (``repository.id``, read from the full definition)."""
     found = ado.get_paged(f"{ado.core}/build/definitions", {"name": name})
     matches = [d for d in found if isinstance(d, dict) and str(d.get("name", "")).lower() == name.lower()]
     if len(matches) > 1:
         raise ValueError(f"{len(matches)} CI build definitions are named {name}; fix that first")
-    return matches[0].get("id") if matches else None
+    if not matches or not repo_id:
+        return None
+    full = ado.get_json(f"{ado.core}/build/definitions/{seg(matches[0].get('id'))}")
+    built = str(((full.get("repository") or {}).get("id")) or "").lower()
+    if built != str(repo_id).lower():
+        raise ValueError(f"CI definition {name} ({full.get('id')}) does not build the client repo; "
+                         "fix it first (build validation would run the wrong pipeline)")
+    return full.get("id")
 
 
 def _find_groups(ado: Any, names: List[str]) -> Dict[str, Optional[str]]:
@@ -457,7 +528,7 @@ def _resolve(ado: Any, repo_name: str, tpl: _Template) -> _Deps:
     deps = _Deps(repo_id=str(repo["id"]) if repo else None)
     needs = [n for p in tpl.policies for n in p.needs()]
     for name in sorted({n for k, n in needs if k == "ci"}):
-        deps.ci[name] = _find_ci(ado, name)
+        deps.ci[name] = _find_ci(ado, name, deps.repo_id)
     deps.groups = _find_groups(ado, sorted({n for k, n in needs if k == "group"}))
     return deps
 
@@ -486,6 +557,15 @@ class _Outcome:
     error: str = ""
 
 
+def _candidate(c: Mapping[str, Any], repo_id: str) -> bool:
+    """A client policy that this plan may claim: live, not enterprise-managed, and
+    every scope entry on the client repo."""
+    scope = (c.get("settings") or {}).get(_SCOPE_KEY) or []
+    return (not c.get("isDeleted") and not c.get("isEnterpriseManaged") and bool(scope)
+            and all(isinstance(s, Mapping) and str(s.get("repositoryId") or "").lower() == str(repo_id).lower()
+                    for s in scope))
+
+
 def _match(tpl: _Template, deps: _Deps, repo_name: str,
            client_policies: List[Dict[str, Any]]) -> Tuple[Dict[str, _Outcome], List[Dict[str, Any]]]:
     """One outcome per template policy id (matched over the whole set) and the
@@ -494,16 +574,17 @@ def _match(tpl: _Template, deps: _Deps, repo_name: str,
     desired: Dict[str, Dict[str, Any]] = {}
     for tp in tpl.policies:
         miss = deps.missing(repo_name, tp)
-        if miss:
+        if tp.error:
+            outcomes[str(tp.id)] = _Outcome("error", error=tp.error)
+        elif miss:
             outcomes[str(tp.id)] = _Outcome("pending", needs=miss)
         else:
             desired[str(tp.id)] = _desired(tp, deps)
-    cands = [c for c in client_policies if not c.get("isDeleted")]
+    cands = [c for c in client_policies if deps.repo_id and _candidate(c, deps.repo_id)]
     free = list(range(len(cands)))
     # 1. exact matches
     for tid, body in desired.items():
-        want = _comparable(body)
-        hit = next((i for i in free if _comparable(cands[i]) == want), None)
+        hit = next((i for i in free if _matches(cands[i], body)), None)
         if hit is not None:
             free.remove(hit)
             outcomes[tid] = _Outcome("unchanged", body, cands[hit])
@@ -512,18 +593,6 @@ def _match(tpl: _Template, deps: _Deps, repo_name: str,
     for key in dict.fromkeys(_identity_key(desired[t]) for t in left):
         ts = [t for t in left if _identity_key(desired[t]) == key]
         cs = [i for i in free if _identity_key(cands[i]) == key]
-        for t in list(ts):     # tiebreak: reviewers + file patterns, unique on both sides
-            sk = _secondary_key(desired[t])
-            if sk is None:
-                continue
-            tsame = [x for x in ts if _secondary_key(desired[x]) == sk]
-            csame = [i for i in cs if _secondary_key(cands[i]) == sk]
-            if len(tsame) == 1 and len(csame) == 1:
-                ts.remove(t)
-                cs.remove(csame[0])
-                free.remove(csame[0])
-                outcomes[t] = _Outcome("update", desired[t], cands[csame[0]],
-                                       _changes(cands[csame[0]], desired[t]))
         if not cs:
             for t in ts:
                 outcomes[t] = _Outcome("create", desired[t])
@@ -558,8 +627,9 @@ def _step_summary(name: str, tp: _TplPolicy, oc: _Outcome) -> str:
         n = len(oc.changes)
         return _summary(f"update branch policy {where}: {n} change{'s' if n != 1 else ''} "
                         f"({', '.join(oc.changes)})")
-    return _summary(f"create branch policy {where} (pending: needs {', '.join(oc.needs)}, "
-                    "created by an earlier step)")
+    return _summary(f"ensure branch policy {where}: pending, needs {', '.join(oc.needs)} (created by "
+                    "an earlier step); create or no change is decided at apply, an existing different "
+                    "policy needs a new plan")
 
 
 @dataclass
@@ -570,6 +640,7 @@ class _Built:
     skipped: List[Dict[str, Any]]
     extra: List[Dict[str, Any]]
     warnings: List[str]
+    step_errors: Dict[str, List[str]] = field(default_factory=dict)
 
 
 def _build(ado: Any, settings: Settings, client: str) -> _Built:
@@ -591,16 +662,23 @@ def _build(ado: Any, settings: Settings, client: str) -> _Built:
     steps: List[Step] = []
     unchanged: List[str] = []
     pending: Dict[str, List[str]] = {}
+    step_errors: Dict[str, List[str]] = {}
     for tp in tpl.policies:
         oc = outcomes[str(tp.id)]
         if oc.action == "unchanged":
             unchanged.append(tp.label)
+            continue
+        if oc.action == "error":
+            step_errors.setdefault(f"{tp.label} (template policy {tp.id})", []).append(scrub(oc.error))
             continue
         params: Dict[str, Any] = {**base, "template_policy_id": tp.id, "policy_type": tp.type_id,
                                   "policy_name": tp.type_name, "policy_hash": tp.hash,
                                   "planned_action": oc.action}
         if oc.changes:
             params["changes"] = oc.changes
+        if oc.action == "update":
+            params["client_policy_id"] = (oc.current or {}).get("id")
+            params["client_policy_hash"] = _client_hash(oc.current or {})
         if oc.needs:
             params["pending"] = oc.needs
             pending[str(len(steps) + 1)] = oc.needs
@@ -610,7 +688,7 @@ def _build(ado: Any, settings: Settings, client: str) -> _Built:
         tpl.warnings.append(f"{name} has {len(extra)} branch polic{'ies' if len(extra) != 1 else 'y'} on "
                             f"{BRANCH} that the template does not have; left alone: "
                             + ", ".join(f"{e['type']} {e['id']}" for e in extra))
-    return _Built(steps, unchanged, pending, tpl.skipped, extra, tpl.warnings)
+    return _Built(steps, unchanged, pending, tpl.skipped, extra, tpl.warnings, step_errors)
 
 
 def steps_policy_apply(ado: Any, settings: Settings, client: str) -> List[Step]:
@@ -637,7 +715,7 @@ def plan_policy_apply(ado: Any, settings: Settings, client: str) -> Tuple[Plan, 
         "warnings": {name: [scrub(w) for w in b.warnings]} if b.warnings else {},
         "unchanged": [f"{name}: {u}" for u in b.unchanged],
         "skipped": b.skipped,
-        "step_errors": {},
+        "step_errors": b.step_errors,
         "route": ROUTE,
     }
     return plan, result
@@ -684,7 +762,7 @@ class PolicyEnsurer:
         an error."""
         self._verify(step)
         _tpl, _tp, oc = self._evaluate(step, ado)
-        if oc.action == "ambiguous":
+        if oc.action in ("ambiguous", "error"):
             raise ValueError(oc.error)
         if oc.action == "pending":
             return Pending(f"needs {', '.join(oc.needs)} (created by an earlier step)")
@@ -702,10 +780,18 @@ class PolicyEnsurer:
         if oc.action == "pending":
             raise ValueError(f"{step.target}: pending: needs {', '.join(oc.needs)} "
                              "(created by an earlier step); nothing was written")
-        if oc.action == "ambiguous":
+        if oc.action in ("ambiguous", "error"):
             raise ValueError(oc.error)
+        planned = p["planned_action"]
+        if oc.action != planned and oc.action not in _ALLOWED_LIVE.get(planned, ()):
+            raise ValueError(f"{step.target}: the plan said {planned}, Azure DevOps now needs "
+                             f"{oc.action}; {CLIENT_CHANGED}")
         if oc.action == "unchanged":
             return {"id": (oc.current or {}).get("id"), "action": "unchanged"}
+        if oc.action == "update" and (
+                p.get("client_policy_hash") != _client_hash(oc.current or {})
+                or str(p.get("client_policy_id")) != str((oc.current or {}).get("id"))):
+            raise ValueError(f"{step.target}: {CLIENT_CHANGED}")
         body = oc.desired or {}
         scope_repos = {str(sc.get("repositoryId")).lower() for sc in body["settings"][_SCOPE_KEY]}
         if scope_repos == {tpl.repo_id.lower()} or tpl.repo_id.lower() in scope_repos:

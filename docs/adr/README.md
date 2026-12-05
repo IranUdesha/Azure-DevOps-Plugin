@@ -23,6 +23,7 @@ Each record explains one decision: its context, what was chosen, the alternative
 | [ADR-0015](0015-saved-plans-and-write-guard.md) | Save release plans as inputs and a hash, and guard writes by target | Accepted |
 | [ADR-0016](0016-sync-scope-approval-modes-and-cli-guard.md) | What sync replaces, approval modes, and how the CLI applies the write guard | Accepted |
 | [ADR-0017](0017-plugin-settings-from-user-config.md) | Take the plugin's settings from Claude Code plugin userConfig (supersedes ADR-0014 in part) | Accepted |
+| [ADR-0018](0018-template-driven-provisioning.md) | Provision clients from the live PHR-ABC template for now (Phase 4a); one write guard and registry for every step kind (supersedes ADR-0016 in part; temporary exception to ADR-0012) | Accepted |
 
 ## Pinned for later (not yet decided)
 

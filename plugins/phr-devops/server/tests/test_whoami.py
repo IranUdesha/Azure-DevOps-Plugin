@@ -86,14 +86,14 @@ class FakeAdo:
         raise AssertionError(f"whoami must not call ado.{name}")
 
 
-SETTINGS = Settings(org=ORG, project=PROJECT, template="PHR-ABC")
+SETTINGS = Settings(org=ORG, project=PROJECT, release_template="PHR-ABC", repo_template="PHR-ABC")
 
 
 def test_all_ok():
     ado = FakeAdo()
     out = service.whoami(ado, SETTINGS)
     json.dumps(out)
-    assert out["org"] == ORG and out["project"] == PROJECT and out["template"] == "PHR-ABC"
+    assert out["org"] == ORG and out["project"] == PROJECT and out["release_template"] == "PHR-ABC"
     assert out["project_id"] == PROJECT_ID
     assert out["user"] == {"status": "ok", "id": USER_ID, "name": "Dev Example",
                            "account": "dev@example.com"}
@@ -140,7 +140,7 @@ def test_project_name_is_url_quoted():
     resp = _ok_responses()
     resp[f"{ORG_API}/projects/My%20Project"] = resp.pop(URLS["project"])
     ado.responses = resp
-    out = service.whoami(ado, Settings(org=ORG, project="My Project", template="PHR-ABC"))
+    out = service.whoami(ado, Settings(org=ORG, project="My Project", release_template="PHR-ABC", repo_template="PHR-ABC"))
     assert out["scopes"]["project"]["status"] == "ok"
 
 
@@ -275,7 +275,7 @@ def test_check_connection_does_not_change_whoami_output():
     before = service.whoami(ado, SETTINGS)
     service.check_connection(FakeAdo(), SETTINGS)
     assert service.whoami(FakeAdo(), SETTINGS) == before
-    assert set(before) == {"org", "project", "template", "project_id", "user", "scopes"}
+    assert set(before) == {"org", "project", "release_template", "repo_template", "project_id", "user", "scopes"}
 
 
 def test_check_connection_missing_scope():

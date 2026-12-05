@@ -15,4 +15,5 @@ def _isolated_env(monkeypatch, tmp_path):
     # The target has no built-in defaults; tests get fixed, fake values.
     monkeypatch.setenv("ADO_ORG", "test-org")
     monkeypatch.setenv("ADO_PROJECT", "Test Project")
-    monkeypatch.setenv("PHR_TEMPLATE", "PHR-ABC")
+    monkeypatch.setenv("PHR_RELEASE_TEMPLATE", "PHR-ABC")
+    monkeypatch.setenv("PHR_REPO_TEMPLATE", "PHR-ABC")

@@ -53,7 +53,7 @@ def _cfg():
 
 
 def test_create_then_sync_roundtrip(tmp_path, capsys):
-    settings = Settings(org="test-org", project="Test Project", template="PHR-ABC", home=tmp_path / "home")
+    settings = Settings(org="test-org", project="Test Project", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "home")
     ado = FakeAdo()
     cfg = _cfg()
 
@@ -86,7 +86,7 @@ def test_create_then_sync_roundtrip(tmp_path, capsys):
 
 
 def test_sync_refuses_template_itself(tmp_path):
-    settings = Settings(org="test-org", project="Test Project", template="PHR-ABC", home=tmp_path / "home")
+    settings = Settings(org="test-org", project="Test Project", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "home")
     cfg = _cfg()
     cfg.name = "PHR-ABC"
     assert not service.plan_sync(FakeAdo(), settings, cfg).ok

@@ -32,7 +32,7 @@ def _section(fn: Callable[[], Dict[str, Any]], name: str, warnings: List[str]) -
 
 
 def inspect_client(ado: Any, settings: Any, client: str) -> Dict[str, Any]:
-    """Facts about a client plus the release diff against the template. No pass/fail."""
+    """Facts about a client plus the release diff against the release template. No pass/fail."""
     name = client_name(client)  # ValueError for an invalid client: nothing to inspect
     warnings: List[str] = []
     out: Dict[str, Any] = {"client": name, "standards": STANDARDS_NOTE}
@@ -42,6 +42,6 @@ def inspect_client(ado: Any, settings: Any, client: str) -> Dict[str, Any]:
     out["groups"] = _section(lambda: security.show_groups(ado, name), "groups", warnings)
     out["release"] = _section(lambda: release.show_definition(ado, name), "release", warnings)
     out["release_diff"] = _section(
-        lambda: release.diff_definition(ado, name, settings.template), "release_diff", warnings)
+        lambda: release.diff_definition(ado, name, settings.release_template), "release_diff", warnings)
     out["warnings"] = warnings
     return out

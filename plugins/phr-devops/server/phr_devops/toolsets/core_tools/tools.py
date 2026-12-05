@@ -8,35 +8,49 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any, Dict, List
 
+from ...core.guard import guard_plan
 from ...core.plans import PlanStore, mask_secret_keys
 from ...core.redact import scrub
-from ...mcp_support import READ_ONLY, WRITE, MCPServer, ToolError, get_ado, get_settings, run_tool
+from ...mcp_support import READ_ONLY, WRITE, MCPServer, ToolError, cap_lists, get_ado, get_settings, run_tool
 from ..release import plans as release_plans
 from . import service
 
 CONFIRM_MESSAGE = "confirm must repeat the plan id after the user explicitly approved this plan"
+# Step params some kinds keep to explain the step; plan_show lifts them next to the summary.
+SHOWN_PARAMS = ("changes", "pending", "planned_action")
+WARNINGS_NOTE = ("Warnings and review lists are returned when the plan is made; they are not saved "
+                 "in the plan file. Make the plan again to see them.")
+# Apply result fields worth showing, whatever the step kind (ids, names, flags; never bodies).
+RESULT_FIELDS = ("id", "revision", "backup", "name", "path", "created", "action", "group",
+                 "definition_id", "authorized", "entries_set", "commitId", "branch",
+                 "tree_matches_template", "warning")
 
 
 def _show_plan(settings, plan_id: str) -> Dict[str, Any]:
-    """The saved plan without input values (``params.inputs`` may hold variable values)."""
+    """The saved plan without input values (``params.inputs`` may hold variable values).
+    Works for every step kind: ``changes``, ``pending`` and ``planned_action`` params are
+    shown next to the summary; long lists are cut (``truncated``)."""
     plan = PlanStore(settings.plans_dir).load(plan_id)
     steps: List[Dict[str, Any]] = []
     for st in plan.steps:
         params = {k: v for k, v in st.params.items() if k != "inputs"}
-        steps.append({"id": st.id, "kind": st.kind, "target": st.target, "summary": scrub(st.summary),
-                      "permission": st.permission, "params": mask_secret_keys(params)})
-    return {"plan_id": plan.id, "title": plan.title, "created": plan.created, "route": plan.route,
-            "route_reason": plan.route_reason, "steps": steps, "text": scrub(plan.render_text(), cap=20000)}
+        entry: Dict[str, Any] = {"id": st.id, "kind": st.kind, "target": st.target,
+                                 "summary": scrub(st.summary), "permission": st.permission}
+        for k in SHOWN_PARAMS:
+            if params.get(k):
+                entry[k] = mask_secret_keys(params[k])
+        entry["params"] = mask_secret_keys(params)
+        steps.append(entry)
+    out = {"plan_id": plan.id, "title": plan.title, "created": plan.created, "route": plan.route,
+           "route_reason": plan.route_reason, "steps": steps, "text": scrub(plan.render_text(), cap=20000),
+           "note": WARNINGS_NOTE}
+    return cap_lists(out)
 
 
 def _preflight(settings, plan_id: str):
     """Load the plan and refuse it whole when any step target fails the write guard."""
     plan = PlanStore(settings.plans_dir).load(plan_id)
-    for st in plan.steps:
-        try:
-            release_plans._guard(settings, st.target)
-        except PermissionError as e:
-            raise PermissionError(f"{e}; nothing was applied") from None
+    guard_plan(plan, settings)
     return plan
 
 
@@ -54,7 +68,8 @@ def _apply(ado, settings, plan_id: str, continue_on_error: bool) -> Dict[str, An
                  "detail": scrub(str(r.get("detail") or ""))}
         if res.get("backup"):
             backups.append(str(res["backup"]))
-        entry.update({k: res[k] for k in ("id", "revision", "backup") if k in res})
+        entry.update({k: (scrub(v) if isinstance(v, str) else v) for k, v in res.items()
+                      if k in RESULT_FIELDS and (v is None or isinstance(v, (str, int, float, bool)))})
         steps.append(entry)
     counts = dict(Counter(e["status"] for e in steps))
     return {"plan_id": plan_id, "title": plan.title, "counts": counts, "steps": steps,
@@ -69,7 +84,7 @@ def register(mcp: MCPServer) -> None:
     def whoami() -> Dict[str, Any]:
         """Show who the Azure DevOps PAT belongs to and which scopes it has (read-only).
 
-        Returns the org, project and template names, the authenticated user, and one
+        Returns the org, project, release template and repo template names, the authenticated user, and one
         result per scope probe (code, build, release, graph, identity, project,
         deployment_groups, permission_evaluation): ok, missing (401/203/403), error or
         skipped. permission_evaluation also reports create_repository (true/false),
@@ -103,9 +118,12 @@ def register(mcp: MCPServer) -> None:
     def plan_show(plan_id: str) -> Dict[str, Any]:
         """Show a saved plan (local file only). This tool changes nothing.
 
-        Returns the title, the steps (target, summary, required permission) and the
-        plan as text. Input values are left out and secrets are never shown: secrets
-        are never accepted as values in a plan.
+        Works for every plan kind (release, repo, groups, permissions, CI, policies).
+        Returns the title, the steps (target, summary, required permission, params and,
+        when a step has them, its changes, pending dependency and planned action) and the
+        plan as text. Warnings are not saved in plans: make the plan again to see them.
+        Input values are left out and secrets are never shown: secrets are
+        never accepted as values in a plan.
         """
         s = get_settings()
         return run_tool(_show_plan, s, plan_id)
@@ -116,13 +134,17 @@ def register(mcp: MCPServer) -> None:
 
         Only call it after the user explicitly approved this exact plan id in the
         conversation; never on your own initiative and never for a plan the user has
-        not seen. ``confirm`` must repeat ``plan_id``. Every target must be in
-        PHR_WRITE_TARGETS (default PHR-ZZTEST), or nothing is applied. Each step is
-        re-checked against live Azure DevOps and aborted (never forced) when anything
-        changed since the plan was made; a definition is backed up before every
-        overwrite. Stops at the first failed step unless ``continue_on_error``.
-        Returns each step's status (changed, unchanged, failed, skipped) and detail,
-        and the backup paths. Secrets are never accepted as values or shown.
+        not seen. ``confirm`` must repeat ``plan_id``. It applies any saved plan:
+        release, repo, groups, permissions, CI or policies. Every target must be in
+        PHR_WRITE_TARGETS (default PHR-ZZTEST) and never a template, or nothing is
+        applied. Each step is re-checked against live Azure DevOps and aborted (never
+        forced) when anything changed since the plan was made ("create a new plan"); a
+        release definition is backed up before every overwrite (other kinds have no
+        backup). A step whose dependency an earlier step or plan creates (e.g. the repo)
+        fails if that is still missing. Stops at the first failed step unless
+        ``continue_on_error``. Returns each step's status (changed, unchanged, failed,
+        skipped) and detail, and the backup paths. Secrets are never accepted as values
+        or shown.
         """
         if confirm != plan_id:
             raise ToolError(CONFIRM_MESSAGE)

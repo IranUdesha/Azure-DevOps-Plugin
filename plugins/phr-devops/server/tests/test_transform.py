@@ -28,7 +28,7 @@ def cfg(**kw):
 
 
 def ctx(**kw):
-    c = Context(template_name="PHR-ABC", project_id="proj-guid", ci_definition_id=999,
+    c = Context(release_template_name="PHR-ABC", project_id="proj-guid", ci_definition_id=999,
                 ci_definition_name="PHR-HNBA")
     for k, v in kw.items():
         setattr(c, k, v)
@@ -86,7 +86,7 @@ def test_sync_and_update_send_null_for_unset_secrets(template):
 
 def test_create_warns_inherited_template_values(template):
     plan = render(template, cfg(), ctx(), "create")
-    inherited = [w for w in plan.warnings if w.startswith("inherited from template")]
+    inherited = [w for w in plan.warnings if w.startswith("inherited from release template")]
     assert inherited and "db_server_ip" in inherited[0]
 
 
@@ -162,7 +162,7 @@ def test_create_no_machine_tag_warning_when_all_server_names_given(template):
 
 def test_create_warns_when_deployment_group_is_the_templates(template):
     plan = render(template, cfg(), ctx(deployment_group_id=470), "create")
-    assert any("deployment group 470 is the template's (PHR-ABC)" in w for w in plan.warnings)
+    assert any("deployment group 470 is the release template's (PHR-ABC)" in w for w in plan.warnings)
 
 
 def test_unknown_stage_in_approvals_is_error(template):

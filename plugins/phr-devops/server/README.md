@@ -1,6 +1,10 @@
 # phr-devops server
 
-Python MCP server and CLI for the `phr-devops` plugin. The MCP server plans and applies changes to the **PHR classic release pipelines** in Azure DevOps (create, update, bulk sync, rollback), using a template release definition (PHR-ABC at PeoplesHR). The CLI lists, shows, and applies or rolls back saved plans. The organization, project, template and PAT come from the plugin's options, entered in Claude Code when the plugin is enabled (ADR-0017); the CLI reads the same values from environment variables. The Python code has no built-in defaults.
+Python MCP server and CLI for the `phr-devops` plugin. The MCP server plans and applies changes to PHR clients in Azure DevOps:
+- the **classic release pipelines** (create, update, bulk sync, rollback), copied from a release template: a template release definition (PHR-ABC at PeoplesHR);
+- **provisioning a new client** (repo, security groups, repo permissions, CI definition, branch policies), copied from a repo template (PHR-ABC for now, later PHR-TEMPLATE; ADR-0018).
+
+The CLI lists, shows, and applies or rolls back saved plans. The organization, project, release template, repo template and PAT come from the plugin's options, entered in Claude Code when the plugin is enabled (ADR-0017); the CLI reads the same values from environment variables. The Python code has no built-in defaults.
 
 Created by Iran Udesha, Senior DevOps Engineer.
 
@@ -13,7 +17,7 @@ Created by Iran Udesha, Senior DevOps Engineer.
 
 ## MCP server
 
-`phr-devops-mcp` is a stdio MCP server that the plugin's `.mcp.json` starts with `uv`. It gives Claude Code 16 tools for the PRODUCTION Azure DevOps organization and project set in the plugin's options. Fifteen are read-only or only save a plan; `apply` is the one tool that writes. Clients may be named `RIL`, `ril` or `PHR-RIL`.
+`phr-devops-mcp` is a stdio MCP server that the plugin's `.mcp.json` starts with `uv`. It gives Claude Code 21 tools for the PRODUCTION Azure DevOps organization and project set in the plugin's options. Twenty are read-only or only save a plan; `apply` is the one tool that writes. Clients may be named `RIL`, `ril` or `PHR-RIL`.
 
 | Tool | What it does |
 |---|---|
@@ -21,33 +25,99 @@ Created by Iran Udesha, Senior DevOps Engineer.
 | `check_connection` | Checks the connection and PAT: OK or FAILED, with the missing PAT scope and a one-line fix per problem. |
 | `release_list` | Lists classic release pipelines, optionally filtered by name. |
 | `release_show` | Summarises a release pipeline (artifact, triggers, stages, approvals, variables), secrets masked. |
-| `release_diff` | Diffs a client's release pipeline against the template (structure only, no values). |
+| `release_diff` | Diffs a client's release pipeline against the release template (structure only, no values). |
 | `repo_show` | Shows a client repo: default branch, size, branches, whether `main` exists. |
 | `ci_show` | Shows a client's CI pipeline: triggers, variables (names only) and permissions. |
 | `policy_show` | Shows the branch policies on a client repo's branch (default `main`). |
 | `group_show` | Shows the client's security groups and members. |
 | `client_inspect` | Runs the repo, CI, policy, group, release and release-diff checks in one call. Reports facts, no pass/fail. |
-| `release_plan_create` | Plans a new client release pipeline from the template. Secrets are passed as names only and are created empty. |
-| `release_plan_sync` | Plans pushing the template structure to one, several or all clients. Keeps each client's CI definition, trigger branch and secret names. |
+| `release_plan_create` | Plans a new client release pipeline from the release template. Secrets are passed as names only and are created empty. |
+| `release_plan_sync` | Plans pushing the release template structure to one, several or all clients. Keeps each client's CI definition, trigger branch and secret names. |
 | `release_plan_update` | Plans a change to a client's own values: variables, secret names, approvals, branch, deployment group. |
 | `release_plan_rollback` | Plans a restore from a backup (default: the latest). Lists the available backups. |
+| `repo_plan_create` | Plans the client repo `PHR-<CODE>` and its seed: the repo template's default branch as one fresh commit. Lists the files that mention the template code. |
+| `group_plan_create` | Plans the client's security groups: the repo template's client-specific groups, renamed and created empty. |
+| `permissions_plan_apply` | Plans the client repo's permissions, copied from the repo template's repo permissions with client groups swapped in. |
+| `ci_plan_create` | Plans the client CI definition in `\PHR-<CODE>`, cloned from the repo template's, and its authorization to check out `PHR-Pipelines`. |
+| `policy_plan_apply` | Plans the branch policies on the client repo's `main`, copied from the repo template's. |
 | `plan_show` | Shows a saved plan: steps, summaries and masked parameters. |
 | `apply` | Applies a saved plan. The only write tool. |
 
 ### Plan and apply
 
-1. Ask for a `release_plan_*` tool. It saves a plan in `~/.phr-devops/plans/` and returns the plan id and a one-line summary per step (names only, never values). It changes nothing.
-2. Review the plan with `plan_show`. Warnings and clients with nothing to change are listed with it.
+1. Ask for a plan tool (`release_plan_*`, or a provisioning plan tool: see "Provisioning a new client"). It saves a plan in `~/.phr-devops/plans/` and returns the plan id and a one-line summary per step (names only, never values). It changes nothing.
+2. Review the plan in the plan tool's own result: its warnings, errors and per-step state are shown there. `plan_show` shows the saved steps (summary, changes, pending) but **not** the warnings, which are not saved in the plan file; to see them again, make the plan again.
 3. Call `apply` with `plan_id` and `confirm` set to the same plan id. Claude must ask you first and must not apply a plan you did not approve. A wrong `confirm` stops the call before any file or Azure DevOps access.
-4. `apply` re-renders each step and refuses it as stale if the target or template changed since the plan. A create then POSTs the new definition (there is nothing to back up, so no backup is made). A sync, update or rollback saves a backup of the current definition and then PUTs. A 409 revision conflict fails that step and is never forced. Pass `continue_on_error` to carry on after a failed step in a bulk run.
+4. `apply` re-renders each step and refuses it as stale if the target or release template changed since the plan. A create then POSTs the new definition (there is nothing to back up, so no backup is made). A sync, update or rollback saves a backup of the current definition and then PUTs. A 409 revision conflict fails that step and is never forced. Pass `continue_on_error` to carry on after a failed step in a bulk run. Provisioning steps follow the same pattern; their checks are described under "Provisioning a new client".
 
 The result lists each step as `changed`, `unchanged`, `failed` or `skipped`, with the backup paths and the audit log folder. Re-running a finished plan changes nothing. See ADR-0015.
 
 ### Write guard (`PHR_WRITE_TARGETS`)
 
-`PHR_WRITE_TARGETS` is an optional comma-separated list of client names that may be written, for example `PHR-ZZTEST,PHR-ABCD`. It defaults to `PHR-ZZTEST`. The template is never writable. Planning refuses a target that is not listed. The MCP `apply` tool refuses the whole plan, before any step runs, if any step targets a client that is not listed. The CLI `apply` has no such up-front check: it guards each step as it runs (see "CLI commands"). Neither writes a disallowed target. With `release_plan_sync` and `all_clients`, clients that are not listed appear under `step_errors`.
+`PHR_WRITE_TARGETS` is an optional comma-separated list of client names that may be written, for example `PHR-ZZTEST,PHR-ABCD`. It defaults to `PHR-ZZTEST`. The release template (`PHR_RELEASE_TEMPLATE`) and the repo template (`PHR_REPO_TEMPLATE`) are never writable. Planning refuses a target that is not listed. Every step names its client in `params.target`; the MCP `apply` tool and the CLI `apply` both refuse the whole plan, before any step runs, if any step's target is refused, and each step is guarded again right before it writes (ADR-0018). A plan saved by an earlier version, without `target`, is refused: create a new plan. With `release_plan_sync` and `all_clients`, clients that are not listed appear under `step_errors`.
 
 Tools return compact summaries because Claude Code limits MCP output to 25,000 tokens by default (`MAX_MCP_OUTPUT_TOKENS`). The `full` flag on the show tools returns the whole JSON, with secrets masked.
+
+### Provisioning a new client
+
+Six plan tools build a client from the templates (ADR-0018). Each one reads the live template, swaps the template code for the client code, and saves a plan. Nothing is written until you `apply` that plan.
+
+| Order | Tool | Creates | Copied from the template |
+|---|---|---|---|
+| 1 | `repo_plan_create` | repo `PHR-<CODE>`, then its seed commit | the repo template's default branch, as one fresh initial commit |
+| 2 | `group_plan_create` | the client's security groups | every project group whose name holds the template code as a token (`PHR-ABC Developers` → `PHR-RIL Developers`), with its description |
+| 3 | `permissions_plan_apply` | the client repo's explicit permissions | the template repo's explicit ACEs; client-specific groups are swapped for the client's, other identities are kept as they are |
+| 4 | `ci_plan_create` | folder `\PHR-<CODE>`, the CI definition, its authorization to check out `PHR-Pipelines` | the template CI definition: YAML path, pool/queue, triggers, tags, variables, variable groups; repo, name and folder point at the client |
+| 5 | `policy_plan_apply` | the branch policies on the client repo's `main` | every policy on the template repo's `main`; the repo, the build-validation definition (template CI → client CI) and client-specific reviewer groups are remapped |
+| 6 | `release_plan_create` | the client's release pipeline | the release template (`PHR_RELEASE_TEMPLATE`); see "What each plan does" |
+
+The template for steps 1–5 is `PHR_REPO_TEMPLATE` (plugin option `phr_repo_template`, default `PHR-ABC`).
+
+**Order matters.** Run them as repo → groups → permissions → CI → policies → release. CI comes before policies, because the build-validation policy points at the client's CI definition.
+- A step that needs something an earlier step creates (the repo, a group, the CI definition) shows as `pending: needs ... (created by an earlier step)`.
+- Apply the earlier plan first. The pending step looks the resource up by name when it runs, so a plan made before the dependency existed still works once it does.
+- If the dependency is still missing at apply, that step fails and writes nothing.
+
+**Never copied:**
+- **Group members.** Groups are created empty; members are never copied or passed.
+- **Secret values.** CI secret variables are created with no value (`null`). Set them in Azure DevOps afterwards.
+- **History.** The repo gets one fresh commit, "Initial commit from template <repo template>", with no template history.
+- Also not copied: Git LFS objects (pointer files only) and the executable bit (`100755` files). The plan warns about both.
+
+**What is left alone:**
+- A repo that already has any ref (branch or tag) is never seeded; the plan says it is unchanged without reading the template.
+- A group that already exists is unchanged; a different description is only a warning.
+- An existing client CI definition is never overwritten; drift is reported by field or variable name.
+- Client policies that are not in the template are reported and left alone. Permission entries for identities the template has no entry for are left alone.
+- If the template repo inherits permissions and the client repo does not, the plan only warns. If the template does not inherit and the client does, the permissions step is blocked: there is no setter for inheritance.
+
+**Safety rules**
+- **Plans only.** The plan tools are read-only: they save a plan and change nothing.
+- **`apply` needs the typed plan id** as `confirm` (see "Plan and apply"), and the write guard checks the whole plan first.
+- **`PHR_WRITE_TARGETS` guard.** Only listed clients may be written (default `PHR-ZZTEST`).
+- **Templates are never writable.** Neither the release template nor the repo template can be a target, even if listed. Each step checks again, on the resolved repo, definition or folder name, right before it writes.
+- **Stale template refused.** Apply re-reads the template. If it changed since the plan (the branch tip, the CI definition's revision or rendering, a policy, a group or the template ACL), the step fails with "template changed: create a new plan".
+- **Client changed refused.** If the client changed since the plan, the step fails with "client changed: create a new plan" or "client permissions changed: create a new plan". Examples: a policy the plan would update was edited; a policy the plan would create now exists; a managed permission entry changed.
+- **Nothing is ever deleted.** No repo, branch, definition, group, member, policy or permission entry is removed. Two writes replace rather than merge:
+  - A policy update is a full PUT of that policy, so a settings key only the client's copy has is dropped. The plan lists it as `(absent)`.
+  - A managed permission entry (an identity the template has an ACE for) is set to the template's allow and deny (`merge: false`). Entries for other identities are never sent.
+- **Pending fails at apply.** A dependency still missing at apply fails that step; nothing is written for it.
+- **POSTs are never retried.** A push that times out or gets a 5xx fails with "the push may have been applied: check repo ... before re-planning".
+
+**Naming rules.** The template code (`ABC` of `PHR-ABC`) is swapped for the client code only as a whole, upper-case token, and `-` is part of a client code:
+- Swapped: `PHR-ABC` → `PHR-RIL`, `PHR-ABC Developers` → `PHR-RIL Developers`, `ABC_DB`, `src/ABC/x`.
+- Not swapped: `ABCD`, `FABC`, `ABC1`, `abc`, and anything where `-` joins the code to more letters or digits:
+  - `PHR-ABC-UK` is another client, not the template;
+  - `PHR-ABC-Developers` is not treated as the template's group.
+- **Near misses** (the code in another case or joined by `-`):
+  - a group with such a name is not copied, with the warning "not treated as the template's: <name>";
+  - a permission entry or a policy reviewer with such a name fails closed: the permissions plan or that policy is refused, because copying it would give another client's group access.
+
+**Limits (repo seed)**
+- At most 50 MB of content, 2,000 files, 25 MB per file, and a 70 MB push body (every file is sent base64-encoded, about a third larger). Over a limit, the plan is refused and gives the actual numbers.
+- Files are copied as-is; nothing is rewritten. The plan lists every file whose path or content mentions the template code (`files_mentioning_template`) for a developer to review after the repo is created. The content scan reads every file the seed accepts (within the limits above), so the list is complete.
+- Symlinks and submodules are refused.
+- The pushed tree is compared with the template's. A mismatch fails the step, unless the template has executable files, which only gives a warning.
 
 ### Installation & first-time setup
 
@@ -63,7 +133,7 @@ Tools return compact summaries because Claude Code limits MCP output to 25,000 t
 3. Fill in the options dialog that Claude Code shows when the plugin is enabled. Keep the defaults (`https://dev.azure.com/PeoplesHR`, `Production-Customizations`, `PHR-ABC`) and paste your PAT (see "PAT scopes"). Never type the PAT into a Claude Code prompt.
 4. Restart Claude Code, then run `/phr-devops:setup`. It explains the PAT and runs `check_connection`.
 
-To re-enter a value later (for example after rotating the PAT): `claude plugin configure phr-devops@phr-devops-plugins` (Claude Code v2.1.285 or later), or `/plugin` → Installed → phr-devops → Configure options; then restart Claude Code. If you set `ADO_*` environment variables for 0.4.0 or earlier, fill in the dialog once: the MCP server no longer reads them.
+To re-enter a value later (for example after rotating the PAT): `claude plugin configure phr-devops@phr-devops-plugins` (Claude Code v2.1.285 or later), or `/plugin` → Installed → phr-devops → Configure options; then restart Claude Code. If you set `ADO_*` environment variables for 0.4.0 or earlier, fill in the dialog once: the MCP server no longer reads them. Upgrading from 0.5.0: the `phr_template` option is now `phr_release_template`, and `phr_repo_template` is new. Re-enter both template options once (both default to `PHR-ABC`).
 
 ### Troubleshooting
 
@@ -76,6 +146,10 @@ Run `check_connection` first; it names the problem and the fix.
 | "PAT is missing a required scope for ... (likely: ...)" (HTTP 403) | The PAT lacks that scope, or you lack the project permission. | Add the named scope to the PAT. If it is already there, ask the DevOps Engineer for the permission. |
 | Wrong organization or project; "ADO_ORG is not a valid Azure DevOps organization" | An option is wrong. | `check_connection` shows the org and project in use (even without a PAT); re-enter the options. |
 | "Missing required environment variable(s): ..." | An option is empty, or left as an unexpanded `${user_config.<key>}` (Claude Code did not substitute it). | Re-enter the options; restart Claude Code. For the CLI, set the environment variables. |
+| "... was renamed to PHR_RELEASE_TEMPLATE" | The release template variable has a new name; the old one is not read. | CLI: set `PHR_RELEASE_TEMPLATE` (and `PHR_REPO_TEMPLATE`). Claude Code: re-enter the plugin options. |
+| "write guard: plan step ... has no target param" | The plan was saved by an earlier version. | Create a new plan. |
+| "template changed: create a new plan" or "client changed: create a new plan" | The template or the client changed after the plan was made. | Create a new plan and read it again. |
+| "dependency missing" or "pending: needs ..." at apply | An earlier provisioning step (repo, groups, CI) has not been applied. | Apply the earlier plans first, in order (see "Provisioning a new client"). |
 
 - **Server missing or "failed" in `/mcp`:** the first start installs the server's dependencies with `uv`, which can exceed the startup timeout. Run `uv sync --frozen` once in `plugins/phr-devops/server`, or raise `MCP_TIMEOUT` (milliseconds).
 - **OneDrive or cross-drive hardlink warning:** `.mcp.json` already sets `UV_LINK_MODE=copy`.
@@ -83,7 +157,7 @@ Run `check_connection` first; it names the problem and the fix.
 
 ## What it is
 
-A CLI, `phr-devops`, and the MCP server for the release-pipeline toolset (`toolsets/release/`), built on a shared `core/` (Azure DevOps client, settings, backups, diff). The same CLI is what the `PHR-Onboarding` pipeline will run in a later phase.
+A CLI, `phr-devops`, and the MCP server for the release-pipeline toolset (`toolsets/release/`) and the provisioning toolsets (`toolsets/{repos,security,pipelines,policies}/`), built on a shared `core/` (Azure DevOps client, settings, write guard, plan/apply engine, backups, diff). The CLI `apply` runs plans of every kind. The same CLI is what the `PHR-Onboarding` pipeline will run in a later phase.
 
 ## Requirements
 
@@ -108,7 +182,7 @@ If the repo is on OneDrive, or the uv cache is on another drive than the repo, u
 
 The Azure DevOps target has **no built-in defaults in the code** (ADR-0014). Where the values come from (ADR-0017):
 
-- **MCP server (Claude Code):** the plugin options. `.mcp.json` passes them to the server as environment variables: `ado_org_url` → `ADO_ORG`, `ado_project` → `ADO_PROJECT`, `phr_template` → `PHR_TEMPLATE`, `ado_pat` → `ADO_PAT`. The defaults are in `plugin.json` and shown in the enable dialog. Your own `ADO_*` and `PHR_TEMPLATE` environment variables are not read by the MCP server. `PHR_DEVOPS_HOME` and `PHR_WRITE_TARGETS` still come from your environment.
+- **MCP server (Claude Code):** the plugin options. `.mcp.json` passes them to the server as environment variables: `ado_org_url` → `ADO_ORG`, `ado_project` → `ADO_PROJECT`, `phr_release_template` → `PHR_RELEASE_TEMPLATE`, `phr_repo_template` → `PHR_REPO_TEMPLATE`, `ado_pat` → `ADO_PAT`. The defaults are in `plugin.json` and shown in the enable dialog. Your own `ADO_*`, `PHR_RELEASE_TEMPLATE` and `PHR_REPO_TEMPLATE` environment variables are not read by the MCP server. `PHR_DEVOPS_HOME` and `PHR_WRITE_TARGETS` still come from your environment.
 - **CLI (and the `PHR-Onboarding` pipeline):** the environment variables below.
 
 A value that is empty, blank or an unexpanded `${...}` counts as unset. A missing value is reported by name: the CLI exits with code 2, and each MCP tool returns the error (the server itself still starts). `ADO_ORG` accepts a name (`PeoplesHR`) or URL (`https://dev.azure.com/PeoplesHR`, `https://PeoplesHR.visualstudio.com`).
@@ -117,7 +191,8 @@ A value that is empty, blank or an unexpanded `${...}` counts as unset. A missin
 |---|---|---|---|
 | `ADO_ORG` | yes | `PeoplesHR` | Azure DevOps organization (name or URL). |
 | `ADO_PROJECT` | yes | `Production-Customizations` | Azure DevOps project. |
-| `PHR_TEMPLATE` | yes | `PHR-ABC` | Template release definition. |
+| `PHR_RELEASE_TEMPLATE` | yes | `PHR-ABC` | Template release definition. Never written. |
+| `PHR_REPO_TEMPLATE` | yes | `PHR-ABC` | Template repository: new client repos, CI, branch policies, groups and permissions are copied from it (later `PHR-TEMPLATE`, ADR-0018). Never written. |
 | `ADO_PAT` | for any Azure DevOps call | your PAT | Azure DevOps personal access token. The only source of the PAT. |
 | `PHR_DEVOPS_HOME` | no (default `~/.phr-devops`) | | Runtime data folder (backups, plans, audit). |
 | `PHR_WRITE_TARGETS` | no (default `PHR-ZZTEST`) | `PHR-ZZTEST` | Comma-separated clients that `apply` may write (ADR-0015). |
@@ -127,13 +202,14 @@ For the CLI, set the non-secret variables persistently, for your user (PowerShel
 ```powershell
 [Environment]::SetEnvironmentVariable('ADO_ORG', 'PeoplesHR', 'User')
 [Environment]::SetEnvironmentVariable('ADO_PROJECT', 'Production-Customizations', 'User')
-[Environment]::SetEnvironmentVariable('PHR_TEMPLATE', 'PHR-ABC', 'User')
+[Environment]::SetEnvironmentVariable('PHR_RELEASE_TEMPLATE', 'PHR-ABC', 'User')
+[Environment]::SetEnvironmentVariable('PHR_REPO_TEMPLATE', 'PHR-ABC', 'User')
 ```
 
 bash (add to `~/.bashrc` or `~/.profile`):
 
 ```bash
-export ADO_ORG=PeoplesHR ADO_PROJECT=Production-Customizations PHR_TEMPLATE=PHR-ABC
+export ADO_ORG=PeoplesHR ADO_PROJECT=Production-Customizations PHR_RELEASE_TEMPLATE=PHR-ABC PHR_REPO_TEMPLATE=PHR-ABC
 ```
 
 Give the CLI the PAT for the current session only, without it landing in your shell history. Never put it in a file or commit it.
@@ -165,7 +241,7 @@ Run as `uv run --frozen phr-devops <command>` from `plugins/phr-devops/server`.
 | `plan-rollback CLIENT [--backup FILE]` | Plans a restore from a backup (default: the latest). Changes nothing. |
 | `apply ID [--yes] [--continue-on-error]` | Applies a saved plan to PRODUCTION. |
 
-Create, update and sync plans are made with the MCP tools; the CLI applies them. `apply` prints the plan and asks you to type the plan id; `--yes` skips that (for CI). It exits 0 when every step is `changed` or `unchanged`, and 1 when any step fails or is skipped. The CLI does not refuse a plan as a whole for a target outside `PHR_WRITE_TARGETS`; it checks each step as it runs. A disallowed step that would change something is reported as `failed` (write guard) and writes nothing; one that is already current is reported as `unchanged`. Steps before it that are allowed are applied. Without `--continue-on-error` the steps after a failed one are `skipped`; with it they run. Neither path writes a disallowed target. A 409 revision conflict fails that step and is never forced.
+Create, update and sync plans are made with the MCP tools; the CLI applies them. `apply` prints the plan and asks you to type the plan id; `--yes` skips that (for CI). It exits 0 when every step is `changed` or `unchanged`, and 1 when any step fails or is skipped. Like the MCP `apply`, the CLI refuses the whole plan (exit 1, nothing applied) if any step's target is refused by the write guard (ADR-0018). Without `--continue-on-error` the steps after a failed one are `skipped`; with it they run. A 409 revision conflict fails that step and is never forced.
 
 Example flow, starting with the test client `PHR-ZZTEST`:
 
@@ -181,7 +257,7 @@ uv run --frozen phr-devops show PHR-ZZTEST
 uv run --frozen phr-devops plan-rollback PHR-ZZTEST
 ```
 
-Read all warnings in the plan first. Check values inherited from the template, including deployment targets and approvals. `release_plan_create` refuses to plan without an explicit `deployment_group`, and warns by name about any machine-tag variable (such as `db_server_name`) that keeps the template's value, because the new pipeline would then deploy to the template's servers. Creating a pipeline is not the same as running a release.
+Read all warnings in the plan first. Check values inherited from the release template, including deployment targets and approvals. `release_plan_create` refuses to plan without an explicit `deployment_group`, and warns by name about any machine-tag variable (such as `db_server_name`) that keeps the release template's value, because the new pipeline would then deploy to the release template's servers. Creating a pipeline is not the same as running a release.
 
 Approvals are given per stage as `{pre, post, mode}`. `mode` is `all` (every approver, any order; the default), `any` (any one approver) or `sequence` (every approver, in the listed order). These match the Azure DevOps "Any order", "Any one user" and "In sequence" options.
 
@@ -189,21 +265,21 @@ Approvals are given per stage as `{pre, post, mode}`. `mode` is `all` (every app
 
 | | create | sync | update |
 |---|---|---|---|
-| Starts from | template | template | the client's current definition |
-| Stages, tasks, artifacts | from template | **from template** | unchanged |
+| Starts from | release template | release template | the client's current definition |
+| Stages, tasks, artifacts | from release template | **from release template** | unchanged |
 | CI definition | from the inputs | kept from the client's live definition | unchanged (not an input) |
 | Trigger branch, secret names | from the inputs | kept from the client's live definition | kept, unless passed |
 | Deployment group | from the inputs (**required**) | kept from the client | kept, unless passed |
-| Release-level variables | template values, plus those passed | client's values; new template variables are added | client's values, plus those passed |
-| Stage-scoped variables | from template | **replaced by the template's** (client-only ones, including stage secrets, are removed) | unchanged |
-| Release-level variable groups | from template | **replaced by the template's** | unchanged |
-| Stage variable groups | from template, unless passed | kept from the client | kept, unless passed |
-| Approvals | from template, unless passed | kept from the client | kept, unless passed |
-| Other stage settings (conditions, options, gates, schedules, retention) | from template | **replaced by the template's** | unchanged |
+| Release-level variables | release template values, plus those passed | client's values; new release template variables are added | client's values, plus those passed |
+| Stage-scoped variables | from release template | **replaced by the release template's** (client-only ones, including stage secrets, are removed) | unchanged |
+| Release-level variable groups | from release template | **replaced by the release template's** | unchanged |
+| Stage variable groups | from release template, unless passed | kept from the client | kept, unless passed |
+| Approvals | from release template, unless passed | kept from the client | kept, unless passed |
+| Other stage settings (conditions, options, gates, schedules, retention) | from release template | **replaced by the release template's** | unchanged |
 | Secrets | created empty | kept; Azure DevOps keeps the stored value | kept |
 | Stage that exists only in the client pipeline | n/a | **blocked** unless `allow_stage_removal` | unchanged |
 
-Secrets are passed as names only. Do not pass credentials as plain variables: plain values are stored in the plan inputs, and values that look like credentials are rejected. A trigger-branch change in the template does not reach clients through sync; use `release_plan_update` with `trigger_branch`.
+Secrets are passed as names only. Do not pass credentials as plain variables: plain values are stored in the plan inputs, and values that look like credentials are rejected. A trigger-branch change in the release template does not reach clients through sync; use `release_plan_update` with `trigger_branch`.
 
 ## Runtime data
 
@@ -217,22 +293,37 @@ Runtime data lives in `~/.phr-devops/` (or `PHR_DEVOPS_HOME`), never inside the 
 
 ## PAT scopes
 
-> **Signed off by the Senior DevOps Engineer on 2026-12-04.** Verified against the Azure DevOps REST API 7.1 docs on 2026-12-04. **Revised on 2026-12-05** to the minimum for today's tools (ADR-0017); not yet re-signed.
+> **Signed off by the Senior DevOps Engineer on 2026-12-04.** Verified against the Azure DevOps REST API 7.1 docs on 2026-12-04. **Revised on 2026-12-05** to the minimum for today's tools, including the provisioning tools (ADR-0017, ADR-0018); not yet re-signed.
 
 Use an organization-scoped PAT (organization `PeoplesHR`) with an expiry as short as practical; the organization's policy sets the maximum. Choose **Custom defined** scopes. Names are as the Azure DevOps token page shows them.
 
-| Scope | Scope id | Needed for | Who |
-|---|---|---|---|
-| Code (Read) | `vso.code` | `repo_show`, `policy_show`, `ci_show`, `client_inspect` | everyone |
-| Build (Read) | `vso.build` | `ci_show` (definitions, pipeline permissions); CI lookup in release plans | everyone |
-| Release (Read) | `vso.release` | `release_list`, `release_show`, `release_diff`, `release_plan_*` | everyone |
-| Project and Team (Read) | `vso.project` | project lookups (`group_show`, `whoami`) | everyone |
-| Identity (Read) | `vso.identity` | approver e-mails to identities | everyone |
-| Graph (Read) | `vso.graph` | security groups and members (`group_show`). Privileged read. | everyone |
-| Deployment Group (Read & manage) | `vso.machinegroup_manage` | deployment group lookups. Microsoft documents no read-only scope: high privilege. | everyone |
-| Release (Read, write & execute) | `vso.release_execute` | `apply` (create, update, sync, rollback release definitions) | only those who apply (DevOps Engineer) |
+**Plan and read scopes (everyone).** Enough for every read tool and every plan tool.
 
-Later phases will also need **Security (Manage)** (`vso.security_manage`, repo permissions), **Build (Read & execute)** (`vso.build_execute`, CI definitions and queueing `PHR-Onboarding`), **Code (Read, write & manage)** and **Graph (Manage)**. Do not add them until those tools exist.
+| Scope | Scope id | Needed for |
+|---|---|---|
+| Code (Read) | `vso.code` | `repo_show`, `policy_show`, `ci_show`, `client_inspect`; reading the template repo, its files and policies in `repo_plan_create` and `policy_plan_apply` |
+| Build (Read) | `vso.build` | `ci_show` (definitions, pipeline permissions); CI lookup in release plans; `ci_plan_create`, `policy_plan_apply` |
+| Release (Read) | `vso.release` | `release_list`, `release_show`, `release_diff`, `release_plan_*` |
+| Graph (Read) | `vso.graph` | security groups and members (`group_show`, `group_plan_create`, `permissions_plan_apply`, `policy_plan_apply`). Privileged read. |
+| Identity (Read) | `vso.identity` | approver e-mails to identities; identities behind ACEs and policy reviewers |
+| Project and Team (Read) | `vso.project` | project lookups (`group_show`, `whoami`, the provisioning plans) |
+| Deployment Group (Read & manage) | `vso.machinegroup_manage` | deployment group lookups. Microsoft documents no read-only scope: high privilege. |
+
+`permissions_plan_apply` reads the template repo's permissions (ACL Query), and Microsoft documents no scope for that call. It may need **Security (Manage)** even to plan, so a developer PAT may get a 403 there. The live check on PHR-ZZTEST answers this.
+
+**Scopes for applying plans (admin-only: only those who apply, the DevOps Engineer).** Leave them out of a developer's PAT.
+
+| Scope | Scope id | Needed for |
+|---|---|---|
+| Code (Read, write & manage) | `vso.code_manage` | `apply` of `repo_plan_create`: creating the repo and pushing the seed commit |
+| Code (Read & write) | `vso.code_write` | `apply` of `policy_plan_apply`: creating and updating branch policies (covered by Code (Read, write & manage)) |
+| Build (Read & execute) | `vso.build_execute` | `apply` of `ci_plan_create`: creating the CI definition and its folder |
+| Pipeline Resources (Use & manage) | `vso.pipelineresources_manage` | `apply` of `ci_plan_create`: authorizing the CI definition to check out `PHR-Pipelines` |
+| Graph (Read & manage) | `vso.graph_manage` | `apply` of `group_plan_create`: creating security groups |
+| Security (Manage) | `vso.security_manage` | `apply` of `permissions_plan_apply`: setting repo permissions |
+| Release (Read, write & execute) | `vso.release_execute` | `apply` of `release_plan_*`: create, update, sync, rollback release definitions |
+
+A 403 on a write names the operation and the scope it most likely needs. The `PHR-Onboarding` pipeline (Phase 7) will also need Build (Read & execute) to queue it.
 
 Not needed: `vso.release_manage` (only adds deleting release artifacts), Full access.
 
@@ -253,7 +344,8 @@ phr_devops/
   core/                     shared by the CLI and the MCP server; no MCP code, no toolset imports
     ado.py                  Azure DevOps REST client (paging, retries, 409 handling, api-versions)
     settings.py             environment-variable settings (org name or URL)
-    naming.py               client names: RIL / ril / PHR-RIL -> PHR-RIL
+    naming.py               client names (RIL / ril / PHR-RIL -> PHR-RIL); swap_template, mentions_template
+    guard.py                the one write guard: guard_target, guard_step, guard_plan (params.target)
     plans.py                plan/apply engine (saved plans, audit log on apply)
     redact.py               secret name/value patterns, message scrubbing, definition masking
     backup.py               backups before every PUT
@@ -261,37 +353,104 @@ phr_devops/
   toolsets/                 each: service.py (pure functions) + tools.py (MCP wrappers)
     core_tools/             whoami, check_connection, plan_show, apply
     release/                release_list, release_show, release_diff, release_plan_* (service, plans, transform)
-    repos/                  repo_show
-    pipelines/              ci_show
-    policies/               policy_show
-    security/               group_show
+    repos/                  repo_show, repo_plan_create (plans.py: ensure_repo, ensure_repo_seed)
+    pipelines/              ci_show, ci_plan_create (plans.py: folder, CI definition, PHR-Pipelines authorization)
+    policies/               policy_show, policy_plan_apply (plans.py: ensure_branch_policy)
+    security/               group_show, group_plan_create, permissions_plan_apply (plans.py: ensure_group, ensure_repo_permissions)
     onboarding/             client_inspect
+    registry.py             combined ensurer registry for apply (every toolset's plans.py)
 tests/                      pytest; fixtures hold no real secrets
 ```
 
 ## Safety rules
 
 - **Production target:** planning changes nothing; only `apply` writes, after the plan id is typed back.
-- **Write guard:** only clients in `PHR_WRITE_TARGETS` (default `PHR-ZZTEST`) can be written; the template never.
-- **Stale plans:** apply re-renders and refuses a step if the target or template revision changed, or a required value is missing.
+- **Write guard:** only clients in `PHR_WRITE_TARGETS` (default `PHR-ZZTEST`) can be written; the release template and the repo template never.
+- **Stale plans:** apply re-renders and refuses a step if the target or release template revision changed, or a required value is missing. Provisioning steps refuse when the repo template or the client changed since the plan (see "Provisioning a new client").
 - **Backups:** the full definition JSON is saved before every PUT. `plan-rollback` plans a restore with the current revision.
 - **Conflicts:** a 409 revision conflict (someone edited the pipeline after the plan) fails that item. It is never forced.
-- **Retries:** GET and PUT retry on 429/5xx. POST is never retried, so a timeout cannot create a duplicate pipeline.
-- **Secrets:** the PAT comes only from `ADO_PAT`. Tokens and secret variable values are masked in output and never committed. Secrets are passed as names only and are created empty.
+- **Retries:** GET and PUT retry on 429/5xx. POST is never retried, so a timeout cannot create a duplicate pipeline, repo, group or push.
+- **Secrets:** the PAT comes only from `ADO_PAT`. Tokens and secret variable values are masked in output and never committed. Secrets are passed as names only and are created empty, in release pipelines and in CI definitions.
+- **Nothing deleted:** no provisioning tool deletes a repo, branch, definition, group, member, policy or permission entry. A policy update can still drop a client-only settings key (see "Provisioning a new client"), and release sync replaces stage variables (see "What sync replaces").
 - **Empty machine tags:** the plan fails if a machine-tag variable such as `$(db_server_name)` is empty, because that stage would deploy to no servers.
-- **Leftover template name:** you get a warning if the template name is still referenced after rendering.
-
-### Before first production use
-
-A rollback needs a backup, and a backup exists only after a PUT that changed something, so follow this order on `PHR-ZZTEST`. Never edit the template (`PHR-ABC`).
-
-1. **Create:** plan and apply `release_plan_create` with an explicit `deployment_group` and the ZZTEST server-name variables. Check it in the Azure DevOps UI. Then plan `release_plan_sync` and expect it to be unchanged; if it never is, Azure DevOps returns fields that differ from what was sent, and the step's `changes` list names them.
-2. **Change:** edit `PHR-ZZTEST` in the UI (for example, change a task setting) and set a secret value there.
-3. **Sync or update that writes (and backs up):** plan and apply `release_plan_sync`. It writes, saves a backup and restores the template's structure. Plan the sync again and expect unchanged. Run a release and confirm the secret still works: sync sends `null` for secrets and relies on Azure DevOps keeping the stored value. Optionally, apply a `release_plan_update` of one variable (or of approvals, then re-plan and expect unchanged).
-4. **Rollback:** run `plan-rollback` (or `release_plan_rollback`) and `apply`, and confirm the definition is restored.
+- **Leftover release template name:** you get a warning if the release template name is still referenced after rendering.
 
 ### Known limits
 
 - If a PUT is applied by the server but the response is lost, the step is reported as failed. Re-running the plan then reports a stale plan or no change. It never double-writes, because the revision is checked.
 - Plain variable values are stored in plan inputs. Pass secrets as secret names only.
-- **What sync replaces (ADR-0016):** sync replaces each client's stage-scoped variables (including stage secret variables) and release-level variable groups with the template's, keeping only the client's identity fields: name, ids, path, CI definition, trigger branch, deployment group, approvals, stage variable groups, release-level variable values and secret names. Other stage settings (conditions, options, gates, schedules, retention) also come from the template. Each sync or update step lists what changes in `changes` (in the plan tool result and in `plan_show`), by name only: per stage, the variables added, removed or changed, the variable groups, and the names of the settings keys that differ. Read it before you approve a sync. Values are never shown; for a secret, only its name.
+- **What sync replaces (ADR-0016):** sync replaces each client's stage-scoped variables (including stage secret variables) and release-level variable groups with the release template's, keeping only the client's identity fields: name, ids, path, CI definition, trigger branch, deployment group, approvals, stage variable groups, release-level variable values and secret names. Other stage settings (conditions, options, gates, schedules, retention) also come from the release template. Each sync or update step lists what changes in `changes` (in the plan tool result and in `plan_show`), by name only: per stage, the variables added, removed or changed, the variable groups, and the names of the settings keys that differ. Read it before you approve a sync. Values are never shown; for a secret, only its name.
+
+## Live check on PHR-ZZTEST
+
+The code is tested against fakes only. Some REST behaviour is not documented by Microsoft, so the first real run on `PHR-ZZTEST` is also the check of those details. Run it with a PAT that has the admin-only apply scopes, and with `PHR_WRITE_TARGETS` left at `PHR-ZZTEST`. Never edit the templates (`PHR-ABC`) as part of the test. `PHR-ZZTEST` does not exist yet: it is created from scratch.
+
+Some plans refuse with a message asking for a change to the template, for example stale permission entries for deleted identities, a group name the tool cannot classify, or a reviewer that cannot be resolved. Such a change is a template edit: only the DevOps Engineer makes it, deliberately and outside the test, and then the plan is made again. Never work around a refusal by editing the plan file.
+
+**Pre-flight (read-only):** run `check_connection`, then `repo_show`, `ci_show`, `policy_show` and `group_show` for `PHR-ABC`. Confirm: the default branch is `main` (branch policies are copied for `refs/heads/main` only); the repo is under 50 MB and 2,000 files; the CI definition is named `PHR-ABC` in a folder whose name contains `ABC`; which variable groups the CI uses (they are linked to the client CI as-is: check none of them is client-specific). Then run all five plan tools for `PHR-ZZTEST` before any apply: they only read, pending steps are expected, and every refusal shows up before `PHR-ZZTEST` is half-built. Write down how to remove each created object by hand (repo, CI definition and folder, groups, policies, the `PHR-Pipelines` permission) before the first apply: nothing in the plugin deletes.
+
+**Policy re-plans:** if the re-plan after applying branch policies shows updates, do **not** apply them. Azure DevOps may add settings keys of its own; record the keys and the policy type so they can be added to `SERVER_DEFAULT_KEYS`.
+
+**Required reviewers:** client groups are created empty, so a required-reviewer policy that names one blocks pull requests into `PHR-ZZTEST` `main` until members are added.
+
+### Order
+
+Plan, read, apply, then re-plan each step before going on. Every re-plan must show nothing left to change.
+
+1. `repo_plan_create PHR-ZZTEST` → apply. Read `files_mentioning_template` and the warnings.
+2. `group_plan_create PHR-ZZTEST` → apply. The groups are empty.
+3. `permissions_plan_apply PHR-ZZTEST` → apply.
+4. `ci_plan_create PHR-ZZTEST` → apply. `ci_show PHR-ZZTEST` should show the folder `\PHR-ZZTEST`, the client repo, the YAML path and `pipelines_repo_authorized: true`.
+5. `policy_plan_apply PHR-ZZTEST` → apply. `policy_show PHR-ZZTEST` should match the template's policies.
+6. Re-plan 1–5: everything is unchanged. The repo, CI and policy plans come back with no steps. The group and permissions plans still list their steps, each with state `unchanged`; applying them writes nothing.
+7. Release steps (Phase 2), at the end:
+   1. **Create:** plan and apply `release_plan_create` with an explicit `deployment_group` and the ZZTEST server-name variables. Check it in the Azure DevOps UI. Then plan `release_plan_sync` and expect it to be unchanged; if it never is, Azure DevOps returns fields that differ from what was sent, and the step's `changes` list names them.
+   2. **Change:** edit `PHR-ZZTEST` in the UI (for example, change a task setting) and set a secret value there.
+   3. **Sync:** plan and apply `release_plan_sync`. It writes, saves a backup and restores the release template's structure. Plan the sync again and expect unchanged. Run a release and confirm the secret still works: sync sends `null` for secrets and relies on Azure DevOps keeping the stored value. Optionally, apply a `release_plan_update` of one variable (or of approvals, then re-plan and expect unchanged).
+   4. **Rollback:** run `plan-rollback` (or `release_plan_rollback`) and `apply`, and confirm the definition is restored. A rollback needs a backup, and a backup exists only after a PUT that changed something, which is why it comes after the sync.
+
+### What to check
+
+Note each answer. A "no" means a code change before production use.
+
+**Repo (`repo_plan_create`)**
+- Empty repo refs: on a just-created repo, do `refs` (no filter), `refs?filter=heads/` and `commits` return empty lists? The code treats "no refs" as empty.
+- Does the first push set the repo's `defaultBranch`?
+- Max-size push: a seed near the limits (about 50 MB of content, about 67 MB of base64 JSON, 2,000 files). Does Pushes accept a body that size, and does it finish inside the 60 s client timeout? If it times out, confirm that a re-plan is unchanged once the push has landed.
+- Items - List with `recursionLevel=Full`: does it truncate or page on a large tree? The Items-vs-Trees check fails closed if it does.
+- Items - List at `versionType=commit`: does it return `isSymLink`, and `gitObjectType` `commit` for submodules?
+- Trees - Get (`recursive=true`): does it return `size` for blobs, and is `relativePath` the full path from the root?
+- Blobs - Get returns the raw bytes, and their sha1 matches the `objectId`.
+- After the push, `tree_matches_template` is true (unless the template has executable files).
+
+**CI (`ci_plan_create`)**
+- Folders - List with the encoded path (`build/folders/%5CPHR-ZZTEST`): is it accepted, matched exactly or as a prefix, and does a missing folder return 404 or an empty list?
+- Folders - Create (PUT): does it succeed, and does a second create of the same folder return 409? Does a definition POST create its folder by itself?
+- Is `process.yamlFilename` present on the template CI definition?
+- Which `repository.url` form does the template use: the repo's `remoteUrl`, `url` or `webUrl`? Check for a `/DefaultCollection/` or `visualstudio.com` form too.
+- Definitions - Create with the stripped body: does the server reject any field left in it (e.g. `queue._links`, `quality`)? Is `project` optional?
+- Tags on POST: does the new definition keep `tags` (e.g. `customizations`), or do they need the Tags API?
+- Secret variables sent as `null`: accepted, and empty in the UI?
+- A freshly created definition: does the re-plan report cosmetic drift from defaults the server adds?
+- pipelinePermissions: the PATCH on `repository/{projectId}.{repoId}` with `{"pipelines":[{"id":..,"authorized":true}]}`: does it work, and what does the response look like?
+- Variable groups, service connections and the agent queue are copied by id. Does the first run ask to "Permit" any of them? Record which ones need a pipelinePermissions PATCH as well.
+
+**Policies (`policy_plan_apply`)**
+- Server-default keys and nulls: POST one policy of each type, read it back and diff the settings keys. Only the keys in `SERVER_DEFAULT_KEYS` (Minimum number of reviewers) may be added. Does the server keep or drop an explicit `null`? Either one would make every re-plan show an update.
+- Reviewer identity ids: does `identities?identityIds=` return `providerDisplayName` as `[Project]\Name` and `isContainer` for groups? Do `requiredReviewerIds` equal the `id` from `identities?subjectDescriptors=`?
+- Scope entries with `matchKind` `DefaultBranch` and no `refName`: are they returned for `refName=refs/heads/main`, and copied correctly?
+- Writes go to `policy/configurations` (no `git/`): does a PUT accept the full object with `id` and no `revision`?
+- Does the build definitions `?name=` listing return `repository.id`, or is the follow-up GET by id needed?
+
+**Groups and permissions (`group_plan_create`, `permissions_plan_apply`)**
+- ACL Query scope: which PAT scope does it need (Security (Manage)?), and does `recurse=false` return the repo token entry with `acesDictionary` keyed by descriptor?
+- Identities echo fields: does every non-null identity echo `descriptor` (for `descriptors=`) and `subjectDescriptor` (for `subjectDescriptors=` and `descriptors=`)? Is the name in `providerDisplayName` as `[Project]\Name`? Are unknown descriptors returned as `null`? Without the echo the plan fails closed.
+- `inheritPermissions`: is it present on the repo ACL? Is there a supported setter? Until there is, a template that does not inherit blocks a client repo that does.
+- ACE Set response: a JSON array or a 204? The apply reads the ACL back either way.
+- Team groups: does Graph Groups - List with the project `scp.` descriptor include team groups? A team named with the template code would be treated as a template group.
+- Duplicate group: does Groups - Create with an existing name return 400 or 409? Only 409 is handled as "already exists"; a 400 fails the step.
+- Is a newly created group visible at once in Groups - List and Identities, so the permissions step can follow straight after?
+- Group descriptions: `""` or `null`? Both count as empty.
+
+**PAT scopes**
+- Confirm each write scope in "PAT scopes" against the 403 messages, and whether `permissions_plan_apply` plans with a developer PAT.

@@ -23,12 +23,12 @@ from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
 from .redact import SECRET_NAME_STRICT, SECRET_NAME_WIDE, scrub
 
 __all__ = [
-    "PLAN_ID_RE", "STATUSES", "Step", "Plan", "PlanStore", "Ensurer",
+    "PLAN_ID_RE", "STATUSES", "Step", "Plan", "PlanStore", "Ensurer", "Pending",
     "StepResult", "new_plan", "new_plan_id", "validate_params", "mask_secret_keys", "execute",
 ]
 
 PLAN_ID_RE = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")   # always used with fullmatch
-STATUSES = ("unchanged", "would_change", "changed", "failed", "skipped")
+STATUSES = ("unchanged", "would_change", "pending", "changed", "failed", "skipped")
 
 
 def _utc_now() -> datetime:
@@ -188,10 +188,27 @@ class PlanStore:
         return out
 
 
+class Pending(str):
+    """What ``Ensurer.check`` returns when the step cannot be judged yet because a
+    resource an EARLIER step creates does not exist (``Pending("needs repo PHR-X")``).
+
+    Dry run: status ``pending``. Apply: by the time the step runs, the earlier step
+    should have created it, so a check that still says pending makes the step
+    ``failed`` ("dependency missing"), never ``unchanged``. A plain string starting
+    with ``pending:`` is treated the same way.
+    """
+
+
+def _is_pending(value: Any) -> bool:
+    return isinstance(value, Pending) or (isinstance(value, str) and value.lower().startswith("pending:"))
+
+
 class Ensurer(Protocol):
     def check(self, step: Step, ado: Any) -> Any:
         """Truthy when the target is already in the desired state. Must not write.
-        A non-empty string counts as True and becomes the ``unchanged`` detail."""
+        A non-empty string counts as True and becomes the ``unchanged`` detail;
+        a ``Pending`` (or a string starting with ``pending:``) means a dependency
+        made by an earlier step is missing (see ``Pending``)."""
 
     def apply(self, step: Step, ado: Any) -> Dict[str, Any]:
         """Bring the target to the desired state; idempotent."""
@@ -226,9 +243,10 @@ def execute(plan: Plan, registry: Mapping[str, Ensurer], ado: Any, *, apply: boo
             continue_on_error: bool = False, audit_dir: Optional[Path] = None) -> List[StepResult]:
     """Run every step: dry run (check only) unless ``apply=True``.
 
-    Status per step: unchanged (already right), would_change (dry run), changed
-    (applied), failed (unknown kind or an exception), skipped (after a failure,
-    unless ``continue_on_error``). With ``apply=True``, one JSON line per step goes
+    Status per step: unchanged (already right), would_change (dry run), pending
+    (dry run: needs something an earlier step creates), changed (applied), failed
+    (unknown kind, an exception, or still pending at apply), skipped (after a
+    failure, unless ``continue_on_error``). With ``apply=True``, one JSON line per step goes
     to ``audit_dir/audit-YYYYMMDD.jsonl`` (no param values).
 
     Audit safety: every apply is logged, so ``apply=True`` without ``audit_dir``
@@ -273,6 +291,11 @@ def _run_step(step: Step, registry: Mapping[str, Ensurer], ado: Any, apply: bool
         return StepResult(step.id, "failed", f"Unknown step kind {step.kind!r}")
     try:
         done = ensurer.check(step, ado)
+        if _is_pending(done):
+            detail = scrub(str(done), cap=MAX_DETAIL_CHARS)
+            if not apply:
+                return StepResult(step.id, "pending", detail)
+            return StepResult(step.id, "failed", f"dependency missing: {detail}")
         if done:
             detail = scrub(done, cap=MAX_DETAIL_CHARS) if isinstance(done, str) else ""
             return StepResult(step.id, "unchanged", detail)

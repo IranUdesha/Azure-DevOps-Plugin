@@ -14,7 +14,8 @@
       "env": {
         "ADO_ORG": "${user_config.ado_org_url}",
         "ADO_PROJECT": "${user_config.ado_project}",
-        "PHR_TEMPLATE": "${user_config.phr_template}",
+        "PHR_RELEASE_TEMPLATE": "${user_config.phr_release_template}",
+        "PHR_REPO_TEMPLATE": "${user_config.phr_repo_template}",
         "ADO_PAT": "${user_config.ado_pat}",
         "PHR_DEVOPS_HOME": "${PHR_DEVOPS_HOME:-}",
         "PHR_WRITE_TARGETS": "${PHR_WRITE_TARGETS:-}",

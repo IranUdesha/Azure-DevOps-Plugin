@@ -23,11 +23,14 @@ SERVER_DIR = PKG.parent
 DUMMY = "dummy-not-a-token"
 
 # Tools the server must expose: 9 read-only (Phase 1) + 4 release plan tools,
-# plan_show and apply (Phase 2) + check_connection (setup). Only apply writes.
+# plan_show and apply (Phase 2) + check_connection (setup) + 5 provisioning plan
+# tools (Phase 5). Only apply writes.
 EXPECTED_TOOLS: list[str] = [
     "whoami", "check_connection", "release_list", "release_show", "release_diff", "repo_show",
     "ci_show", "policy_show", "group_show", "client_inspect",
     "release_plan_create", "release_plan_sync", "release_plan_update", "release_plan_rollback",
+    "repo_plan_create", "group_plan_create", "permissions_plan_apply", "ci_plan_create",
+    "policy_plan_apply",
     "plan_show", "apply",
 ]
 WRITE_TOOLS = {"apply"}
@@ -107,7 +110,7 @@ def test_get_ado_with_pat(monkeypatch):
     assert ado.org == "test-org" and ado.project == "Test Project"
 
 
-@pytest.mark.parametrize("name", ["ADO_ORG", "ADO_PROJECT", "PHR_TEMPLATE"])
+@pytest.mark.parametrize("name", ["ADO_ORG", "ADO_PROJECT", "PHR_RELEASE_TEMPLATE", "PHR_REPO_TEMPLATE"])
 def test_get_settings_missing_target_is_a_tool_error(monkeypatch, name):
     monkeypatch.delenv(name)
     with pytest.raises(ToolError) as ei:
@@ -118,7 +121,7 @@ def test_get_settings_missing_target_is_a_tool_error(monkeypatch, name):
 def test_tools_report_missing_target_variables(monkeypatch):
     """The server still builds without the target variables; each tool call says what is missing."""
     import anyio
-    for name in ("ADO_ORG", "ADO_PROJECT", "PHR_TEMPLATE"):
+    for name in ("ADO_ORG", "ADO_PROJECT", "PHR_RELEASE_TEMPLATE", "PHR_REPO_TEMPLATE"):
         monkeypatch.delenv(name)
     monkeypatch.setenv("ADO_PAT", DUMMY)
     srv = server.build_server()
@@ -131,7 +134,8 @@ def test_tools_report_missing_target_variables(monkeypatch):
     for tool, args in [("whoami", {}), ("release_list", {}), ("release_show", {"client": "ABC"}),
                        ("client_inspect", {"client": "RIL"})]:
         msg = anyio.run(call, tool, args)
-        assert "ADO_ORG" in msg and "ADO_PROJECT" in msg and "PHR_TEMPLATE" in msg, (tool, msg)
+        assert "ADO_ORG" in msg and "ADO_PROJECT" in msg and "PHR_RELEASE_TEMPLATE" in msg, (tool, msg)
+        assert "PHR_REPO_TEMPLATE" in msg, (tool, msg)
 
 
 def test_run_tool_passes_result_through():
@@ -188,7 +192,8 @@ def test_nothing_writes_stdout_in_server_reachable_code():
 # ------------------------------------------------- fix wave: tool errors and hints
 
 CLIENT_TOOLS = ["release_show", "release_diff", "repo_show", "ci_show", "policy_show",
-                "group_show", "client_inspect"]
+                "group_show", "client_inspect", "repo_plan_create", "group_plan_create",
+                "permissions_plan_apply", "ci_plan_create", "policy_plan_apply"]
 
 
 class _ExplodingAdo:
@@ -230,7 +235,7 @@ def test_run_tool_maps_shape_errors(exc):
 
 def test_all_tools_but_apply_annotated_read_only():
     tools = anyio.run(server.build_server().list_tools)
-    assert len(EXPECTED_TOOLS) == 16
+    assert len(EXPECTED_TOOLS) == 21
     assert {t.name for t in tools} == set(EXPECTED_TOOLS)
     for t in tools:
         assert t.annotations is not None, t.name
@@ -239,7 +244,8 @@ def test_all_tools_but_apply_annotated_read_only():
 
 PLUGIN_DIR = Path(__file__).resolve().parents[2]
 USER_CONFIG_ENV = {"ADO_ORG": "ado_org_url", "ADO_PROJECT": "ado_project",
-                   "PHR_TEMPLATE": "phr_template", "ADO_PAT": "ado_pat"}
+                   "PHR_RELEASE_TEMPLATE": "phr_release_template", "PHR_REPO_TEMPLATE": "phr_repo_template",
+                   "ADO_PAT": "ado_pat"}
 
 
 def _load(rel):
@@ -278,7 +284,9 @@ def test_mcp_json_user_config_keys_exist_in_plugin_json():
     assert "default" not in options["ado_pat"]
     assert options["ado_org_url"]["default"] == "https://dev.azure.com/PeoplesHR"
     assert options["ado_project"]["default"] == "Production-Customizations"
-    assert options["phr_template"]["default"] == "PHR-ABC"
+    assert options["phr_repo_template"]["default"] == "PHR-ABC"
+    assert options["phr_repo_template"]["title"] == "Template repository"
+    assert options["phr_release_template"]["default"] == "PHR-ABC"
 
 
 def test_plugin_versions_match():

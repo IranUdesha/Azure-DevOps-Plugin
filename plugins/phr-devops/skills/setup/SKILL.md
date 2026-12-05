@@ -15,7 +15,8 @@ Help the user connect the phr-devops plugin to Azure DevOps, then check the conn
 | --- | --- | --- |
 | Azure DevOps organization (`ado_org_url`) | `https://dev.azure.com/PeoplesHR` | The organization every call goes to. A URL or just the name (`PeoplesHR`) both work. |
 | Azure DevOps project (`ado_project`) | `Production-Customizations` | The project that holds the client repos and release pipelines. |
-| Template release pipeline (`phr_template`) | `PHR-ABC` | The release definition that client pipelines are built from. It is never written. |
+| Template release pipeline (`phr_release_template`) | `PHR-ABC` | The release definition that client release pipelines are built from (`release_plan_*`). It is never written. |
+| Template repository (`phr_repo_template`) | `PHR-ABC` | The repo that new client repos, CI, branch policies, groups and permissions are copied from (`repo_plan_create`, `group_plan_create`, `permissions_plan_apply`, `ci_plan_create`, `policy_plan_apply`); later `PHR-TEMPLATE`. It is never written. |
 | Personal access token (`ado_pat`) | none | Signs every Azure DevOps call as the user. Stored by Claude Code as a sensitive value. |
 
 ## Create the PAT
@@ -25,16 +26,31 @@ Help the user connect the phr-devops plugin to Azure DevOps, then check the conn
 3. **Expiration:** as short as practical. The organization's policy sets the maximum.
 4. **Scopes:** choose **Custom defined**, click **Show all scopes**, and tick:
 
+   **Everyone (read and plan):**
+
    | Scope (as on the token page) | Access | Used by |
    | --- | --- | --- |
-   | Code | Read | `repo_show`, `policy_show`, `ci_show`, `client_inspect` |
-   | Build | Read | `ci_show` (CI definitions and pipeline permissions), release plans (CI lookup) |
+   | Code | Read | `repo_show`, `policy_show`, `ci_show`, `client_inspect`, `repo_plan_create`, `policy_plan_apply` |
+   | Build | Read | `ci_show` (CI definitions and pipeline permissions), release plans (CI lookup), `ci_plan_create`, `policy_plan_apply` |
    | Release | Read | `release_list`, `release_show`, `release_diff`, `release_plan_*` |
-   | Project and Team | Read | project lookups (`group_show`, `whoami`, `check_connection`) |
-   | Identity | Read | approver e-mails to identities (`release_plan_*` with approvals) |
-   | Graph | Read | **Privileged read:** security groups and members (`group_show`) |
+   | Graph | Read | **Privileged read:** security groups and members (`group_show`, `group_plan_create`, `permissions_plan_apply`, `policy_plan_apply`) |
+   | Identity | Read | approver e-mails to identities (`release_plan_*` with approvals); identities behind repo permissions and policy reviewers |
+   | Project and Team | Read | project lookups (`group_show`, `whoami`, `check_connection`, the provisioning plans) |
    | Deployment Group | Read & manage | **Privileged:** deployment group lookups by name (`release_plan_*`) and the `check_connection` probe. Microsoft documents no read-only scope for them. |
-   | Release | Read, write & execute | **Only for users who apply changes** (`apply`; DevOps Engineer approval). Leave it out otherwise. |
+
+   `permissions_plan_apply` reads repo permissions, and Microsoft documents no scope for that. It may need Security (Manage) even to plan; until the live check answers this, a developer PAT may get a 403 there.
+
+   **Admin-only: only for users who apply changes** (`apply`; DevOps Engineer approval). Leave these out otherwise.
+
+   | Scope (as on the token page) | Access | Used by `apply` of |
+   | --- | --- | --- |
+   | Code | Read, write & manage | `repo_plan_create`: create the repo and push the seed commit |
+   | Code | Read & write | `policy_plan_apply`: branch policies (included in Read, write & manage) |
+   | Build | Read & execute | `ci_plan_create`: the CI definition and its folder |
+   | Pipeline Resources | Use & manage | `ci_plan_create`: authorize the CI definition to check out `PHR-Pipelines` |
+   | Graph | Read & manage | `group_plan_create`: create security groups |
+   | Security | Manage | `permissions_plan_apply`: set repo permissions |
+   | Release | Read, write & execute | `release_plan_*`: create, update, sync, rollback release definitions |
 
 5. Click **Create** and **copy the token immediately**: Azure DevOps shows it only once.
 
@@ -46,7 +62,8 @@ Help the user connect the phr-devops plugin to Azure DevOps, then check the conn
   - in a session: `/plugin` → **Installed** → **phr-devops** → **Configure options**.
 
   Then **restart Claude Code** so the MCP server starts with the new values.
-- **Upgrading from 0.4.0 or earlier:** if you set `ADO_ORG`, `ADO_PROJECT`, `PHR_TEMPLATE` or `ADO_PAT` as environment variables, fill in the dialog once. The MCP server no longer reads those variables, but the `phr-devops` CLI still does.
+- **Upgrading from 0.4.0 or earlier:** if you set `ADO_ORG`, `ADO_PROJECT`, the template variable or `ADO_PAT` as environment variables, fill in the dialog once. The MCP server no longer reads those variables, but the `phr-devops` CLI still does. The CLI now needs `PHR_RELEASE_TEMPLATE` (the template variable's new name) and `PHR_REPO_TEMPLATE`.
+- **Upgrading from 0.5.0:** the `phr_template` option is now `phr_release_template`, and `phr_repo_template` is new. Re-enter both template options once (both default to `PHR-ABC`), then restart Claude Code. Plans saved by 0.5.0 cannot be applied: create them again.
 
 **Where the PAT is stored:** Claude Code keeps sensitive options in the macOS Keychain, and elsewhere in `~/.claude/.credentials.json`. Anthropic does not document the Windows behaviour; it is most likely that file, so keep your Windows user profile protected and do not share or sync it.
 

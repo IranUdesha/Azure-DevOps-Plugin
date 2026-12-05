@@ -6,7 +6,7 @@ import pytest
 from phr_devops.core.ado import AdoError
 from phr_devops.toolsets.onboarding import service
 
-SETTINGS = SimpleNamespace(template="PHR-ABC")
+SETTINGS = SimpleNamespace(release_template="PHR-ABC")
 SECTIONS = ["repo", "ci", "policies", "groups", "release", "release_diff"]
 
 

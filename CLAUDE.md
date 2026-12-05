@@ -16,7 +16,7 @@ plugins/phr-devops/
   .claude-plugin/plugin.json           plugin manifest
   .mcp.json                            starts the MCP server: uv run --frozen --no-dev ... phr-devops-mcp
   skills/                              (Phase 6) one folder per skill, each with SKILL.md
-  standards/                           (Phase 4) what a correct client looks like
+  standards/                           (Phase 4b) what a correct client looks like
   server/                              Python project (uv)
     phr_devops/                        package: core/ (no MCP code), toolsets/<area>/ (service.py + tools.py), server.py, mcp_support.py, cli.py
     tests/                             pytest; fixtures hold no real secrets
@@ -48,14 +48,18 @@ docs/                                  PLAN.md, adr/, diagrams/
 
 ## Current state (2026-12-05)
 
-- Branch `feature/plugin-userconfig-setup` (on top of Phase 2): the MCP server (`phr_devops/server.py`, stdio, started by `.mcp.json`) exposes 16 tools. Read-only: `whoami`, `check_connection`, `release_list`, `release_show`, `release_diff`, `repo_show`, `ci_show`, `policy_show`, `group_show`, `client_inspect`, `plan_show`. Plan tools (save a plan, change nothing): `release_plan_create`, `release_plan_sync`, `release_plan_update`, `release_plan_rollback`. `apply` is the only write tool; it needs the plan id typed back as `confirm`. Writes are limited to `PHR_WRITE_TARGETS` (default `PHR-ZZTEST`; ADR-0015). Plugin version 0.5.0.
-- Settings (ADR-0017): the MCP server gets `ADO_ORG` (org name or URL), `ADO_PROJECT`, `PHR_TEMPLATE` and `ADO_PAT` from plugin `userConfig` (defaults in `plugin.json`, entered in the enable dialog). The CLI `phr-devops` reads the same environment variables. The code has no built-in defaults (ADR-0014). `PHR_DEVOPS_HOME` defaults to `~/.phr-devops`. The `setup` skill (`/phr-devops:setup`) covers the PAT and runs `check_connection`. See `plugins/phr-devops/server/README.md`.
-- Phase 2 is code-complete (merged to `main`). The live "Done when" (create, sync and rollback on `PHR-ZZTEST`) is left for the user, with a real PAT. Phase 1's live check and the Phase 0 leftovers (create the GitHub repo and push; the two PAT-scope open questions, answered by the live `whoami` run) are still open.
+- Branch `phase-5-provisioning` (Phase 4a + 5, ADR-0018). Plugin version 0.6.0. The MCP server exposes 21 tools:
+  - Read-only: `whoami`, `check_connection`, `release_list`, `release_show`, `release_diff`, `repo_show`, `ci_show`, `policy_show`, `group_show`, `client_inspect`, `plan_show`.
+  - Release plan tools: `release_plan_create`, `release_plan_sync`, `release_plan_update`, `release_plan_rollback`.
+  - Provisioning plan tools, copied from the repo template: `repo_plan_create`, `group_plan_create`, `permissions_plan_apply`, `ci_plan_create`, `policy_plan_apply`. Order: repo → groups → permissions → CI → policies → release.
+  - `apply` is the only write tool; it needs the plan id typed back as `confirm`, and writes only to `PHR_WRITE_TARGETS` (default `PHR-ZZTEST`). Neither template is ever writable.
+- Settings (ADR-0014, ADR-0017, ADR-0018): `ADO_ORG`, `ADO_PROJECT`, `PHR_RELEASE_TEMPLATE` (release template), `PHR_REPO_TEMPLATE` (repo template) and `ADO_PAT`, from plugin `userConfig` (`phr_release_template`, `phr_repo_template`, both default `PHR-ABC`) or, for the CLI, environment variables. No code defaults. See `plugins/phr-devops/server/README.md`.
+- Live checks pending (user, real PAT): the Phase 5 provisioning run and its LIVE CHECK list on `PHR-ZZTEST` (README, "Live check on PHR-ZZTEST"), the Phase 2 release create/sync/rollback, Phase 1's live check and the Phase 0 leftovers (GitHub repo and push; the PAT-scope open questions). The revised PAT scopes are not yet re-signed.
 - `phr-release-tool/` at the repo root holds the old local files (`.env`, `backups/`, `clients/`, `.venv`). It is git-ignored and will be deleted. **Never read from it or commit it.**
 
 ## Domain facts
 
 - Organization `PeoplesHR`, project `Production-Customizations`.
-- Template release definition: `PHR-ABC` (definition id 1). Client repos are named `PHR-<CLIENTCODE>`; shared scripts live in `PHR-Pipelines`.
+- Release template (`PHR_RELEASE_TEMPLATE`): release definition `PHR-ABC` (definition id 1). Repo template (`PHR_REPO_TEMPLATE`): repo `PHR-ABC` for now, later `PHR-TEMPLATE` (ADR-0018). Client repos are named `PHR-<CLIENTCODE>`; shared scripts live in `PHR-Pipelines`.
 - Classic release REST API base: `https://vsrm.dev.azure.com/PeoplesHR/<project>/_apis/release/`. Everything else: `https://dev.azure.com/PeoplesHR/<project>/_apis/`.
 - CI build tags `dab` and `customizations` decide which release stages run.

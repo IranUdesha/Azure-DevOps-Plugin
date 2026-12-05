@@ -9,19 +9,12 @@ from typing import Any, Dict, List, Optional, Union
 
 from ...core import backup as backups
 from ...core.naming import client_name
-from ...mcp_support import READ_ONLY, MCPServer, get_ado, get_settings, run_tool
+from ...mcp_support import (NEXT_STEP, NO_STEPS, READ_ONLY, MCPServer, get_ado, get_settings,  # noqa: F401
+                             run_tool, with_next)
 from . import plans, read
 
-NEXT_STEP = ("Show this plan to the user. It changes nothing until the user explicitly approves "
-             "plan id {plan_id}; only then call apply(plan_id, confirm=plan_id).")
-NO_STEPS = "Nothing to change: this plan has no steps, so there is nothing to apply."
-
-
-def _with_next(result: Dict[str, Any]) -> Dict[str, Any]:
-    """Add the approval reminder for the model (or say there is nothing to apply)."""
-    out = dict(result)
-    out["next"] = NEXT_STEP.format(plan_id=out.get("plan_id")) if out.get("steps") else NO_STEPS
-    return out
+# The approval reminder is shared with the provisioning plan tools (mcp_support.with_next).
+_with_next = with_next
 
 
 def register(mcp: MCPServer) -> None:
@@ -41,7 +34,7 @@ def register(mcp: MCPServer) -> None:
     def release_show(client: str, full: bool = False) -> dict:
         """Show a client's release pipeline (read-only, PRODUCTION, secrets masked).
 
-        ``client`` is a code (RIL), a name (PHR-RIL) or the template name (the PHR_TEMPLATE setting, e.g. PHR-ABC).
+        ``client`` is a code (RIL), a name (PHR-RIL) or the release template name (the PHR_RELEASE_TEMPLATE setting, e.g. PHR-ABC).
         Returns a compact summary: artifact, triggers, stages, approvals, variables.
         Secret variables, variables whose name looks secret (password, secret, token, PAT, api key, connection string ...), and values that look like credentials show as masked.
         ``full=True`` also returns the whole definition JSON (large); secret variables and
@@ -51,14 +44,14 @@ def register(mcp: MCPServer) -> None:
 
         def show() -> dict:
             name = client_name(client)
-            if name.lower() == s.template.lower():
-                name = s.template  # the template itself: show it as named in settings
+            if name.lower() == s.release_template.lower():
+                name = s.release_template  # the release template itself: show it as named in settings
             return read.show_definition(get_ado(s), name, full)
         return run_tool(show)
 
     @mcp.tool(annotations=READ_ONLY)
     def release_diff(client: str) -> dict:
-        """Compare a client's release pipeline with the template (read-only, PRODUCTION).
+        """Compare a client's release pipeline with the release template (read-only, PRODUCTION).
 
         Structure only: stages, phases, tasks, input keys and variable names.
         Up to 200 differences are listed (``truncated`` says when there are more).
@@ -66,7 +59,7 @@ def register(mcp: MCPServer) -> None:
         ``client`` is a code (RIL) or name (PHR-RIL).
         """
         s = get_settings()
-        return run_tool(lambda: read.diff_definition(get_ado(s), client_name(client), s.template))
+        return run_tool(lambda: read.diff_definition(get_ado(s), client_name(client), s.release_template))
 
     # ------------------------------------------------------------ plan builders
     # Each one reads Azure DevOps, saves a plan and returns it. None of them writes
@@ -80,15 +73,15 @@ def register(mcp: MCPServer) -> None:
                             secrets: Optional[List[str]] = None,
                             approvals: Optional[Dict[str, Any]] = None,
                             variable_groups: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        """Plan a new client release pipeline from the template (PRODUCTION). This tool changes nothing.
+        """Plan a new client release pipeline from the release template (PRODUCTION). This tool changes nothing.
 
         It reads Azure DevOps, renders the new definition and saves a plan; nothing
         is created until the user approves the plan id and ``apply`` runs it.
         ``client`` is a code (RIL) or name (PHR-RIL). ``deployment_group`` (a name
         or id) is REQUIRED: without it the plan is refused, because the new pipeline
-        would otherwise deploy to the template's deployment group and servers. Pass
+        would otherwise deploy to the release template's deployment group and servers. Pass
         the client's server-name variables too (e.g. db_server_name); a warning names
-        any machine-tag variable that keeps the template's value. ``approvals`` maps a
+        any machine-tag variable that keeps the release template's value. ``approvals`` maps a
         stage to {pre, post, mode}: mode all (every approver, any order; default),
         any (any one approver) or sequence (every approver, in the listed order).
         ``variables`` maps name to a
@@ -108,15 +101,15 @@ def register(mcp: MCPServer) -> None:
     @mcp.tool(annotations=READ_ONLY)
     def release_plan_sync(clients: Optional[List[str]] = None, all_clients: bool = False,
                           allow_stage_removal: bool = False) -> Dict[str, Any]:
-        """Plan to push the template onto client release pipelines (PRODUCTION). This tool changes nothing.
+        """Plan to push the release template onto client release pipelines (PRODUCTION). This tool changes nothing.
 
         Give either ``clients`` (codes or names) or ``all_clients=True``. Each client
         keeps its own CI artifact, trigger branch, values and secrets; stages the
-        template no longer has are only removed with ``allow_stage_removal=True``.
+        release template no longer has are only removed with ``allow_stage_removal=True``.
         Clients that cannot be planned (not in PHR_WRITE_TARGETS, missing, errors)
         are listed in ``step_errors`` and get no step. Secrets are never accepted as
         values and never shown. Sync REPLACES each client's stage variables, release
-        variable groups and other stage settings with the template's; each step's
+        variable groups and other stage settings with the release template's; each step's
         ``changes`` lists, by name only, the variables, variable groups and settings
         that change. Returns the plan id, one summary per step, the unchanged clients
         and the next step.

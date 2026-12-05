@@ -1,15 +1,19 @@
-"""phr-devops: read and restore PHR classic release pipelines.
+"""phr-devops: read PHR classic release pipelines and apply saved plans.
 
 Read-only: list, show, export, plans, plan-show. plan-rollback saves a plan and changes
-nothing. Only `apply <plan id>` writes to Azure DevOps (it asks you to type the plan id
-unless --yes). Exit codes: 0 ok, 1 step failed/skipped or aborted, 2 config error.
+nothing. Other plans (release, repo, groups, permissions, CI, policies) are made in
+Claude Code with the *_plan_* tools; `plans`, `plan-show` and `apply` handle every kind.
+Only `apply <plan id>` writes to Azure DevOps (it asks you to type the plan id
+unless --yes); a plan with any target the write guard refuses is not applied at all.
+Exit codes: 0 ok, 1 step failed/skipped or aborted, 2 config error.
 
-Environment variables (no built-in defaults for the first three):
-  ADO_ORG          Azure DevOps organization (required)
-  ADO_PROJECT      Azure DevOps project (required)
-  PHR_TEMPLATE     template release definition, e.g. PHR-ABC (required)
-  ADO_PAT          Azure DevOps personal access token (required for any Azure DevOps call)
-  PHR_DEVOPS_HOME  runtime data folder: backups, plans, audit (default ~/.phr-devops)
+Environment variables (no built-in defaults for the first four):
+  ADO_ORG               Azure DevOps organization (required)
+  ADO_PROJECT           Azure DevOps project (required)
+  PHR_RELEASE_TEMPLATE  release template: the release definition clients copy, e.g. PHR-ABC (required)
+  PHR_REPO_TEMPLATE     repo template: repo, CI, policies, groups, permissions, e.g. PHR-ABC (required)
+  ADO_PAT               Azure DevOps personal access token (required for any Azure DevOps call)
+  PHR_DEVOPS_HOME       runtime data folder: backups, plans, audit (default ~/.phr-devops)
 """
 from __future__ import annotations
 
@@ -20,6 +24,7 @@ from pathlib import Path
 
 from .core.ado import AdoClient, AdoError
 from .core.diff import masked
+from .core.guard import guard_plan
 from .core.plans import PlanStore, mask_secret_keys
 from .core.redact import scrub
 from .core.settings import ConfigError, Settings
@@ -42,7 +47,7 @@ def _confirm(args, plan) -> bool:
     if args.yes:
         return True
     try:
-        answer = input(f"\nThese pipelines deploy to PRODUCTION.\nType the plan id ({plan.id}) to apply: ")
+        answer = input(f"\nThis plan changes PRODUCTION Azure DevOps.\nType the plan id ({plan.id}) to apply: ")
     except EOFError:
         return False
     return answer.strip() == plan.id
@@ -113,6 +118,7 @@ def cmd_plan_show(args, settings):
         params = {k: v for k, v in s.params.items() if k != "inputs"}
         print(f"\nStep {s.id} params ({s.kind}, inputs not shown):")
         print(json.dumps(mask_secret_keys(params), indent=2, sort_keys=True))
+    print("\nWarnings are shown when a plan is made; they are not saved in the plan file.")
     return 0
 
 
@@ -135,6 +141,11 @@ def cmd_apply(args, settings):
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
+    try:
+        guard_plan(plan, settings)   # the whole plan is refused up front (ADR-0018)
+    except PermissionError as e:
+        print(f"error: {scrub(str(e), cap=500)}", file=sys.stderr)
+        return 1
     ado = _client(settings)
     if not args.yes:
         _print_plan_text(plan)
@@ -156,6 +167,9 @@ def cmd_apply(args, settings):
         backup_file = (r.get("result") or {}).get("backup")
         if backup_file:
             print(f"    backup: {backup_file}")
+        warning = (r.get("result") or {}).get("warning")
+        if warning:
+            print(f"    warning: {scrub(str(warning), cap=500)}")
         if r["status"] in ("failed", "skipped"):
             bad += 1
     print(f"\nSummary: {len(results) - bad} ok, {bad} failed or skipped")

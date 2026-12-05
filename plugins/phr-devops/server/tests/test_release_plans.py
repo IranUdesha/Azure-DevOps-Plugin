@@ -126,7 +126,7 @@ def inputs(client="zztest", **kw):
 
 @pytest.fixture
 def settings(tmp_path):
-    return Settings(org="test-org", project="Test Project", template="PHR-ABC", home=tmp_path / "home")
+    return Settings(org="test-org", project="Test Project", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "home")
 
 
 @pytest.fixture
@@ -162,7 +162,7 @@ def test_body_hash_is_stable_and_ignores_secret_values():
 def test_kinds():
     assert plans.KINDS == ("ensure_release_created", "ensure_release_synced",
                            "ensure_release_updated", "ensure_release_restored")
-    reg = plans.registry(Settings(org="o", project="p", template="PHR-ABC"))
+    reg = plans.registry(Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC"))
     assert set(reg) == set(plans.KINDS)
 
 
@@ -178,11 +178,11 @@ def test_plan_create_saves_plan_and_changes_nothing(ado, settings):
     [step] = plan.steps
     assert (step.id, step.kind, step.target, step.permission) == (
         "1", "ensure_release_created", "PHR-ZZTEST", PERMISSION)
-    assert set(step.params) == {"client", "org", "project", "template", "inputs",
-                                "template_revision", "body_hash"}
-    assert (step.params["org"], step.params["project"], step.params["template"]) == (
+    assert set(step.params) == {"client", "target", "org", "project", "release_template", "inputs",
+                                "release_template_revision", "body_hash"}
+    assert (step.params["org"], step.params["project"], step.params["release_template"]) == (
         "test-org", "Test Project", "PHR-ABC")
-    assert step.params["template_revision"] == 140
+    assert step.params["release_template_revision"] == 140
     assert len(step.summary) <= 300 and step.summary.startswith("create PHR-ZZTEST")
     assert res["steps"] == [{"id": "1", "kind": "ensure_release_created", "target": "PHR-ZZTEST",
                              "summary": step.summary}]
@@ -216,7 +216,7 @@ def test_plan_create_outside_write_guard_is_a_plan_error_and_not_saved(ado, sett
 
 
 def test_template_is_never_writable_even_when_listed(ado, tmp_path):
-    s = Settings(org="o", project="p", template="PHR-ABC", home=tmp_path / "h",
+    s = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h",
                  write_targets=("PHR-ABC", "PHR-ZZTEST"))
     with pytest.raises(ValueError, match="PHR_WRITE_TARGETS"):
         plans.plan_update(ado, s, {"client": "abc", "variables": {"port": 1}})
@@ -240,11 +240,11 @@ def test_sync_plan_apply_backup_before_put_and_rerun_unchanged(ado, settings):
     plan, res = plans.plan_sync(ado, settings, ["zztest"], False, False)
     [step] = plan.steps
     assert step.kind == "ensure_release_synced" and step.target == "PHR-ZZTEST"
-    assert set(step.params) == {"client", "org", "project", "template", "inputs", "allow_stage_removal",
-                                "template_revision", "target_revision", "body_hash", "changes"}
+    assert set(step.params) == {"client", "target", "org", "project", "release_template", "inputs", "allow_stage_removal",
+                                "release_template_revision", "target_revision", "body_hash", "changes"}
     assert step.params["changes"] == ["stage Deploy DB: task New template step added"]
     assert res["steps"][0]["changes"] == step.params["changes"]
-    assert step.params["template_revision"] == 141 and step.params["target_revision"] == 1
+    assert step.params["release_template_revision"] == 141 and step.params["target_revision"] == 1
     assert "task New template step added" in step.summary and "1 change" in step.summary
     assert plan.title == "Release sync: 1 client(s)"
     assert not ado.puts
@@ -278,7 +278,7 @@ def test_sync_keeps_client_branch_and_ci_definition(ado, settings):
 
 
 def test_sync_write_guard_is_a_step_error(ado, settings, tmp_path):
-    wide = Settings(org="o", project="p", template="PHR-ABC", home=settings.home,
+    wide = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=settings.home,
                     write_targets=("PHR-ZZTEST", "PHR-XYZ"))
     created(ado, wide, "xyz")
     plan, res = plans.plan_sync(ado, settings, ["xyz"], False, False)
@@ -307,7 +307,7 @@ def test_sync_needs_clients_or_all_clients(ado, settings):
 
 
 def test_all_clients_excludes_the_template_and_non_phr(ado, tmp_path):
-    s = Settings(org="o", project="p", template="PHR-ABC", home=tmp_path / "h",
+    s = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h",
                  write_targets=("PHR-ZZTEST", "PHR-ZZB", "PHR-ABC"))
     created(ado, s)
     created(ado, s, "zzb")
@@ -321,7 +321,7 @@ def test_all_clients_excludes_the_template_and_non_phr(ado, tmp_path):
 
 
 def test_bulk_sync_continue_on_error(ado, tmp_path):
-    s = Settings(org="o", project="p", template="PHR-ABC", home=tmp_path / "h",
+    s = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h",
                  write_targets=("PHR-ZZTEST", "PHR-ZZB"))
     created(ado, s, "zzb")
     created(ado, s)
@@ -396,10 +396,10 @@ def test_revision_conflict_on_put_fails_the_step(ado, settings, monkeypatch):
 
 # --------------------------------------------------------- write guard at apply
 def test_write_guard_rechecked_at_apply(ado, tmp_path):
-    wide = Settings(org="o", project="p", template="PHR-ABC", home=tmp_path / "h",
+    wide = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h",
                     write_targets=("PHR-ZZTEST",))
     _plan, res = plans.plan_create(ado, wide, inputs())
-    narrow = Settings(org="o", project="p", template="PHR-ABC", home=tmp_path / "h",
+    narrow = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h",
                       write_targets=("PHR-OTHER",))
     out = plans.apply_plan_id(ado, narrow, res["plan_id"])
     assert out[0]["status"] == "failed" and "PHR_WRITE_TARGETS" in out[0]["detail"]
@@ -423,7 +423,7 @@ def test_update_plan_apply_and_rerun(ado, settings):
     plan, res = plans.plan_update(ado, settings, {"client": "zztest", "variables": {"port": 4020}})
     [step] = plan.steps
     assert step.kind == "ensure_release_updated"
-    assert set(step.params) == {"client", "org", "project", "template", "inputs",
+    assert set(step.params) == {"client", "target", "org", "project", "release_template", "inputs",
                                 "target_revision", "body_hash", "changes"}
     assert "variable port changed" in step.summary and "4020" not in step.summary
     out = plans.apply_plan_id(ado, settings, res["plan_id"])
@@ -457,7 +457,7 @@ def test_rollback_newest_backup_apply_and_rerun(ado, settings):
     plan, res = plans.plan_rollback(ado, settings, "zztest", None)
     [step] = plan.steps
     assert step.kind == "ensure_release_restored"
-    assert set(step.params) == {"client", "org", "project", "template", "backup_file",
+    assert set(step.params) == {"client", "target", "org", "project", "release_template", "backup_file",
                                 "backup_sha256", "target_revision", "body_hash", "changes"}
     assert step.params["backup_file"] == str(bfile.resolve())
     assert "task New template step removed" in step.summary
@@ -547,7 +547,7 @@ def test_update_with_approvals_is_idempotent(ado, settings):
 
 
 def test_sync_and_rollback_put_the_right_id(ado, tmp_path):
-    s = Settings(org="o", project="p", template="PHR-ABC", home=tmp_path / "h",
+    s = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h",
                  write_targets=("PHR-ZZTEST", "PHR-ZZB"))
     created(ado, s, "zzb")
     zz = created(ado, s)
@@ -578,9 +578,9 @@ def _plan_of_kind(ado, settings, kind):
 
 
 @pytest.mark.parametrize("kind,key", [
-    ("create", "template_revision"), ("create", "body_hash"), ("create", "org"),
-    ("sync", "target_revision"), ("sync", "template_revision"), ("sync", "body_hash"),
-    ("update", "target_revision"), ("update", "body_hash"), ("update", "template"),
+    ("create", "release_template_revision"), ("create", "body_hash"), ("create", "org"),
+    ("sync", "target_revision"), ("sync", "release_template_revision"), ("sync", "body_hash"),
+    ("update", "target_revision"), ("update", "body_hash"), ("update", "release_template"),
     ("rollback", "target_revision"), ("rollback", "body_hash"), ("rollback", "backup_sha256"),
 ])
 def test_missing_stale_check_key_fails_closed(ado, settings, kind, key):
@@ -594,7 +594,7 @@ def test_missing_stale_check_key_fails_closed(ado, settings, kind, key):
 
 def test_apply_with_different_settings_target_fails(ado, settings):
     _plan, res = plans.plan_create(ado, settings, inputs())
-    other = Settings(org="other-org", project="Test Project", template="PHR-ABC", home=settings.home)
+    other = Settings(org="other-org", project="Test Project", release_template="PHR-ABC", repo_template="PHR-ABC", home=settings.home)
     out = plans.apply_plan_id(ado, other, res["plan_id"])
     assert out[0]["status"] == "failed" and "different target" in out[0]["detail"]
     assert "other-org" in out[0]["detail"] and not ado.posts
@@ -807,3 +807,54 @@ def test_sync_summary_names_stage_settings_that_change(ado, settings):
     assert shown["steps"][0]["params"]["changes"] == changes
     text = json.dumps(res) + plan_file(settings, res["plan_id"]) + json.dumps(shown)
     assert "8443" not in text and SECRET_VALUE not in text
+
+
+# ------------------------------------------- shared write guard, params.target (ADR-0018)
+def test_every_release_kind_requires_target():
+    for kind, keys in plans.REQUIRED_PARAMS.items():
+        assert "target" in keys and "client" in keys, kind
+
+
+def test_plan_without_target_fails_closed_at_apply(ado, settings):
+    """A plan saved before ADR-0018 (no params.target) is never applied."""
+    _plan, res = plans.plan_create(ado, settings, inputs())
+    _rewrite(settings, res["plan_id"], lambda p: p.pop("target"))
+    out = plans.apply_plan_id(ado, settings, res["plan_id"])
+    assert out[0]["status"] == "failed"
+    assert "target" in out[0]["detail"] and "create a new plan" in out[0]["detail"]
+    assert not ado.posts and not ado.puts
+
+
+def test_param_target_must_match_step_target(ado, settings):
+    _plan, res = plans.plan_create(ado, settings, inputs())
+    _rewrite(settings, res["plan_id"], lambda p: p.update(target="PHR-OTHER"))
+    out = plans.apply_plan_id(ado, settings, res["plan_id"])
+    assert out[0]["status"] == "failed" and not ado.posts
+
+
+def test_ensurer_apply_guards_repo_template(ado, settings, tmp_path):
+    """ReleaseEnsurer.apply itself refuses the repo template, before any write."""
+    _plan, res = plans.plan_create(ado, settings, inputs())
+    step = PlanStore(settings.plans_dir).load(res["plan_id"]).steps[0]
+    strict = Settings(org=settings.org, project=settings.project, release_template="PHR-ABC",
+                      repo_template="PHR-ZZTEST", home=settings.home, write_targets=("PHR-ZZTEST",))
+    with pytest.raises(PermissionError, match="repo template"):
+        plans.ReleaseEnsurer(strict).apply(step, ado)
+    assert not ado.posts
+
+
+@pytest.mark.parametrize("kind", ["create", "sync", "update", "rollback"])
+def test_plan_with_old_template_keys_fails_closed(ado, settings, kind):
+    """A plan saved before the rename (``template``/``template_revision``) is never applied."""
+    res = _plan_of_kind(ado, settings, kind)
+    posts, puts = len(ado.posts), len(ado.puts)
+
+    def to_old(p):
+        p["template"] = p.pop("release_template")
+        if "release_template_revision" in p:
+            p["template_revision"] = p.pop("release_template_revision")
+    _rewrite(settings, res["plan_id"], to_old)
+    out = plans.apply_plan_id(ado, settings, res["plan_id"])
+    assert out[0]["status"] == "failed"
+    assert "release_template" in out[0]["detail"] and "create a new plan" in out[0]["detail"]
+    assert (len(ado.posts), len(ado.puts)) == (posts, puts)

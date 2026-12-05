@@ -31,6 +31,9 @@ class FakeAdo:
         self.commits = {}      # commit id -> {"tree": tree id, "files": {path: (bytes, mode)}}
         self.writes = []
         self.reads = []
+        self.on_blob = None        # hook: called on every blob GET (simulates a slow download)
+        self.items_skip = set()    # paths Items - List leaves out (a truncated listing)
+        self.push_error = None     # exception raised by the push POST
         self._n = 0
         self.add_repo("PHR-ABC")
         self.set_template({"/README.md": b"PHR-ABC readme\r\n", "/src/app.cfg": b"name=abc\n",
@@ -97,7 +100,8 @@ class FakeAdo:
         parts = tail.split("/")
         repo = self._repo(parts[0])
         if parts[1] == "refs":
-            prefix = "refs/" + (params or {}).get("filter", "")
+            flt = (params or {}).get("filter")
+            prefix = "refs/" + flt if flt else ""
             return [{"name": n, "objectId": c} for n, c in sorted(repo["refs"].items()) if n.startswith(prefix)]
         if parts[1] == "items":
             assert params["versionDescriptor.versionType"] == "commit"
@@ -107,6 +111,8 @@ class FakeAdo:
                 segs = p.strip("/").split("/")
                 for i in range(1, len(segs)):
                     dirs.add("/" + "/".join(segs[:i]))
+                if p in self.items_skip:
+                    continue
                 out.append({"path": p, "objectId": sha1(b), "isSymLink": mode == "120000",
                             "gitObjectType": "commit" if mode == "160000" else "blob"})
             out += [{"path": d, "isFolder": True, "gitObjectType": "tree"} for d in sorted(dirs)]
@@ -116,6 +122,8 @@ class FakeAdo:
     def get_bytes(self, url, params=None, max_bytes=None):
         self.reads.append((url, dict(params or {})))
         assert params == {"$format": "octetstream"}
+        if self.on_blob:
+            self.on_blob()
         oid = url.rsplit("/", 1)[1]
         for c in self.commits.values():
             for b, _m in c["files"].values():
@@ -135,6 +143,8 @@ class FakeAdo:
             r = self.add_repo(body["name"])
             return {"id": r["id"], "name": r["name"]}
         if url.endswith("/pushes"):
+            if self.push_error:
+                raise self.push_error
             repo = self._repo(url.split("/")[-2])
             ref = body["refUpdates"][0]
             if ref["oldObjectId"] != "0" * 40 or ref["name"] in repo["refs"]:
@@ -142,13 +152,15 @@ class FakeAdo:
             files = {}
             for ch in body["commits"][0]["changes"]:
                 nc = ch["newContent"]
-                data = (nc["content"].encode("utf-8") if nc["contentType"] == "rawtext"
-                        else base64.b64decode(nc["content"]))
+                if nc["contentType"] != "base64encoded":
+                    raise AdoError(400, "test fake accepts base64encoded only", url)
+                data = base64.b64decode(nc["content"], validate=True)
                 files[ch["item"]["path"]] = (data, "100644")
             commit = self._id("c") + "2" * 30
             tpl_commit = self.repos["PHR-ABC"]["refs"][self.repos["PHR-ABC"]["defaultBranch"]]
-            same = {p: b for p, (b, _m) in files.items()} == \
-                {p: b for p, (b, _m) in self.commits[tpl_commit]["files"].items()}
+            tpl_files = self.commits[tpl_commit]["files"]
+            same = ({p: b for p, (b, _m) in files.items()} == {p: b for p, (b, _m) in tpl_files.items()}
+                    and all(m == "100644" for _b, m in tpl_files.values()))   # a push loses modes
             tree = self.commits[tpl_commit]["tree"] if same else self._id("t") + "3" * 30
             self.commits[commit] = {"tree": tree, "files": files}
             repo["refs"][ref["name"]] = commit
@@ -261,8 +273,7 @@ def test_apply_creates_and_seeds(ado, settings):
     assert body["refUpdates"] == [{"name": "refs/heads/main", "oldObjectId": "0" * 40}]
     assert body["commits"][0]["comment"] == "Initial commit from template PHR-ABC"
     kinds = {c["item"]["path"]: c["newContent"]["contentType"] for c in body["commits"][0]["changes"]}
-    assert kinds == {"/README.md": "rawtext", "/src/app.cfg": "rawtext", "/bom.txt": "rawtext",
-                     "/other.txt": "rawtext", "/img/logo.png": "base64encoded", "/bin/latin1.txt": "base64encoded"}
+    assert set(kinds.values()) == {"base64encoded"} and len(kinds) == 6
     assert out[1]["result"]["tree_matches_template"] is True and out[1]["result"]["file_count"] == 6
     assert "content" not in json.dumps(out[1]["result"])
 
@@ -291,9 +302,13 @@ def test_replan_unchanged_and_reapply_no_writes(ado, settings):
 
 def test_existing_repo_with_commits_is_unchanged(ado, settings):
     r = ado.add_repo("PHR-ZZTEST")
-    r["refs"]["refs/heads/dev"] = "f" * 40
+    r["refs"]["refs/tags/v1"] = "f" * 40          # any ref counts, tags too
+    del ado.repos["PHR-ABC"]["defaultBranch"]      # a broken template must not block a seeded client
+    ado.reads.clear()
     _plan, result = rp.plan_repo_create(ado, settings, "zztest")
     assert result["steps"] == [] and result["unchanged"] == ["PHR-ZZTEST"]
+    assert not any("/items" in u or "/blobs/" in u for u, _p in ado.reads)
+    assert rp.steps_repo_create(ado, settings, "zztest") == []
 
 
 def test_existing_empty_repo_only_seeds(ado, settings):
@@ -308,9 +323,97 @@ def test_branch_appears_between_plan_and_apply_no_push(ado, settings):
     r = ado.add_repo("PHR-ZZTEST")
     plan, _ = rp.plan_repo_create(ado, settings, "zztest")
     step = plan.steps[0]
-    r["refs"]["refs/heads/feature"] = "e" * 40
-    out = rp.RepoEnsurer(settings).apply(step, ado)
-    assert out["pushed"] is False and ado.writes == []
+    r["refs"]["refs/tags/t"] = "e" * 40
+    with pytest.raises(ValueError, match="repo is no longer empty; not seeded"):
+        rp.RepoEnsurer(settings).apply(step, ado)
+    assert ado.writes == []
+
+
+def test_late_race_ref_appears_during_blob_downloads(ado, settings):
+    r = ado.add_repo("PHR-ZZTEST")
+    plan, _ = rp.plan_repo_create(ado, settings, "zztest")
+    ado.on_blob = lambda: r["refs"].setdefault("refs/heads/someone", "a" * 40)
+    out = apply(ado, settings, plan.id)
+    assert out[0]["status"] == "failed" and "repo is no longer empty; not seeded" in out[0]["detail"]
+    assert ado.writes == []
+
+
+def test_items_missing_a_file_is_refused(ado, settings):
+    ado.items_skip = {"/other.txt"}
+    with pytest.raises(ValueError, match="Items and Trees disagree"):
+        rp.plan_repo_create(ado, settings, "zztest")
+
+
+def test_items_truncated_between_plan_and_apply_no_push(ado, settings):
+    ado.add_repo("PHR-ZZTEST")
+    plan, _ = rp.plan_repo_create(ado, settings, "zztest")
+    ado.items_skip = {"/img/logo.png"}
+    out = apply(ado, settings, plan.id)
+    assert out[0]["status"] == "failed" and "Items and Trees disagree" in out[0]["detail"]
+    assert ado.writes == []
+
+
+def test_body_limit(ado, settings, monkeypatch):
+    monkeypatch.setattr(rp, "MAX_BODY_BYTES", 500)
+    with pytest.raises(ValueError, match="base64 push body"):
+        rp.plan_repo_create(ado, settings, "zztest")
+    assert rp.estimated_body_bytes([rp._Entry("/a", "x", 3)]) >= 4
+
+
+def test_body_limit_at_apply(ado, settings, monkeypatch):
+    ado.add_repo("PHR-ZZTEST")
+    plan, _ = rp.plan_repo_create(ado, settings, "zztest")
+    monkeypatch.setattr(rp, "estimated_body_bytes", lambda files: 0)
+    monkeypatch.setattr(rp, "MAX_BODY_BYTES", 300)
+    out = apply(ado, settings, plan.id)
+    assert out[0]["status"] == "failed" and "push body is" in out[0]["detail"]
+    assert ado.writes == []
+
+
+def test_push_timeout_says_it_may_have_been_applied(ado, settings):
+    ado.add_repo("PHR-ZZTEST")
+    plan, _ = rp.plan_repo_create(ado, settings, "zztest")
+    ado.push_error = TimeoutError("read timed out")
+    out = apply(ado, settings, plan.id)
+    assert out[0]["status"] == "failed"
+    assert "the push may have been applied: check repo PHR-ZZTEST before re-planning" in out[0]["detail"]
+    ado.push_error = AdoError(503, "unavailable", "u")
+    out = apply(ado, settings, plan.id)
+    assert "may have been applied" in out[0]["detail"]
+
+
+def test_repo_without_name_is_refused(ado, settings, monkeypatch):
+    ado.add_repo("PHR-ZZTEST")
+    plan, _ = rp.plan_repo_create(ado, settings, "zztest")
+    real = rp._get_repo
+    monkeypatch.setattr(rp, "_get_repo", lambda a, n: {k: v for k, v in (real(a, n) or {}).items()
+                                                       if k != "name"} or None)
+    with pytest.raises(ValueError, match="has no name"):
+        rp.RepoEnsurer(settings).apply(plan.steps[0], ado)
+    assert ado.writes == []
+
+
+def test_seed_content_mismatch_fails(ado, settings, monkeypatch):
+    ado.add_repo("PHR-ZZTEST")
+    plan, _ = rp.plan_repo_create(ado, settings, "zztest")
+    real = ado.post_json
+
+    def other_tree(url, body, params=None):
+        out = real(url, body, params)
+        out["commits"][0]["treeId"] = "f" * 40
+        return out
+    monkeypatch.setattr(ado, "post_json", other_tree)
+    out = apply(ado, settings, plan.id)
+    assert out[0]["status"] == "failed"
+    assert "seed content differs from the template; check repo PHR-ZZTEST before re-planning" in out[0]["detail"]
+
+
+def test_exec_bit_tree_difference_is_a_warning(ado, settings):
+    ado.set_template({"/run.sh": b"#!/bin/sh\n", "/a.txt": b"a"}, modes={"/run.sh": "100755"})
+    plan, _ = rp.plan_repo_create(ado, settings, "zztest")
+    out = apply(ado, settings, plan.id)
+    assert out[1]["status"] == "changed" and out[1]["result"]["tree_matches_template"] is False
+    assert "executable bit" in out[1]["result"]["warning"]
 
 
 def test_stale_template_refused(ado, settings):
@@ -332,7 +435,7 @@ def test_blob_mismatch_refused(ado, settings, monkeypatch):
     assert ado.writes == []
 
 
-def test_repo_create_409_reports_exists(ado, settings):
+def test_repo_create_409_is_a_failure_not_changed(ado, settings, monkeypatch):
     plan, _ = rp.plan_repo_create(ado, settings, "zztest")
     step = plan.steps[0]
     real_get = rp._get_repo
@@ -344,13 +447,18 @@ def test_repo_create_409_reports_exists(ado, settings):
             ado.add_repo("PHR-ZZTEST")
             return None
         return real_get(a, name)
-    rp_get = rp._get_repo
-    try:
-        rp._get_repo = racing
-        out = rp.RepoEnsurer(settings).apply(step, ado)
-    finally:
-        rp._get_repo = rp_get
-    assert out["created"] is False and len(ado.writes) == 1   # one POST, not retried
+    monkeypatch.setattr(rp, "_get_repo", racing)
+    with pytest.raises(ValueError, match="already exists .*nothing was created"):
+        rp.RepoEnsurer(settings).apply(step, ado)
+    assert len(ado.writes) == 1   # one POST, not retried
+
+
+def test_repo_appearing_before_create_is_a_failure(ado, settings):
+    plan, _ = rp.plan_repo_create(ado, settings, "zztest")
+    ado.add_repo("PHR-ZZTEST")
+    with pytest.raises(ValueError, match="appeared after the check"):
+        rp.RepoEnsurer(settings).apply(plan.steps[0], ado)
+    assert ado.writes == []
 
 
 def test_write_guard_non_allowed_target(ado, tmp_path):
@@ -498,7 +606,7 @@ def _create_template(ens, step, ado):
         rp._get_repo = real
 
 
-def test_push_tolerates_empty_write_response(ado, settings, monkeypatch):
+def test_empty_push_response_fails_closed(ado, settings, monkeypatch):
     ado.add_repo("PHR-ZZTEST")
     plan, _ = rp.plan_repo_create(ado, settings, "zztest")
     real = ado.post_json
@@ -508,7 +616,7 @@ def test_push_tolerates_empty_write_response(ado, settings, monkeypatch):
         return {}
     monkeypatch.setattr(ado, "post_json", empty)
     out = apply(ado, settings, plan.id)
-    assert out[0]["status"] == "changed" and out[0]["result"]["pushed"] is True
+    assert out[0]["status"] == "failed" and "seed content differs" in out[0]["detail"]
 
 
 def test_pending_at_apply_fails_and_does_not_push(ado, settings, tmp_path):

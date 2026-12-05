@@ -9,10 +9,12 @@ Kinds (both carry ``target`` == ``repo_name`` == ``Step.target``, plus ``org``,
 
 * ``ensure_repo``: create ``PHR-<CODE>`` in the project if it does not exist. An
   existing repo is left alone (unchanged).
-* ``ensure_repo_seed``: if the client repo has NO branches, push the repo template's
-  default branch tree (as-is, nothing rewritten) as ONE initial commit on the same
-  branch name. A repo with any branch is unchanged ("repo already has commits; not
-  seeded"). Extra params: ``template_branch``, ``template_commit``, ``template_hash``
+* ``ensure_repo_seed``: if the client repo has NO refs (branches or tags), push the
+  repo template's default branch tree (as-is, nothing rewritten, every file
+  base64encoded) as ONE initial commit on the same branch name. A repo with any ref
+  is unchanged ("repo already has commits; not seeded"). Refs are re-read right
+  before the POST; the returned treeId must equal the template's (unless executable
+  bits were lost). Extra params: ``template_branch``, ``template_commit``, ``template_hash``
   (sha256 of ``{branch, commit}``), ``file_count``, ``total_bytes``. At apply the tip
   is re-read (a moved tip: "template changed: create a new plan") and the tree is read
   at the stored commit (``versionType=commit``); each blob's git sha1 is verified.
@@ -50,8 +52,8 @@ from ...core.redact import scrub
 from ...core.settings import Settings
 
 __all__ = ["KINDS", "ENSURE_REPO", "ENSURE_REPO_SEED", "MAX_TOTAL_BYTES", "MAX_FILES",
-           "MAX_FILE_BYTES", "SCAN_MAX_FILE_BYTES", "SCAN_MAX_FILES", "ZERO_OBJECT_ID",
-           "REQUIRED_PARAMS", "template_hash", "is_text", "plan_repo_create",
+           "MAX_FILE_BYTES", "MAX_BODY_BYTES", "SCAN_MAX_FILE_BYTES", "SCAN_MAX_FILES", "ZERO_OBJECT_ID",
+           "NOT_EMPTY", "REQUIRED_PARAMS", "template_hash", "estimated_body_bytes", "is_text", "plan_repo_create",
            "steps_repo_create", "RepoEnsurer", "registry"]
 
 KINDS: Tuple[str, ...] = ("ensure_repo", "ensure_repo_seed")
@@ -66,6 +68,11 @@ MAX_FILE_BYTES = 25 * 1024 * 1024
 # Best-effort content scan for the template code at plan time (no full download).
 SCAN_MAX_FILE_BYTES = 1024 * 1024
 SCAN_MAX_FILES = 300
+# Every file is sent base64encoded (the only byte-exact documented form), so the JSON
+# push body is about 4/3 of the content plus per-file overhead. Refused above this,
+# at plan time (estimate) and at apply (the real body).
+MAX_BODY_BYTES = 70 * 1024 * 1024
+PER_FILE_OVERHEAD = 120   # bytes of JSON around each file's content, plus its path
 
 ZERO_OBJECT_ID = "0" * 40
 HEADS = "refs/heads/"
@@ -82,6 +89,7 @@ MAX_SUMMARY = 300
 
 EXISTS_DETAIL = "repo exists; not created by this apply"
 SEEDED_DETAIL = "repo already has commits; not seeded"
+NOT_EMPTY = "repo is no longer empty; not seeded"
 STALE_MESSAGE = "template changed: create a new plan"
 
 _TARGET_KEYS = ("org", "project", "repo_template")
@@ -104,7 +112,8 @@ def template_hash(branch: str, commit: str) -> str:
 
 
 def is_text(data: bytes) -> bool:
-    """Valid UTF-8 with no NUL byte counts as text (pushed as rawtext)."""
+    """Valid UTF-8 with no NUL byte counts as text. Used only by the plan-time content
+    scan; every file is PUSHED base64encoded."""
     if b"\x00" in data:
         return False
     try:
@@ -135,6 +144,18 @@ def _get_repo(ado: Any, name: str) -> Optional[Dict[str, Any]]:
 def _heads(ado: Any, repo_id: str, prefix: str = "heads/") -> List[Dict[str, Any]]:
     refs = ado.get_paged(f"{_repo_url(ado, repo_id)}/refs", {"filter": prefix})
     return [r for r in refs if isinstance(r, dict) and str(r.get("name", "")).startswith(HEADS)]
+
+
+def _any_refs(ado: Any, repo_id: str) -> List[Dict[str, Any]]:
+    """Every ref of the repo (branches, tags, anything): no filter. Empty = an empty repo
+    (LIVE CHECK: what an empty repo returns)."""
+    refs = ado.get_paged(f"{_repo_url(ado, repo_id)}/refs")
+    return [r for r in refs if isinstance(r, dict) and r.get("name")]
+
+
+def _may_have_pushed(name: str, why: str) -> ValueError:
+    return ValueError(f"push to {name} did not complete cleanly ({why}); the push may have been "
+                      f"applied: check repo {name} before re-planning")
 
 
 def _summary(text: str) -> str:
@@ -200,6 +221,7 @@ def _read_tree(ado: Any, settings: Settings, repo_id: str, branch: str, commit: 
         raise ValueError(f"repo template {tpl_name}: commit {commit} has no treeId; cannot list sizes")
     tree = ado.get_json(f"{base}/trees/{seg(tree_id)}", {"recursive": "true"})
     sizes: Dict[str, int] = {}
+    tree_blobs: Dict[str, str] = {}
     problems: List[str] = []
     exec_paths: List[str] = []
     for t in tree.get("treeEntries") or []:
@@ -212,8 +234,10 @@ def _read_tree(ado: Any, settings: Settings, repo_id: str, branch: str, commit: 
             problems.append(f"submodule /{rel.lstrip('/')}")
         elif mode == EXEC_MODE:
             exec_paths.append("/" + rel.lstrip("/"))
-        if t.get("gitObjectType") == "blob" and isinstance(t.get("size"), int):
-            sizes[str(t.get("objectId"))] = t["size"]
+        if t.get("gitObjectType") == "blob":
+            tree_blobs["/" + rel.lstrip("/")] = str(t.get("objectId") or "")
+            if isinstance(t.get("size"), int):
+                sizes[str(t.get("objectId"))] = t["size"]
     files: List[_Entry] = []
     for it in items:
         if not isinstance(it, dict) or it.get("isFolder") or it.get("gitObjectType") == "tree":
@@ -239,6 +263,14 @@ def _read_tree(ado: Any, settings: Settings, repo_id: str, branch: str, commit: 
         raise ValueError(f"repo template {tpl_name} cannot be copied by a push (symlinks and submodules "
                          f"are not supported): {'; '.join(uniq[:20])}"
                          + (f" (+{len(uniq) - 20} more)" if len(uniq) > 20 else ""))
+    item_blobs = {f.path: f.object_id for f in files}
+    if item_blobs != tree_blobs:
+        only_items = sorted(set(item_blobs) - set(tree_blobs))
+        only_tree = sorted(set(tree_blobs) - set(item_blobs))
+        differ = sorted(p for p in set(item_blobs) & set(tree_blobs) if item_blobs[p] != tree_blobs[p])
+        raise ValueError(f"repo template {tpl_name}: Items and Trees disagree at {commit[:8]} (only in "
+                         f"Items: {only_items[:5]}, only in the tree: {only_tree[:5]}, different objects: "
+                         f"{differ[:5]}); refusing to seed an incomplete copy")
     files.sort(key=lambda f: f.path)
     t = _Template(repo_id=repo_id, branch=branch, commit=commit, tree_id=tree_id, files=files,
                   exec_paths=sorted(set(exec_paths)))
@@ -260,6 +292,15 @@ def _check_limits(tpl_name: str, t: _Template) -> None:
     if t.total_bytes > MAX_TOTAL_BYTES:
         raise ValueError(f"repo template {tpl_name} holds {_mb(t.total_bytes)}, above the "
                          f"{_mb(MAX_TOTAL_BYTES)} limit for one initial push; seed this repo another way")
+    body = estimated_body_bytes(t.files)
+    if body > MAX_BODY_BYTES:
+        raise ValueError(f"repo template {tpl_name}: the base64 push body would be about {_mb(body)}, "
+                         f"above the {_mb(MAX_BODY_BYTES)} limit; seed this repo another way")
+
+
+def estimated_body_bytes(files: List[_Entry]) -> int:
+    """Upper estimate of the JSON push body: base64 content + path + per-file overhead."""
+    return sum(4 * ((f.size + 2) // 3) + len(f.path.encode("utf-8")) + PER_FILE_OVERHEAD for f in files) + 1024
 
 
 def _blob(ado: Any, repo_id: str, f: _Entry, max_bytes: int) -> bytes:
@@ -344,6 +385,9 @@ def _build(ado: Any, settings: Settings, client: Any):
     repo = _get_repo(ado, name)
     if repo is not None and repo.get("isDisabled"):
         raise ValueError(f"repository {name} exists but is disabled; enable it in Azure DevOps first")
+    if repo is not None and _any_refs(ado, repo["id"]):
+        # Already created and seeded: nothing to do, and a template problem must not block it.
+        return name, [], [], [], None
     try:
         repo_id, branch, commit = _template_tip(ado, settings)
         t = _read_tree(ado, settings, repo_id, branch, commit)
@@ -358,14 +402,15 @@ def _build(ado: Any, settings: Settings, client: Any):
     s2 = Step(id="2", kind=ENSURE_REPO_SEED, target=name, permission=PERMISSION_SEED, params=seed_params,
               summary=_summary(f"seed {name} from {settings.repo_template} {t.branch[len(HEADS):]}"
                                f"@{t.commit[:8]}: {len(t.files)} file(s), {_mb(t.total_bytes)}, one initial "
-                               "commit (only if the repo has no branches; files copied as-is)"))
+                               "commit (only if the repo has no refs; files copied as-is, base64)"))
     return name, [s1, s2], warnings, files, t
 
 
 # -------------------------------------------------------------- plan builders
 def steps_repo_create(ado: Any, settings: Settings, client: Any) -> List[Step]:
     """Both steps (``ensure_repo``, ``ensure_repo_seed``) for ``client``, for composing a
-    larger plan (Phase 6). Same refusals as ``plan_repo_create``. Reads only."""
+    larger plan (Phase 6); none when the repo already exists and has refs (nothing to
+    do; the template is not read). Same refusals as ``plan_repo_create``. Reads only."""
     return _build(ado, settings, client)[1]
 
 
@@ -439,7 +484,7 @@ class RepoEnsurer:
             return _pending(name)
         if repo.get("isDisabled"):
             raise ValueError(f"repository {name} is disabled")
-        return SEEDED_DETAIL if _heads(ado, repo["id"]) else False
+        return SEEDED_DETAIL if _any_refs(ado, repo["id"]) else False
 
     # -- apply (writes)
     def apply(self, step: Step, ado: Any) -> Dict[str, Any]:
@@ -451,9 +496,9 @@ class RepoEnsurer:
 
     def _apply_repo(self, step: Step, ado: Any) -> Dict[str, Any]:
         name = step.params["repo_name"]
-        repo = _get_repo(ado, name)
-        if repo is not None:
-            return {"id": repo.get("id"), "name": repo.get("name"), "created": False}
+        if _get_repo(ado, name) is not None:
+            raise ValueError(f"repo {name} appeared after the check (created by someone else); "
+                             "nothing was created by this apply")
         proj = ado.get_json(f"{ado.org_api}/projects/{seg(ado.project)}")
         project_id = proj.get("id")
         guard_not_template(self.settings, name)
@@ -466,11 +511,9 @@ class RepoEnsurer:
         except AdoError as e:
             if e.status != 409:
                 raise
-            repo = _get_repo(ado, name)   # created concurrently: report, never retry the POST
-            if repo is None:
-                raise
-            return {"id": repo.get("id"), "name": repo.get("name"), "created": False}
-        return {"id": out.get("id"), "name": out.get("name"), "created": True}
+            # Created concurrently (or a name clash): report it, never retry the POST.
+            raise ValueError(f"repo {name} already exists (HTTP 409); nothing was created by this apply") from None
+        return {"id": out.get("id"), "name": out.get("name") or name, "created": True}
 
     def _apply_seed(self, step: Step, ado: Any) -> Dict[str, Any]:
         p, s = step.params, self.settings
@@ -480,10 +523,13 @@ class RepoEnsurer:
             raise ValueError(f"repo {name} does not exist (ensure_repo must run first); nothing was pushed")
         if repo.get("isDisabled"):
             raise ValueError(f"repository {name} is disabled; nothing was pushed")
-        guard_not_template(self.settings, repo.get("name"))
-        if _heads(ado, repo["id"]):
-            # A branch appeared after check: pushing would create a second root. Leave it.
-            return {"pushed": False, "detail": SEEDED_DETAIL}
+        repo_name = repo.get("name")
+        if not isinstance(repo_name, str) or not repo_name.strip():
+            raise ValueError(f"repo {name}: the response has no name; refusing to push")
+        guard_not_template(self.settings, repo_name)
+        if _any_refs(ado, repo["id"]):
+            # A ref appeared after check: pushing would create a second root. Leave it.
+            raise ValueError(f"{NOT_EMPTY} (a ref appeared after the check); nothing was pushed")
         tpl_repo_id, branch, commit = _template_tip(ado, s)
         if template_hash(branch, commit) != p["template_hash"] or branch != p["template_branch"] \
                 or commit != p["template_commit"]:
@@ -495,24 +541,42 @@ class RepoEnsurer:
             data = _blob(ado, tpl_repo_id, f, MAX_FILE_BYTES)
             if _git_blob_sha1(data) != f.object_id:
                 raise ValueError(f"blob {f.path}: content does not match its object id; nothing was pushed")
-            if is_text(data):
-                content = {"content": data.decode("utf-8"), "contentType": "rawtext"}
-            else:
-                content = {"content": base64.b64encode(data).decode("ascii"), "contentType": "base64encoded"}
+            # base64encoded for EVERY file: the only byte-exact documented form.
+            content = {"content": base64.b64encode(data).decode("ascii"), "contentType": "base64encoded"}
             changes.append({"changeType": "add", "item": {"path": f.path}, "newContent": content})
         body = {
             "refUpdates": [{"name": t.branch, "oldObjectId": ZERO_OBJECT_ID}],
             "commits": [{"comment": f"Initial commit from template {s.repo_template}", "changes": changes}],
         }
+        size = len(json.dumps(body).encode("utf-8"))
+        if size > MAX_BODY_BYTES:
+            raise ValueError(f"push body is {_mb(size)}, above the {_mb(MAX_BODY_BYTES)} limit; nothing was pushed")
         guard_not_template(self.settings, name)
-        guard_not_template(self.settings, repo.get("name"))
+        guard_not_template(self.settings, repo_name)
+        # Late race: blob downloads take time. Re-read EVERY ref right before the POST.
+        if _any_refs(ado, repo["id"]):
+            raise ValueError(f"{NOT_EMPTY} (a ref appeared while reading the template); nothing was pushed")
         # Pushes - Create (7.1): POST .../pushes, scope vso.code_write. Not retried.
-        out = ado.post_json(f"{_repo_url(ado, repo['id'])}/pushes", body)
+        try:
+            out = ado.post_json(f"{_repo_url(ado, repo['id'])}/pushes", body)
+        except AdoError as e:
+            if e.status == 409 or 400 <= e.status < 500:
+                raise
+            raise _may_have_pushed(name, f"HTTP {e.status}") from None
+        except Exception as e:   # timeout, connection reset: the server may have accepted it
+            raise _may_have_pushed(name, type(e).__name__) from None
         commits = out.get("commits") or [{}]
         first = commits[0] if isinstance(commits[0], dict) else {}
-        return {"pushed": True, "pushId": out.get("pushId"), "commitId": first.get("commitId"),
-                "branch": t.branch, "file_count": len(t.files), "total_bytes": t.total_bytes,
-                "tree_matches_template": first.get("treeId") == t.tree_id}
+        result = {"pushed": True, "pushId": out.get("pushId"), "commitId": first.get("commitId"),
+                  "branch": t.branch, "file_count": len(t.files), "total_bytes": t.total_bytes,
+                  "tree_matches_template": first.get("treeId") == t.tree_id}
+        if not result["tree_matches_template"]:
+            if not t.exec_paths:
+                raise ValueError(f"seed content differs from the template; check repo {name} before "
+                                 f"re-planning (tree {first.get('treeId')} != {t.tree_id})")
+            result["warning"] = ("tree differs from the template, as expected: the executable bit of "
+                                 f"{len(t.exec_paths)} file(s) is lost")
+        return result
 
 
 def registry(settings: Settings) -> Dict[str, RepoEnsurer]:

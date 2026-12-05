@@ -582,3 +582,31 @@ def test_no_secret_values_in_plan_files_or_output(ado, settings, monkeypatch):
     files = "".join(p.read_text(encoding="utf-8") for p in settings.plans_dir.glob("*.json"))
     assert SECRET not in files
     assert SECRET not in json.dumps(gres) and SECRET not in json.dumps(pres)
+
+
+# ------------------------------------------- fix round 2: repo exists, groups missing
+def test_existing_repo_missing_groups_baseline_catches_shared_deny(ado, settings):
+    ado.add_repo("PHR-ZZTEST")
+    g = plans.steps_group_create(ado, settings, "zztest")
+    p = plans.steps_permissions_apply(ado, settings, "zztest", first_id=len(g) + 1)
+    base = {b["group"]: b for b in p[0].params["client_baseline"]}
+    assert base["PHR-ZZTEST Approvers"] == {"group": "PHR-ZZTEST Approvers", "absent": True}
+    assert base["[Proj]\Readers"] == {"group": "[Proj]\Readers", "absent": True}
+    ado.client_acl()["aces"][ado.ace("Readers")] = {"allow": 0, "deny": 2}   # hand-made deny
+    from phr_devops.core.plans import new_plan
+    results = run(new_plan("onboard", g + p), settings, ado, apply=True)
+    assert statuses(results) == ["changed", "changed", "failed"]
+    assert "client permissions changed: create a new plan" in results[2].detail
+    assert ado.client_acl()["aces"][ado.ace("Readers")] == {"allow": 0, "deny": 2}
+
+
+def test_existing_repo_missing_groups_normal_flow_passes(ado, settings):
+    ado.add_repo("PHR-ZZTEST")
+    ado.client_acl()["aces"]["Microsoft.TeamFoundation.Identity;S-user"] = {"allow": 2, "deny": 0}
+    g = plans.steps_group_create(ado, settings, "zztest")
+    p = plans.steps_permissions_apply(ado, settings, "zztest", first_id=len(g) + 1)
+    assert {"group": "Some User", "allow": 2, "deny": 0} in p[0].params["client_baseline"]
+    from phr_devops.core.plans import new_plan
+    plan = new_plan("onboard", g + p)
+    assert statuses(run(plan, settings, ado, apply=True)) == ["changed", "changed", "changed"]
+    assert statuses(run(plan, settings, ado, apply=True)) == ["unchanged"] * 3

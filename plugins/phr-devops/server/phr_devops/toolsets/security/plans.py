@@ -517,7 +517,9 @@ def _other_client(short: str, name: str, settings: Settings) -> Optional[str]:
 
 def _client_desired(ado: Any, name: str, groups: List[Dict[str, Any]], entries: List[Dict[str, Any]]
                     ) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Dict[str, Any]]], List[str]]:
-    """(client repo or None, {ACE descriptor: entry} or None, missing dependencies)."""
+    """(client repo or None, {ACE descriptor: entry} for every entry that resolves now,
+    missing dependencies). When something is missing the mapping is partial: client
+    groups that do not exist yet are left out (callers treat them as pending)."""
     repo = _repo(ado, name)
     missing: List[str] = [] if repo is not None else [f"repo {name}"]
     subjects: Dict[str, str] = {}
@@ -529,12 +531,12 @@ def _client_desired(ado: Any, name: str, groups: List[Dict[str, Any]], entries: 
             missing.append(f"group {e['group']}")
         else:
             subjects[e["group"]] = g["descriptor"]
-    if missing:
-        return repo, None, missing
     idents = _identities(ado, sorted(set(subjects.values())), "subjectDescriptors") if subjects else {}
     desired: Dict[str, Dict[str, Any]] = {}
     for e in entries:
         if e["mapping"] == "client group":
+            if e["group"] not in subjects:
+                continue   # missing: created by an earlier step
             ident = idents.get(subjects[e["group"]].casefold())
             desc = (ident or {}).get("descriptor")
             if not desc:
@@ -543,7 +545,7 @@ def _client_desired(ado: Any, name: str, groups: List[Dict[str, Any]], entries: 
         else:
             desc = e["descriptor"]
         desired[desc] = e
-    return repo, desired, []
+    return repo, desired, missing
 
 
 def _differences(desired: Mapping[str, Mapping[str, Any]], current: Mapping[str, Mapping[str, int]]
@@ -631,6 +633,17 @@ def _perm_steps(ado: Any, settings: Settings, name: str, first_id: int) -> Tuple
                f"from {settings.repo_template} ({remapped} remapped to client groups, "
                f"{len(entries) - remapped} kept as-is; other entries are left alone)")
     baseline: Any = UNKNOWN_BASELINE
+    if missing and repo is not None:
+        # The repo exists: record what the managed entries hold now, so apply cannot
+        # silently overwrite a hand-made change; groups not created yet are "absent".
+        if repo["id"] == r["template_repo_id"]:
+            raise ValueError(f"{name} resolves to the template repo itself; refusing")
+        _inh, current = _read_acl(ado, pid, repo["id"])
+        resolved = {e["group"].casefold() for e in desired.values()}
+        baseline = sorted(_baseline(desired, current)
+                          + [{"group": e["group"], "absent": True} for e in entries
+                             if e["mapping"] == "client group" and e["group"].casefold() not in resolved],
+                          key=lambda b: b["group"].casefold())
     if missing:
         state = f"pending: needs {', '.join(missing)} (created by an earlier step)"
         summary += f"; {state}"

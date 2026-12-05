@@ -209,6 +209,15 @@ def test_dependency_pending_at_plan_time_dry_run_does_not_crash(settings):
     assert ado.writes() == []
 
 
+def test_applied_steps_planned_while_pending_do_not_say_pending(settings):
+    ado = FakeAdo(with_client_repo=False)
+    plan, _ = plans.plan_ci_create(ado, settings, "PHR-ZZTEST")
+    ado.add_client_repo()
+    results = _apply(plan, settings, ado)
+    assert [r.status for r in results] == ["changed", "changed", "changed"]
+    assert all("pending" not in r.detail for r in results), [r.detail for r in results]
+
+
 def test_apply_with_repo_missing_fails_before_writing_the_definition(settings):
     ado = FakeAdo(with_client_repo=False)
     plan, _ = plans.plan_ci_create(ado, settings, "PHR-ZZTEST")

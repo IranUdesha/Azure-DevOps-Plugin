@@ -48,7 +48,7 @@ docs/                                  PLAN.md, adr/, diagrams/
 
 ## Current state (2026-12-05)
 
-- Branch `phase-5-provisioning` (Phase 4a + 5, ADR-0018). Plugin version 0.6.0. The MCP server exposes 21 tools:
+- Branch `phase-5-provisioning` (Phase 4a + 5, ADR-0018). Plugin version 0.6.1. The MCP server exposes 21 tools:
   - Read-only: `whoami`, `check_connection`, `release_list`, `release_show`, `release_diff`, `repo_show`, `ci_show`, `policy_show`, `group_show`, `client_inspect`, `plan_show`.
   - Release plan tools: `release_plan_create`, `release_plan_sync`, `release_plan_update`, `release_plan_rollback`.
   - Provisioning plan tools, copied from the repo template: `repo_plan_create`, `group_plan_create`, `permissions_plan_apply`, `ci_plan_create`, `policy_plan_apply`. Order: repo → groups → permissions → CI → policies → release.

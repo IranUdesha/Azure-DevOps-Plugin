@@ -221,7 +221,7 @@ def test_plan_with_dependencies_pending_writes_nothing(settings):
     assert len(plan.steps) == 5
     for s in plan.steps:
         assert s.kind == plans.KIND and s.target == "PHR-ZZTEST" and s.params["target"] == "PHR-ZZTEST"
-        assert "pending, needs repo PHR-ZZTEST" in s.summary and "earlier step" in s.summary
+        assert "[pending: needs repo PHR-ZZTEST" in s.summary and "earlier step" in s.summary
         assert s.params["repo_template"] == "PHR-ABC"
     # the CI and group dependencies are named too
     summaries = " ".join(s.summary for s in plan.steps)

@@ -361,8 +361,10 @@ def test_permissions_apply_sets_exactly_managed_aces(ado, settings):
     acl["aces"][unmanaged] = {"allow": 2, "deny": 0}
     acl["aces"][ado.ace("Readers")] = {"allow": 2 | 4, "deny": 0}      # managed, wrong value
     n = len(ado.writes)
+    assert "[pending: needs repo PHR-ZZTEST" in pplan.steps[0].summary
     results = run(pplan, settings, ado, apply=True)
     assert statuses(results) == ["changed"], results[0].detail
+    assert "pending" not in results[0].detail
     sets = ado.writes[n:]
     assert len(sets) == 1 and sets[0][1]["merge"] is False
     sent = {e["descriptor"] for e in sets[0][1]["accessControlEntries"]}

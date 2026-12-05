@@ -60,7 +60,7 @@ from ...core.ado import (GRAPH_API_VERSION, READBACK_ATTEMPTS, AdoError, Revisio
 from ...core.guard import TARGET_PARAM, guard_not_template, guard_step, guard_target
 from ...core.naming import (client_code, client_name, is_template_token, mentions_template,
                            swap_template)
-from ...core.plans import Pending, Plan, PlanStore, Step, new_plan
+from ...core.plans import Pending, Plan, PlanStore, Step, new_plan, pending_note
 from ...core.redact import scrub
 from ...core.settings import Settings
 
@@ -647,7 +647,7 @@ def _perm_steps(ado: Any, settings: Settings, name: str, first_id: int) -> Tuple
                           key=lambda b: b["group"].casefold())
     if missing:
         state = f"pending: needs {', '.join(missing)} (created by an earlier step)"
-        summary += f"; {state}"
+        summary += pending_note(state)
     else:
         if repo["id"] == r["template_repo_id"]:
             raise ValueError(f"{name} resolves to the template repo itself; refusing")

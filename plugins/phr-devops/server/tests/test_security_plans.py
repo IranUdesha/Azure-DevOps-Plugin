@@ -610,3 +610,49 @@ def test_existing_repo_missing_groups_normal_flow_passes(ado, settings):
     plan = new_plan("onboard", g + p)
     assert statuses(run(plan, settings, ado, apply=True)) == ["changed", "changed", "changed"]
     assert statuses(run(plan, settings, ado, apply=True)) == ["unchanged"] * 3
+
+
+# ------------------------------------------- read-back after ACE Set (eventual consistency)
+def _lagging_acl_reads(ado, monkeypatch, stale_reads):
+    """After the ACE Set, the next ``stale_reads`` ACL reads still show the old entries."""
+    import copy
+    real_get, real_post = ado.get_json, ado.post_json
+    state = {"snapshot": None, "left": 0}
+
+    def post(url, body, params=None):
+        if url == f"{O}/accesscontrolentries/{NS}":
+            state["snapshot"] = real_get(f"{O}/accesscontrollists/{NS}",
+                                         {"token": body["token"], "recurse": "false",
+                                          "includeExtendedInfo": "false"})
+            state["left"] = stale_reads
+        return real_post(url, body, params)
+
+    def get(url, params=None):
+        if url == f"{O}/accesscontrollists/{NS}" and state["left"] > 0:
+            state["left"] -= 1
+            return copy.deepcopy(state["snapshot"])
+        return real_get(url, params)
+    monkeypatch.setattr(ado, "post_json", post)
+    monkeypatch.setattr(ado, "get_json", get)
+    slept = []
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", slept.append)
+    return slept
+
+
+def test_permissions_read_back_waits_for_a_slow_ace_set(ado, settings, monkeypatch):
+    _onboard(ado, settings)
+    pplan, _ = plans.plan_permissions_apply(ado, settings, "zztest")
+    slept = _lagging_acl_reads(ado, monkeypatch, stale_reads=2)
+    results = run(pplan, settings, ado, apply=True)
+    assert statuses(results) == ["changed"], results[0].detail
+    assert slept == [3, 3]
+
+
+def test_permissions_read_back_still_stale_says_write_was_accepted(ado, settings, monkeypatch):
+    _onboard(ado, settings)
+    pplan, _ = plans.plan_permissions_apply(ado, settings, "zztest")
+    _lagging_acl_reads(ado, monkeypatch, stale_reads=99)
+    results = run(pplan, settings, ado, apply=True)
+    assert statuses(results) == ["failed"]
+    assert "was accepted, but after 5 reads" in results[0].detail
+    assert "create a new permissions plan to confirm" in results[0].detail

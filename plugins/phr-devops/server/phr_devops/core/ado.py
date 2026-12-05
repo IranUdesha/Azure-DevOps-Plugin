@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, TypeVar
 from urllib.parse import quote
 
 import requests
@@ -13,6 +13,11 @@ GRAPH_API_VERSION = "7.1-preview.1"
 # Pipelines - Pipeline Permissions is preview-only at 7.1.
 PIPELINE_PERMISSIONS_API_VERSION = "7.1-preview.1"
 MAX_RETRY_SLEEP_S = 30
+T = TypeVar("T")
+# Read-back after a write: Azure DevOps can take a few seconds to show it (eventual
+# consistency, seen live on ACE Set). Up to READBACK_ATTEMPTS reads, READBACK_DELAY_S apart.
+READBACK_ATTEMPTS = 5
+READBACK_DELAY_S = 3
 
 # PAT scope names as the Azure DevOps "New Token" page shows them.
 SCOPE_CODE_READ = "Code (Read)"
@@ -281,6 +286,21 @@ def forbidden_message(method: str, url: str) -> str:
                 "Check the PAT's scopes, see /phr-devops:setup.")
     return (f"PAT is missing a required scope for {operation} (likely: {scope}). "
             "Add it to the PAT, see /phr-devops:setup.")
+
+
+def read_back(read: Callable[[], T], done: Callable[[T], bool], *,
+              attempts: int = READBACK_ATTEMPTS, delay: float = READBACK_DELAY_S) -> T:
+    """Read after a write until ``done(value)`` or ``attempts`` reads; return the last value.
+
+    The caller decides what a value that is still not done means. It must not report the
+    write as failed outright: the write was accepted and may only be slow to show."""
+    value = read()
+    for _ in range(attempts - 1):
+        if done(value):
+            break
+        time.sleep(delay)
+        value = read()
+    return value
 
 
 def _retry_delay(header: Optional[str], attempt: int) -> int:

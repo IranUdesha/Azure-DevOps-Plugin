@@ -135,15 +135,15 @@ class AdoClient:
     # it); PUT is retried because it replaces the whole object.
     def post_json(self, url: str, body: Any, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """WRITE: POST ``body`` and return the JSON object response. Not retried."""
-        return _json_object(self._req("POST", url, params=params, json=body), url)
+        return _write_result(self._req("POST", url, params=params, json=body), url)
 
     def put_json(self, url: str, body: Any, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """WRITE: PUT ``body`` (full replace) and return the JSON object response."""
-        return _json_object(self._req("PUT", url, params=params, json=body), url)
+        return _write_result(self._req("PUT", url, params=params, json=body), url)
 
     def patch_json(self, url: str, body: Any, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """WRITE: PATCH ``body`` and return the JSON object response. Not retried."""
-        return _json_object(self._req("PATCH", url, params=params, json=body), url)
+        return _write_result(self._req("PATCH", url, params=params, json=body), url)
 
     # ---------------------------------------------------- release definitions
     def list_release_definitions(self, search: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -278,3 +278,20 @@ def _msg(r: requests.Response) -> str:
         return r.json().get("message") or r.text[:500]
     except ValueError:
         return r.text[:500]
+
+
+def _write_result(r: requests.Response, url: str) -> Dict[str, Any]:
+    """A write's JSON object response; ``{}`` for 204 or an empty body. A non-object
+    body raises AdoError saying the write may already have been applied."""
+    if r.status_code == 204 or not (getattr(r, "text", "") or "").strip():
+        return {}
+    try:
+        body = r.json()
+    except ValueError:
+        body = None
+    if isinstance(body, dict):
+        return body
+    if isinstance(body, list):
+        return {"value": body}
+    raise AdoError(r.status_code, "Unexpected response shape (the write may already have been "
+                   "applied; check Azure DevOps before retrying)", url)

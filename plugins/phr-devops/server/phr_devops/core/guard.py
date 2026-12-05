@@ -21,10 +21,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from .naming import client_name
 from .plans import Plan, Step
-from .settings import WRITE_TARGETS_ENV, Settings
+from .settings import WRITE_TARGETS_ENV, Settings, _canon
 
-__all__ = ["TARGET_PARAM", "guard_target", "guard_step", "guard_plan"]
+__all__ = ["TARGET_PARAM", "guard_target", "guard_step", "guard_plan", "guard_not_template"]
 
 TARGET_PARAM = "target"
 
@@ -34,13 +35,19 @@ def guard_target(settings: Settings, name: Any) -> None:
     if not isinstance(name, str) or not name.strip():
         raise PermissionError(f"write guard: step target {name!r} is not a client name; "
                               "the plan file is invalid, create a new plan")
+    try:
+        canonical = client_name(name)
+    except ValueError:
+        canonical = None
+    if canonical != name:
+        raise PermissionError(f"write guard: step target {name!r} is not a canonical client name "
+                              "(like PHR-ZZTEST); the plan file is invalid, create a new plan")
     if settings.can_write(name):
         return
-    upper = name.strip().upper()
-    if upper == (settings.release_template or "").strip().upper():
+    if settings.is_template(name) and _same(name, settings.release_template):
         why = ("it is the release template (PHR_RELEASE_TEMPLATE), never a write target "
                f"(even if listed in {WRITE_TARGETS_ENV})")
-    elif upper == (settings.repo_template or "").strip().upper():
+    elif settings.is_template(name):
         why = ("it is the repo template (PHR_REPO_TEMPLATE), never a write target "
                f"(even if listed in {WRITE_TARGETS_ENV})")
     else:
@@ -72,3 +79,18 @@ def guard_plan(plan: Plan, settings: Settings) -> None:
             guard_step(step, settings)
         except PermissionError as e:
             raise PermissionError(f"{e}; nothing was applied") from None
+
+
+def _same(a: Any, b: Any) -> bool:
+    """Case-insensitive canonical comparison of two client names or codes."""
+    return _canon(a) is not None and _canon(a) == _canon(b)
+
+
+def guard_not_template(settings: Settings, resource_name: Any) -> None:
+    """Defence in depth for ensurers: raise PermissionError if a resource they are about
+    to write (a repo, a CI definition, a release definition) IS the release or repo
+    template, whatever the step's target says. Call it with the resolved resource name
+    right before each write."""
+    if settings.is_template(resource_name):
+        raise PermissionError(f"write guard: refusing to write {resource_name!r}: it is a template "
+                              "(PHR_RELEASE_TEMPLATE / PHR_REPO_TEMPLATE)")

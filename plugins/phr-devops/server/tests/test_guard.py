@@ -23,15 +23,14 @@ def step(target="PHR-ZZTEST", params=None, kind="ensure_x", step_target=None):
 # ------------------------------------------------------------------ guard_target
 def test_guard_target_allows_a_listed_client():
     guard_target(make(), "PHR-ZZTEST")
-    guard_target(make(), "phr-zztest")
 
 
 @pytest.mark.parametrize("name, why", [
     ("PHR-RIL", "not in PHR_WRITE_TARGETS"),
     ("PHR-TPL", "it is the release template"),
-    ("phr-tpl", "it is the release template"),
+    ("phr-tpl", "not a canonical client name"),
     ("PHR-RTPL", "repo template (PHR_REPO_TEMPLATE)"),
-    (" Phr-Rtpl ", "repo template (PHR_REPO_TEMPLATE)"),
+    (" Phr-Rtpl ", "not a canonical client name"),
 ])
 def test_guard_target_refuses(name, why):
     with pytest.raises(PermissionError) as ei:
@@ -116,14 +115,14 @@ def test_default_registry_holds_every_release_kind():
     assert all(isinstance(e, combined.GuardedEnsurer) for e in reg.values())
 
 
-def test_wave_toolset_stubs_register_nothing_yet():
+def test_every_provisioning_toolset_is_in_the_combined_registry():
     from phr_devops.toolsets.pipelines import plans as p
     from phr_devops.toolsets.policies import plans as po
     from phr_devops.toolsets.repos import plans as r
     from phr_devops.toolsets.security import plans as se
     for mod in (p, po, r, se):
         assert mod in combined.TOOLSET_PLANS
-        assert mod.KINDS == () and mod.registry(make()) == {}
+        assert set(mod.registry(make())) == set(mod.KINDS)
 
 
 def test_duplicate_kind_fails_closed():
@@ -163,3 +162,48 @@ def test_apply_plan_id_runs_any_registered_kind(tmp_path, monkeypatch):
     PlanStore(s.plans_dir).save(plan)
     out = release_plans.apply_plan_id(None, s, plan.id)
     assert out[0]["status"] == "changed" and rec.applied == ["1"]
+
+
+# ------------------------------------------------- review fixes (canonical names)
+from phr_devops.core.guard import guard_not_template, guard_target as _gt
+from phr_devops.core.settings import Settings as _S
+
+
+def _settings(**kw):
+    base = dict(org="o", project="p", release_template="PHR-XYZ", repo_template="ABC",
+                write_targets=("PHR-ABC", "PHR-ZZTEST"))
+    base.update(kw)
+    return _S(**base)
+
+
+def test_template_given_as_code_still_protects_the_client_name():
+    s = _settings()
+    assert not s.can_write("PHR-ABC")
+    assert s.is_template("phr-abc") and s.is_template("ABC")
+    with pytest.raises(PermissionError, match="repo template"):
+        _gt(s, "PHR-ABC")
+
+
+def test_release_template_given_as_code_is_protected():
+    s = _settings(release_template="xyz", write_targets=("PHR-XYZ",))
+    with pytest.raises(PermissionError, match="release template"):
+        _gt(s, "PHR-XYZ")
+
+
+def test_write_targets_compare_canonically():
+    s = _settings(write_targets=("zztest",))
+    assert s.can_write("PHR-ZZTEST")
+
+
+@pytest.mark.parametrize("bad", [" PHR-ZZTEST", "PHR-ZZTEST\n", "phr-zztest", "ZZTEST"])
+def test_guard_requires_canonical_target(bad):
+    with pytest.raises(PermissionError, match="canonical"):
+        _gt(_settings(), bad)
+
+
+def test_guard_not_template_refuses_template_resources():
+    s = _settings()
+    for name in ("PHR-ABC", "abc", "PHR-XYZ"):
+        with pytest.raises(PermissionError):
+            guard_not_template(s, name)
+    guard_not_template(s, "PHR-ZZTEST")

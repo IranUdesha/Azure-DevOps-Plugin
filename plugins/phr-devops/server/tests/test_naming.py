@@ -38,7 +38,7 @@ def test_client_code_rejects_invalid():
     ("db_ABC", "db_RIL"),
     ("src/ABC/x.cs", "src/RIL/x.cs"),
     ("ABC.sln", "RIL.sln"),
-    ("ABC-2", "RIL-2"),
+    ("ABC-2", "ABC-2"),  # another client code (PHR-ABC-2), not the template
     ("name: PHR-ABC (ABC)", "name: PHR-RIL (RIL)"),
     ("ABC ABC\nABC", "RIL RIL\nRIL"),
     ('"ABC"', '"RIL"'),
@@ -93,3 +93,23 @@ def test_mentions_template_false(text):
 def test_mentions_template_non_string_is_false():
     assert not mentions_template(None, "ABC")  # type: ignore[arg-type]
     assert not mentions_template(b"ABC", "ABC")  # type: ignore[arg-type]
+
+
+# ------------------------------------------- hyphenated client codes (review fix)
+from phr_devops.core.naming import is_template_token as _itt, swap_template as _sw
+
+
+@pytest.mark.parametrize("text", ["PHR-ABC-UK", "PHR-XY-ABC", "ABC-2", "PHR-ABC-Developers", "XY-ABC"])
+def test_hyphen_joined_codes_are_other_clients(text):
+    assert _sw(text, "ABC", "RIL") == text
+    assert not _itt(text, "ABC")
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("PHR-ABC", "PHR-RIL"), ("PHR-ABC Developers", "PHR-RIL Developers"),
+    (r"[Proj]\PHR-ABC Readers", r"[Proj]\PHR-RIL Readers"), ("ABC_DB", "RIL_DB"),
+    ("src/ABC/x", "src/RIL/x"), ("ABC-", "RIL-"), ("PHR-ABC.", "PHR-RIL."),
+])
+def test_swap_still_replaces_real_template_tokens(text, expected):
+    assert _sw(text, "PHR-ABC", "ril") == expected
+    assert _itt(text, "ABC")

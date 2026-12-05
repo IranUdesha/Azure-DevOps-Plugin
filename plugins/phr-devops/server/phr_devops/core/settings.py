@@ -37,6 +37,8 @@ from pathlib import Path
 from typing import Any, Mapping, Optional, Tuple
 from urllib.parse import unquote, urlsplit
 
+from .naming import client_name
+
 PAT_ENV = "ADO_PAT"
 REQUIRED_ENV = ("ADO_ORG", "ADO_PROJECT", "PHR_RELEASE_TEMPLATE", "PHR_REPO_TEMPLATE")
 WRITE_TARGETS_ENV = "PHR_WRITE_TARGETS"
@@ -109,20 +111,20 @@ class Settings:
 
     def can_write(self, name: Any) -> bool:
         """True when apply may write client ``name``: it is listed in ``write_targets``
-        (case-insensitive) and is neither the release template nor the repo template."""
-        if not isinstance(name, str) or not name.strip():
+        and is neither the release template nor the repo template. Names are compared
+        in canonical form (``abc``, ``PHR-abc`` and ``PHR-ABC`` are the same client)."""
+        key = _canon(name)
+        if key is None or self.is_template(name):
             return False
-        upper = name.strip().upper()
-        if self.is_template(upper):
-            return False
-        return upper in {t.strip().upper() for t in self.write_targets}
+        return key in {_canon(t) for t in self.write_targets}
 
     def is_template(self, name: Any) -> bool:
-        """True when ``name`` is the release template or the repo template (case-insensitive)."""
-        if not isinstance(name, str) or not name.strip():
+        """True when ``name`` is the release template or the repo template, compared in
+        canonical form so a template set as a code (``ABC``) still protects ``PHR-ABC``."""
+        key = _canon(name)
+        if key is None:
             return False
-        upper = name.strip().upper()
-        return upper in {(self.release_template or "").strip().upper(), (self.repo_template or "").strip().upper()}
+        return key in {_canon(self.release_template), _canon(self.repo_template)} - {None}
 
     def pat(self, env: Optional[Mapping[str, str]] = None) -> str:
         env = os.environ if env is None else env
@@ -183,3 +185,14 @@ def _value(env: Mapping[str, str], name: str) -> Optional[str]:
     if not value or value.startswith("${"):
         return None
     return value
+
+
+def _canon(name: Any) -> Optional[str]:
+    """Canonical client name (``PHR-RIL``) for comparisons, or the stripped upper-case
+    value when it is not a valid client name; None for empty or non-string values."""
+    if not isinstance(name, str) or not name.strip():
+        return None
+    try:
+        return client_name(name)
+    except ValueError:
+        return name.strip().upper()

@@ -80,6 +80,7 @@ IDENTITY_BATCH = 50
 PERMISSION_GROUP = "Project: create project security groups (Project Administrators; PAT: Graph manage)"
 PERMISSION_PERMS = "Git repositories: Manage permissions (PAT: Security manage)"
 STALE = "template changed: create a new plan"
+UNKNOWN_BASELINE = "unknown: repo or groups created by an earlier step"
 
 # Git Repositories namespace bits (rest-reference.md, section 6).
 PERMISSION_BITS: Tuple[Tuple[int, str], ...] = (
@@ -95,7 +96,7 @@ for _b, _ in PERMISSION_BITS:
 _BASE_KEYS = ("client", TARGET_PARAM, "org", "project", "repo_template")
 REQUIRED_PARAMS: Dict[str, Tuple[str, ...]] = {
     GROUP: (*_BASE_KEYS, "source_group", "group_name", "group_hash"),
-    PERMS: (*_BASE_KEYS, "repo_name", "acl_hash", "aces"),
+    PERMS: (*_BASE_KEYS, "repo_name", "acl_hash", "aces", "client_baseline"),
 }
 _SCOPE_PREFIX = re.compile(r"^\[[^\]]*\]\\")
 
@@ -235,18 +236,25 @@ def _read_acl(ado: Any, project_id: str, repo_id: str) -> Tuple[Optional[bool], 
 
 def _identities(ado: Any, values: List[str], key: str) -> Dict[str, Dict[str, Any]]:
     """Identities - Read Identities by ``descriptors`` or ``subjectDescriptors``, keyed by
-    the casefolded value that was asked for. Unknown values are missing from the result."""
+    the casefolded value that was asked for. Unknown values (null entries) are missing
+    from the result. Matching is ONLY on the echoed field (``descriptor`` or
+    ``subjectDescriptor``); an identity without it fails closed (UNVERIFIED shape)."""
     field = "descriptor" if key == "descriptors" else "subjectDescriptor"
     out: Dict[str, Dict[str, Any]] = {}
     for i in range(0, len(values), IDENTITY_BATCH):
         chunk = values[i:i + IDENTITY_BATCH]
         data = ado.get_json(f"{ado.vssps}/identities", {key: ",".join(chunk), "queryMembership": "None"})
         vals = data.get("value") or []
-        by_field = {str(v.get(field)).casefold(): v for v in vals if isinstance(v, dict) and v.get(field)}
-        for n, asked in enumerate(chunk):
+        by_field: Dict[str, Dict[str, Any]] = {}
+        for v in vals:
+            if v is None:
+                continue
+            if not isinstance(v, dict) or not v.get(field):
+                raise ValueError(f"Identities ({key}) returned an identity without {field!r}; it cannot be "
+                                 "matched safely, nothing was planned or written")
+            by_field[str(v[field]).casefold()] = v
+        for asked in chunk:
             hit = by_field.get(asked.casefold())
-            if hit is None and len(vals) == len(chunk) and isinstance(vals[n], dict) and not vals[n].get(field):
-                hit = vals[n]   # same order as asked, field not echoed
             if hit is not None:
                 out[asked.casefold()] = hit
     return out
@@ -302,6 +310,17 @@ def _finish(settings: Settings, title: str, steps: List[Step], name: str, info: 
     return plan, result
 
 
+def _build(fn: Any, ado: Any, settings: Settings, name: str, first_id: int) -> Tuple[List[Step], Dict[str, Any]]:
+    """Run a step builder; every failure becomes a ValueError with a scrubbed message
+    (the same for ``plan_*`` and ``steps_*``)."""
+    try:
+        return fn(ado, settings, name, first_id)
+    except AdoError as e:
+        raise ValueError(f"{name}: {scrub(str(e))}") from None
+    except ValueError as e:
+        raise ValueError(scrub(str(e))) from None
+
+
 # ----------------------------------------------------------- security groups
 def _group_render(settings: Settings, tpl: Mapping[str, Any], name: str) -> Dict[str, str]:
     source = tpl.get("displayName") or ""
@@ -355,7 +374,7 @@ def steps_group_create(ado: Any, settings: Settings, client: str, *, first_id: i
     Reads only; raises ValueError for the write guard or an unusable template."""
     name = client_name(client)
     _guard_or_value_error(settings, name)
-    return _group_steps(ado, settings, name, first_id)[0]
+    return _build(_group_steps, ado, settings, name, first_id)[0]
 
 
 def plan_group_create(ado: Any, settings: Settings, client: str) -> Tuple[Plan, Dict[str, Any]]:
@@ -363,10 +382,7 @@ def plan_group_create(ado: Any, settings: Settings, client: str) -> Tuple[Plan, 
     client-specific groups. Saves the plan; changes nothing in Azure DevOps."""
     name = client_name(client)
     _guard_or_value_error(settings, name)
-    try:
-        steps, info = _group_steps(ado, settings, name, 1)
-    except AdoError as e:
-        raise ValueError(f"{name}: {scrub(str(e))}") from None
+    steps, info = _build(_group_steps, ado, settings, name, 1)
     notes = ["Groups are created EMPTY: members are never copied. Add members in Azure DevOps."]
     return _finish(settings, f"Security groups for {name}: {len(steps)} group(s)", steps, name, info, notes)
 
@@ -414,7 +430,8 @@ class GroupEnsurer:
             again = _find_group(_project_groups(ado, scope), r["group_name"])
             if again is None:
                 raise
-            return {"group": again.get("displayName"), "created": False}
+            raise ValueError(f"group {again.get('displayName')} already exists (created concurrently, "
+                             "not by this apply); re-run the plan") from None
         return {"group": res.get("displayName"), "descriptor": res.get("descriptor"),
                 "created": True, "members": 0}
 
@@ -432,24 +449,30 @@ def _acl_render(ado: Any, settings: Settings, name: str, project_id: str,
         raise ValueError(f"repo template {settings.repo_template!r} not found in {ado.project}")
     inherit, aces = _read_acl(ado, project_id, tpl_repo["id"])
     idents = _identities(ado, sorted(aces), "descriptors") if aces else {}
-    tpl_names = {(g.get("displayName") or "").casefold() for g in _template_groups(groups, settings)}
+    unresolved = sorted(d for d in aces if d.casefold() not in idents)
+    if unresolved:
+        raise ValueError(f"{len(unresolved)} template permission identit{'y' if len(unresolved) == 1 else 'ies'} "
+                         f"could not be resolved ({', '.join(unresolved)}); an unresolved descriptor is never "
+                         "copied. Remove stale entries from the template repo's permissions first")
+    tpl_groups = {(g.get("displayName") or "").casefold(): g for g in _template_groups(groups, settings)}
     entries: List[Dict[str, Any]] = []
     warnings: List[str] = []
     for desc in sorted(aces):
         ace = aces[desc]
-        ident = idents.get(desc.casefold())
-        if ident is None:
-            warnings.append(f"template ACE identity {desc} could not be resolved; it is copied as-is")
-            entries.append({"group": f"descriptor {desc}", "source": desc, "mapping": "as-is",
-                            "descriptor": desc, **ace})
-            continue
+        ident = idents[desc.casefold()]
         display = _display(ident) or desc
         short = _short(display)
         if is_template_token(short, settings.repo_template):
-            if short.casefold() not in tpl_names:
+            g = tpl_groups.get(short.casefold())
+            if g is None:
                 raise ValueError(f"template repo permission for {display!r} mentions the template code but "
                                  f"is not a project group of {ado.project}; it cannot be mapped to a client "
                                  "group. Fix the template repo's permissions first")
+            subj = str(ident.get("subjectDescriptor") or "")
+            if not subj or subj.casefold() != str(g.get("descriptor") or "").casefold():
+                raise ValueError(f"template repo permission for {display!r} is not the identity of project "
+                                 f"group {g.get('displayName')!r} (subjectDescriptor mismatch); it cannot be "
+                                 "mapped to a client group, nothing was planned")
             entries.append({"group": _renamed(settings, short, name), "source": display,
                             "mapping": "client group", **ace})
         elif mentions_template(short, settings.repo_template):
@@ -457,6 +480,10 @@ def _acl_render(ado: Any, settings: Settings, name: str, project_id: str,
                              "(another client, or not upper case), and copying it would "
                              "grant it access to the client repo. Fix the template repo's permissions first")
         else:
+            other = _other_client(short, name, settings)
+            if other:
+                warnings.append(f"permission entry {display!r} looks like another client's ({other}); it is "
+                                "copied as-is, check that it belongs on the client repo")
             entries.append({"group": display, "source": display, "mapping": "as-is",
                             "descriptor": desc, **ace})
     seen: Dict[str, str] = {}
@@ -469,7 +496,23 @@ def _acl_render(ado: Any, settings: Settings, name: str, project_id: str,
     digest = _sha({"inherit": inherit,
                    "aces": [{"group": e["group"], "mapping": e["mapping"], "allow": e["allow"],
                              "deny": e["deny"]} for e in entries]})
-    return {"inherit": inherit, "entries": entries, "hash": digest, "warnings": warnings}
+    return {"inherit": inherit, "entries": entries, "hash": digest, "warnings": warnings,
+            "template_repo_id": tpl_repo["id"]}
+
+
+SHARED_PHR_NAMES = frozenset({"PHR-PIPELINES"})   # shared, not a client
+
+
+def _other_client(short: str, name: str, settings: Settings) -> Optional[str]:
+    """The client name an as-is identity name starts with, when it is another client's
+    (``PHR-XYZ Readers``); None for shared names such as ``PHR-Pipelines ...``."""
+    m = re.match(r"(PHR-[A-Za-z0-9][A-Za-z0-9-]*)(?![A-Za-z0-9-])", short or "", re.IGNORECASE)
+    if not m:
+        return None
+    other = m.group(1).upper()
+    if other in SHARED_PHR_NAMES or other == name.upper() or settings.is_template(other):
+        return None
+    return m.group(1)
 
 
 def _client_desired(ado: Any, name: str, groups: List[Dict[str, Any]], entries: List[Dict[str, Any]]
@@ -514,9 +557,12 @@ def _differences(desired: Mapping[str, Mapping[str, Any]], current: Mapping[str,
     return out
 
 
-def _ace_view(e: Mapping[str, Any]) -> Dict[str, Any]:
+def _ace_view(e: Mapping[str, Any], baseline: Any = UNKNOWN_BASELINE) -> Dict[str, Any]:
+    before = (_baseline_map(baseline).get(e["group"].casefold(), "absent")
+              if isinstance(baseline, list) else baseline)
     out = {"group": e["group"], "source": e["source"], "mapping": e["mapping"],
-           "allow": bit_names(e["allow"]), "deny": bit_names(e["deny"])}
+           "allow": bit_names(e["allow"]), "deny": bit_names(e["deny"]),
+           "before": _bits_view(before), "after": _bits_view(e)}
     if e.get("descriptor"):
         out["descriptor"] = e["descriptor"]
     return out
@@ -527,6 +573,46 @@ def _inherit_warning(tpl: Optional[bool], client: Optional[bool], name: str) -> 
         return None
     return (f"inheritPermissions differs: template {tpl}, {name} {client}. This tool does not change it "
             "(LIVE CHECK); set it in Azure DevOps if needed")
+
+
+def _inherit_block(tpl: Optional[bool], client: Optional[bool], name: str) -> Optional[str]:
+    """Fail-closed reason when the template does NOT inherit but the client does: the client
+    would keep inherited permissions the template lacks, and there is no setter yet."""
+    if tpl is False and client is True:
+        return (f"inheritPermissions: the template repo does not inherit permissions but {name} does; "
+                "this tool cannot turn inheritance off (no setter, LIVE CHECK). Turn it off on "
+                f"{name} in Azure DevOps, then re-run")
+    return None
+
+
+def _baseline(desired: Mapping[str, Mapping[str, Any]], current: Mapping[str, Mapping[str, int]]
+              ) -> List[Dict[str, Any]]:
+    """The live client ACEs of the managed entries, sorted by group name:
+    ``[{group, allow, deny}]`` or ``[{group, absent: True}]``. A list, not a mapping keyed by
+    group name, so no display name is ever a params key."""
+    cur = {k.casefold(): v for k, v in current.items()}
+    out: List[Dict[str, Any]] = []
+    for desc, e in desired.items():
+        have = cur.get(desc.casefold())
+        out.append({"group": e["group"], "absent": True} if have is None else
+                   {"group": e["group"], "allow": int(have.get("allow", 0)), "deny": int(have.get("deny", 0))})
+    return sorted(out, key=lambda b: b["group"].casefold())
+
+
+def _baseline_map(baseline: Any) -> Dict[str, Any]:
+    """{casefolded group: {allow, deny} | "absent"} from a stored or live baseline list."""
+    out: Dict[str, Any] = {}
+    for b in baseline if isinstance(baseline, list) else []:
+        if isinstance(b, Mapping) and isinstance(b.get("group"), str):
+            out[b["group"].casefold()] = ("absent" if b.get("absent") else
+                                          {"allow": b.get("allow"), "deny": b.get("deny")})
+    return out
+
+
+def _bits_view(v: Any) -> Any:
+    if isinstance(v, Mapping):
+        return {"allow": bit_names(v.get("allow")), "deny": bit_names(v.get("deny"))}
+    return v
 
 
 def _perm_steps(ado: Any, settings: Settings, name: str, first_id: int) -> Tuple[List[Step], Dict[str, Any]]:
@@ -544,29 +630,36 @@ def _perm_steps(ado: Any, settings: Settings, name: str, first_id: int) -> Tuple
     summary = (f"set {len(entries)} permission entr{'y' if len(entries) == 1 else 'ies'} on repo {name} "
                f"from {settings.repo_template} ({remapped} remapped to client groups, "
                f"{len(entries) - remapped} kept as-is; other entries are left alone)")
+    baseline: Any = UNKNOWN_BASELINE
     if missing:
         state = f"pending: needs {', '.join(missing)} (created by an earlier step)"
         summary += f"; {state}"
     else:
+        if repo["id"] == r["template_repo_id"]:
+            raise ValueError(f"{name} resolves to the template repo itself; refusing")
         inherit, current = _read_acl(ado, pid, repo["id"])
         diffs = _differences(desired, current)
+        baseline = _baseline(desired, current)
         w = _inherit_warning(r["inherit"], inherit, name)
         if w:
             info["warnings"].append(w)
-        if diffs:
+        block = _inherit_block(r["inherit"], inherit, name)
+        if block:
+            state = f"blocked: {block}"
+        elif diffs:
             state = f"would change {len(diffs)} entr{'y' if len(diffs) == 1 else 'ies'}: " + ", ".join(
                 sorted(e["group"] for _d, e, _h in diffs))
         else:
             state = "unchanged"
             info["unchanged"].append(f"repo {name} permissions")
     params = {**_base_params(settings, name), "repo_name": name, "acl_hash": r["hash"],
-              "inherit_permissions": r["inherit"],
+              "inherit_permissions": r["inherit"], "client_baseline": baseline,
               "aces": [{k: e[k] for k in ("group", "source", "mapping", "allow", "deny", "descriptor") if k in e}
                        for e in entries]}
     sid = str(first_id)
     step = Step(id=sid, kind=PERMS, target=name, summary=_summary(summary),
                 permission=PERMISSION_PERMS, params=params)
-    info["extra"][sid] = {"state": state, "aces": [_ace_view(e) for e in entries],
+    info["extra"][sid] = {"state": state, "aces": [_ace_view(e, baseline) for e in entries],
                           "inherit_permissions": r["inherit"]}
     return [step], info
 
@@ -576,7 +669,7 @@ def steps_permissions_apply(ado: Any, settings: Settings, client: str, *, first_
     has no explicit ACEs). Reads only; raises ValueError on guard or template errors."""
     name = client_name(client)
     _guard_or_value_error(settings, name)
-    return _perm_steps(ado, settings, name, first_id)[0]
+    return _build(_perm_steps, ado, settings, name, first_id)[0]
 
 
 def plan_permissions_apply(ado: Any, settings: Settings, client: str) -> Tuple[Plan, Dict[str, Any]]:
@@ -584,10 +677,7 @@ def plan_permissions_apply(ado: Any, settings: Settings, client: str) -> Tuple[P
     client-specific groups remapped. Saves the plan; changes nothing in Azure DevOps."""
     name = client_name(client)
     _guard_or_value_error(settings, name)
-    try:
-        steps, info = _perm_steps(ado, settings, name, 1)
-    except AdoError as e:
-        raise ValueError(f"{name}: {scrub(str(e))}") from None
+    steps, info = _build(_perm_steps, ado, settings, name, 1)
     notes = ["Only the permission entries listed here are managed; other entries on the client repo "
              "are never changed or removed.",
              "inheritPermissions is reported, never changed."]
@@ -608,15 +698,34 @@ class RepoPermissionsEnsurer:
             raise ValueError(f"{STALE} (the template repo's permissions differ from the plan)")
         if step.params["repo_name"] != step.target:
             raise ValueError(f"step repo {step.params['repo_name']!r} is not {step.target}")
+        planned = {str(a.get("group")).casefold(): a for a in step.params["aces"] if isinstance(a, Mapping)}
+        for e in r["entries"]:
+            if e["mapping"] != "as-is":
+                continue
+            p = planned.get(e["group"].casefold()) or {}
+            if str(p.get("descriptor") or "").casefold() != e["descriptor"].casefold():
+                raise ValueError(f"{STALE} (the identity named {e['group']!r} has a different descriptor "
+                                 "than when the plan was made)")
         return pid, groups, r
+
+    def _client(self, step: Step, ado: Any, pid: str, groups: List[Dict[str, Any]], r: Mapping[str, Any]):
+        repo, desired, missing = _client_desired(ado, step.target, groups, r["entries"])
+        if missing:
+            return repo, desired, missing, None, None
+        if repo["id"] == r["template_repo_id"]:
+            raise PermissionError(f"write guard: {step.target} resolves to the template repo; refusing")
+        inherit, current = _read_acl(ado, pid, repo["id"])
+        block = _inherit_block(r["inherit"], inherit, step.target)
+        if block:
+            raise ValueError(block)
+        return repo, desired, missing, inherit, current
 
     def check(self, step: Step, ado: Any):
         _verify(step, self.settings)
         pid, groups, r = self._live(step, ado)
-        repo, desired, missing = _client_desired(ado, step.target, groups, r["entries"])
+        repo, desired, missing, inherit, current = self._client(step, ado, pid, groups, r)
         if missing:
             return Pending(f"needs {', '.join(missing)} (created by an earlier step)")
-        inherit, current = _read_acl(ado, pid, repo["id"])
         if _differences(desired, current):
             return False
         detail = f"{len(desired)} managed permission entries on {step.target} match the template"
@@ -628,15 +737,25 @@ class RepoPermissionsEnsurer:
         guard_step(step, self.settings)
         _verify(step, self.settings)
         pid, groups, r = self._live(step, ado)
-        repo, desired, missing = _client_desired(ado, name, groups, r["entries"])
+        repo, desired, missing, inherit, current = self._client(step, ado, pid, groups, r)
         if missing:
             raise ValueError(f"pending: needs {', '.join(missing)} (created by an earlier step); "
                              "nothing was written")
-        inherit, current = _read_acl(ado, pid, repo["id"])
+        planned = step.params.get("client_baseline")
+        if isinstance(planned, list):
+            live, want = _baseline_map(_baseline(desired, current)), _baseline_map(planned)
+            if live != want:
+                changed = sorted(k for k in set(live) | set(want) if live.get(k) != want.get(k))
+                raise ValueError("client permissions changed: create a new plan "
+                                 f"({', '.join(changed)})")
+        elif planned != UNKNOWN_BASELINE:
+            raise ValueError(f"plan step {step.id} has no client baseline; create a new plan")
         diffs = _differences(desired, current)
         if not diffs:
             return {"repo": name, "entries_set": 0}
         guard_not_template(self.settings, repo.get("name") or name)
+        if repo["id"] == r["template_repo_id"]:
+            raise PermissionError(f"write guard: {name} resolves to the template repo; refusing")
         tok = _acl_token(pid, repo["id"])
         body = {"token": tok, "merge": False,
                 "accessControlEntries": [{"descriptor": d, "allow": e["allow"], "deny": e["deny"],

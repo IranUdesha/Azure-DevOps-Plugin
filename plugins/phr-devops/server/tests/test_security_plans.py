@@ -227,7 +227,7 @@ def test_existing_group_with_other_description_is_a_warning_only(ado, settings):
     assert [w[1]["displayName"] for w in ado.writes] == ["PHR-ZZTEST Developers"]
 
 
-def test_group_409_is_treated_as_exists(ado, settings):
+def test_group_409_found_on_reread_fails_not_changed(ado, settings):
     plan, _ = plans.plan_group_create(ado, settings, "zztest")
     ens = plans.GroupEnsurer(settings)
     step = plan.steps[0]
@@ -241,10 +241,10 @@ def test_group_409_is_treated_as_exists(ado, settings):
     ado.add_group("PHR-ZZTEST Approvers", "Approvers for PHR-ZZTEST releases")
     plans._project_groups = hide_once
     try:
-        out = ens.apply(step, ado)
+        with pytest.raises(ValueError, match="already exists \(created concurrently"):
+            ens.apply(step, ado)
     finally:
         plans._project_groups = real
-    assert out == {"group": "PHR-ZZTEST Approvers", "created": False}
 
 
 def test_group_stale_template_refused(ado, settings):
@@ -436,11 +436,111 @@ def test_template_identity_not_a_project_group_fails_closed(ado, settings):
         plans.plan_permissions_apply(ado, settings, "zztest")
 
 
-def test_unresolved_identity_kept_as_is_with_warning(ado, settings):
-    tpl = ado.acls[f"repoV2/{PID}/{ado.repos['PHR-ABC']['id']}"]["aces"]
-    tpl["Microsoft.TeamFoundation.Identity;S-gone"] = {"allow": 2, "deny": 0}
+def tpl_aces(ado):
+    return ado.acls[f"repoV2/{PID}/{ado.repos['PHR-ABC']['id']}"]["aces"]
+
+
+def test_unresolved_identity_refuses_the_plan(ado, settings):
+    tpl_aces(ado)["Microsoft.TeamFoundation.Identity;S-gone"] = {"allow": 2, "deny": 0}
+    with pytest.raises(ValueError, match="could not be resolved.*never copied"):
+        plans.plan_permissions_apply(ado, settings, "zztest")
+
+
+def test_unresolved_template_group_identity_refuses(ado, settings):
+    del ado.idents[ado.ace("PHR-ABC Approvers")]
+    with pytest.raises(ValueError, match="could not be resolved"):
+        plans.plan_permissions_apply(ado, settings, "zztest")
+
+
+def test_identity_without_echoed_descriptor_refuses(ado, settings):
+    del ado.idents["Microsoft.TeamFoundation.Identity;S-user"]["descriptor"]
+    with pytest.raises(ValueError, match="without 'descriptor'"):
+        plans.plan_permissions_apply(ado, settings, "zztest")
+
+
+def test_client_group_identity_without_echoed_subject_descriptor_refuses(ado, settings):
+    _onboard(ado, settings)
+    del ado.idents[ado.ace("PHR-ZZTEST Approvers")]["subjectDescriptor"]
+    with pytest.raises(ValueError, match="subjectDescriptor"):
+        plans.plan_permissions_apply(ado, settings, "zztest")
+
+
+def test_template_group_identity_mismatch_refuses(ado, settings):
+    ident = ado.idents[ado.ace("PHR-ABC Approvers")]
+    ident["subjectDescriptor"] = "vssgp.someone-else"
+    with pytest.raises(ValueError, match="subjectDescriptor mismatch"):
+        plans.plan_permissions_apply(ado, settings, "zztest")
+
+
+def test_client_change_between_plan_and_apply_refused(ado, settings):
+    _onboard(ado, settings)
+    plan, res = plans.plan_permissions_apply(ado, settings, "zztest")
+    view = {a["group"]: a for a in res["steps"][0]["aces"]}["PHR-ZZTEST Approvers"]
+    assert view["before"] == "absent"
+    assert view["after"] == {"allow": ["Read", "Contribute", "ManagePermissions"], "deny": []}
+    ado.client_acl()["aces"][ado.ace("Readers")] = {"allow": 0, "deny": 2}   # a deny added by hand
+    n = len(ado.writes)
+    results = run(plan, settings, ado, apply=True)
+    assert results[0].status == "failed" and "client permissions changed: create a new plan" in results[0].detail
+    assert len(ado.writes) == n
+
+
+def test_as_is_descriptor_swapped_same_name_refused(ado, settings):
+    _onboard(ado, settings)
+    plan, _ = plans.plan_permissions_apply(ado, settings, "zztest")
+    old = "Microsoft.TeamFoundation.Identity;S-user"
+    new = "Microsoft.TeamFoundation.Identity;S-impostor"
+    ado.idents[new] = {**ado.idents[old], "descriptor": new}
+    tpl_aces(ado)[new] = tpl_aces(ado).pop(old)
+    n = len(ado.writes)
+    results = run(plan, settings, ado, apply=True)
+    assert results[0].status == "failed" and "different descriptor" in results[0].detail
+    assert len(ado.writes) == n
+
+
+def test_template_no_inherit_client_inherits_is_never_unchanged(ado, settings):
+    _onboard(ado, settings)
+    run(plans.plan_permissions_apply(ado, settings, "zztest")[0], settings, ado, apply=True)
+    tpl = ado.acls[f"repoV2/{PID}/{ado.repos['PHR-ABC']['id']}"]
+    tpl["inherit"] = False
+    plan, res = plans.plan_permissions_apply(ado, settings, "zztest")
+    assert res["steps"][0]["state"].startswith("blocked: inheritPermissions")
+    for apply in (False, True):
+        r = run(plan, settings, ado, apply=apply)[0]
+        assert r.status == "failed" and "cannot turn inheritance off" in r.detail
+
+
+def test_client_repo_resolving_to_template_repo_refused(ado, settings):
+    _onboard(ado, settings)
+    ado.repos["PHR-ZZTEST"] = dict(ado.repos["PHR-ABC"])
+    with pytest.raises(ValueError, match="template repo"):
+        plans.plan_permissions_apply(ado, settings, "zztest")
+
+
+def test_other_client_as_is_names_warn_but_pipelines_pass(ado, settings):
+    for gname in ("PHR-XYZ Readers", "PHR-Pipelines Readers"):
+        ado.add_group(gname)
+        tpl_aces(ado)[ado.ace(gname)] = {"allow": 2, "deny": 0}
     _plan, res = plans.plan_permissions_apply(ado, settings, "zztest")
-    assert any("could not be resolved" in w for w in res["warnings"]["PHR-ZZTEST"])
+    w = res["warnings"]["PHR-ZZTEST"]
+    assert any("PHR-XYZ Readers" in x and "another client" in x for x in w)
+    assert not any("PHR-Pipelines" in x for x in w)
+
+
+def test_steps_functions_raise_scrubbed_value_errors(ado, settings, monkeypatch):
+    monkeypatch.setenv("ADO_PAT", SECRET)
+    real = ado.get_json
+
+    def boom(url, params=None):
+        if url.endswith("/projects/Proj"):
+            raise AdoError(500, f"server echoed {SECRET}", url)
+        return real(url, params)
+    ado.get_json = boom
+    for fn in (plans.steps_group_create, plans.steps_permissions_apply,
+               plans.plan_group_create, plans.plan_permissions_apply):
+        with pytest.raises(ValueError) as ei:
+            fn(ado, settings, "zztest")
+        assert SECRET not in str(ei.value)
 
 
 def test_template_repo_missing(ado, settings):

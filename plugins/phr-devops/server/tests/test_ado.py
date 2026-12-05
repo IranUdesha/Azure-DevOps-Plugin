@@ -287,3 +287,21 @@ def test_403_on_policy_configurations_names_code_scopes():
     url = "https://dev.azure.com/O/P/_apis/policy/configurations"
     assert "Code (Read & write)" in forbidden_message("POST", url)
     assert "Code (Read)" in forbidden_message("GET", url + "?repositoryId=x")
+
+
+@pytest.mark.parametrize("method,path,scope", [
+    ("POST", "_apis/git/repositories", "Code (Read, write & manage)"),
+    ("POST", "_apis/git/repositories/r/pushes", "Code (Read & write)"),
+    ("POST", "_apis/build/definitions", "Build (Read & execute)"),
+    ("PUT", "_apis/build/folders", "Build (Read & execute)"),
+    ("PATCH", "_apis/pipelines/pipelinepermissions/repository/x", "Pipeline Resources (Use & manage)"),
+    ("POST", "_apis/accesscontrolentries/ns", "Security (Manage)"),
+])
+def test_403_on_writes_names_the_write_scope(method, path, scope):
+    from phr_devops.core.ado import forbidden_message
+    assert scope in forbidden_message(method, f"https://dev.azure.com/O/P/{path}")
+
+
+def test_403_on_graph_group_create_names_graph_manage():
+    from phr_devops.core.ado import forbidden_message
+    assert "Graph (Read & manage)" in forbidden_message("POST", "https://vssps.dev.azure.com/O/_apis/graph/groups")

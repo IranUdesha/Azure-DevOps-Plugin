@@ -17,6 +17,11 @@ MAX_RETRY_SLEEP_S = 30
 # PAT scope names as the Azure DevOps "New Token" page shows them.
 SCOPE_CODE_READ = "Code (Read)"
 SCOPE_CODE_WRITE = "Code (Read & write)"
+SCOPE_CODE_MANAGE = "Code (Read, write & manage)"
+SCOPE_BUILD_EXECUTE = "Build (Read & execute)"
+SCOPE_GRAPH_MANAGE = "Graph (Read & manage)"
+SCOPE_SECURITY_MANAGE = "Security (Manage)"
+SCOPE_PIPELINE_RESOURCES = "Pipeline Resources (Use & manage)"
 SCOPE_BUILD_READ = "Build (Read)"
 SCOPE_RELEASE_READ = "Release (Read)"
 SCOPE_RELEASE_WRITE = "Release (Read, write & execute)"
@@ -216,9 +221,16 @@ def scope_hint(method: str, url: str) -> Optional[tuple]:
         if method in ("POST", "PUT", "PATCH", "DELETE"):
             return "writing release definitions", SCOPE_RELEASE_WRITE
         return "reading release definitions", SCOPE_RELEASE_READ
+    write = method in ("POST", "PUT", "PATCH", "DELETE")
     if "/security/permissionevaluationbatch" in u:
         return "permission evaluation", None
+    if "/accesscontrolentries" in u or "/accesscontrollists" in u:
+        if write:
+            return "setting repo permissions", SCOPE_SECURITY_MANAGE
+        return "reading repo permissions", None
     if "/pipelines/pipelinepermissions" in u:
+        if write:
+            return "authorizing a pipeline to use a resource", SCOPE_PIPELINE_RESOURCES
         return "reading pipeline permissions", SCOPE_BUILD_READ
     if "/distributedtask/deploymentgroups" in u:
         return "reading deployment groups", SCOPE_DEPLOYMENT_GROUP
@@ -226,14 +238,22 @@ def scope_hint(method: str, url: str) -> Optional[tuple]:
         if "/_apis/identities" in u:
             return "reading identities", SCOPE_IDENTITY_READ
         if "/_apis/graph" in u:
+            if write:
+                return "creating security groups (Graph)", SCOPE_GRAPH_MANAGE
             return "reading security groups (Graph)", SCOPE_GRAPH_READ
     if "/_apis/build" in u:
+        if write:
+            return "creating build definitions or folders", SCOPE_BUILD_EXECUTE
         return "reading build definitions", SCOPE_BUILD_READ
     if "/_apis/policy/configurations" in u:
-        if method in ("POST", "PUT", "PATCH", "DELETE"):
+        if write:
             return "writing branch policies", SCOPE_CODE_WRITE
         return "reading branch policies", SCOPE_CODE_READ
     if "/_apis/git" in u:
+        if write and u.rstrip("/").endswith("/git/repositories"):
+            return "creating Git repositories", SCOPE_CODE_MANAGE
+        if write:
+            return "pushing to Git repositories", SCOPE_CODE_WRITE
         return "reading Git repositories", SCOPE_CODE_READ
     if "/_apis/projects" in u:
         return "reading projects", SCOPE_PROJECT_READ

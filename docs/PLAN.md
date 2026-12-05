@@ -67,6 +67,8 @@ Full records with context, alternatives and consequences: `docs/adr/`.
 | 11 | Hybrid privileged writes: local if you hold every permission, otherwise the `PHR-Onboarding` pipeline. Approver: the DevOps Engineer | Admins stay fast; nobody else needs admin rights |
 | 12 | New client repos are seeded from a clean `PHR-TEMPLATE` | Nothing client-specific is copied from PHR-ABC |
 
+Note on decision 12: until `PHR-TEMPLATE` exists, the provisioning tools copy the repo, CI, branch policies, groups and permissions from PHR-ABC (the `PHR_REPO_TEMPLATE` setting). This is a temporary exception recorded in ADR-0018; decision 12 stays the target state.
+
 ## Repository and plugin layout
 
 **`PHR-DEVOPS-PLUGINS` (private GitHub repo = the marketplace)**
@@ -227,13 +229,13 @@ Admin rights live in two places only: the PATs of admins who use the local route
 
 See `docs/diagrams/delivery-roadmap.drawio`.
 
-Ten phases in two tracks: read-only tools first, the loader proved early in parallel, existing clients migrated last. No dates are set yet; each phase ends when its "Done when" line holds. Track A builds the plugin; Track B changes how pipelines get their values. Phase 5 waits for Phase 4's template and standards, and Phase 8 waits for pinned item 3.
+Ten phases in two tracks: read-only tools first, the loader proved early in parallel, existing clients migrated last. No dates are set yet; each phase ends when its "Done when" line holds. Track A builds the plugin; Track B changes how pipelines get their values. Phase 4 is split (ADR-0018): 4a, template-driven provisioning, does not wait for Phase 3; 4b, template v2 and `PHR-TEMPLATE`, follows Phase 3. Phase 5 waits for 4a only, and Phase 8 waits for pinned item 3.
 
 **Why this order**
 
 - Read-only tools can't break production, and they prove auth, packaging and `uv` on real data.
 - Everything in Track B depends on the loader, so its proof of concept runs early.
-- Provisioning tools come after template v2, so every new client starts on v2.
+- Provisioning tools copy the live PHR-ABC template first (4a), so new clients don't wait for template v2; once `PHR-TEMPLATE` (4b) exists, only the repo template setting changes.
 - The privileged pipeline reuses tools that already work locally.
 - The 100+ live pipelines move last, after every tool is proven on `PHR-ZZTEST`.
 
@@ -274,9 +276,17 @@ Done when: create, sync and rollback are verified on `PHR-ZZTEST`.
 - [ ] Loader stage on a test copy of the release; export task in every job
 - [ ] Every item in the proof-of-concept checklist below
 
-Done when: the checklist is fully ticked. This is the gate for Phase 4.
+Done when: the checklist is fully ticked. This is the gate for Phase 4b.
 
-### Phase 4 · Template v2 and PHR-TEMPLATE
+### Phase 4a · Template-driven provisioning (ADR-0018)
+
+- [x] `PHR_RELEASE_TEMPLATE` (renamed release template setting) and `PHR_REPO_TEMPLATE` (repo template, PHR-ABC for now), both never writable
+- [x] One write guard on `params.target` for every step kind; one combined registry for apply
+- [x] Shared template-code substitution (`ABC` -> `<CODE>`, whole tokens only)
+
+Done when: the Phase 5 tools can copy from the template named in `PHR_REPO_TEMPLATE`.
+
+### Phase 4b · Template v2 and PHR-TEMPLATE (after Phase 3)
 
 - [ ] Release template v2: loader stage, export task first in every job, job conditions, no per-client values
 - [ ] `PHR-TEMPLATE` repo: skeleton, empty `dep.xml` files, generic CI that validates both `dep.xml` files (fixes G1)
@@ -284,18 +294,18 @@ Done when: the checklist is fully ticked. This is the gate for Phase 4.
 
 Done when: `PHR-ZZTEST`, created from v2, deploys end to end with values from App Configuration.
 
-### Phase 5 · Provisioning tools
+### Phase 5 · Provisioning tools (depends on 4a)
 
-- [ ] repos: create `PHR-<CLIENT>` and import it from `PHR-TEMPLATE`
-- [ ] pipelines: CI definition in `\PHR-<CLIENT>`, authorized to check out `PHR-Pipelines`
-- [ ] policies: branch policies from `standards/`
-- [ ] security: groups, members and repo permissions from `standards/`
+- [ ] repos: create `PHR-<CLIENT>` and seed it from the repo template in one fresh commit; list files that mention the template code
+- [ ] pipelines: CI definition in `\PHR-<CLIENT>` cloned from the template's, authorized to check out `PHR-Pipelines`
+- [ ] policies: branch policies copied from the template repo (`standards/` from 4b later)
+- [ ] security: client groups created empty from the template's, and repo permissions copied from the template repo
 
 Done when: each tool creates on its first run and changes nothing on a second run.
 
 ### Phase 6 · Onboarding and skills
 
-- [ ] `client_plan_onboard`: every plan in order (repo → groups → permissions → policies → CI → release)
+- [ ] `client_plan_onboard`: every plan in order (repo → groups → permissions → CI → policies → release; CI before policies, ADR-0018)
 - [ ] Skills `client-onboard`, `client-inspect`, `release-sync`, `release-update`, each starting with the Claude Code check
 - [ ] Prompt mapping: required fields, derivation rules, validation, and the mapping shown in the plan
 
@@ -329,7 +339,7 @@ Done when: a developer who didn't build the plugin onboards a client alone.
 
 ## Proof-of-concept checklist (Phase 3, on `PHR-ZZTEST`)
 
-The template v2 work starts only when every box below is ticked. A failed item sends us back to the design before Phase 4.
+The template v2 work starts only when every box below is ticked. A failed item sends us back to the design before Phase 4b.
 
 - [ ] A Free App Configuration store holds keys under the labels `zztest` and `shared`
 - [ ] Key Vault holds `zztest-db-user-pw`, and App Configuration key `db_user_pw` (label `zztest`) is a Key Vault reference to it

@@ -83,7 +83,7 @@ def test_show_not_found(ado):
 def test_diff_identical_after_alias_rename(ado):
     out = read.diff_definition(ado, "PHR-XYZ", "PHR-ABC")
     assert out["identical"] is True and out["differences"] == []
-    assert out["template"] == "PHR-ABC" and out["client"] == "PHR-XYZ"
+    assert out["release_template"] == "PHR-ABC" and out["client"] == "PHR-XYZ"
 
 
 def test_diff_ignores_client_values_and_variable_values():
@@ -118,7 +118,7 @@ def test_diff_reports_structural_changes():
     first = f"{base}/task[1:{tasks[0]['name']}]"
     assert (f"{first}/enabled", "task changed") in by
     d = by[(f"{first}/input[plainKey]", "input value differs")]
-    assert (d["template"], d["client"]) == (None, None)
+    assert (d["release_template"], d["client"]) == (None, None)
     assert (f"{first}/input[extraKey]", "input added") in by
     removed = [d for d in out["differences"] if d["kind"] == "task removed"]
     assert [d["path"] for d in removed] == [f"{base}/task[2:{dropped['name']}]"]

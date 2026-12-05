@@ -1,15 +1,19 @@
 """Tool settings, read from environment variables.
 
-| Variable          | Required | Meaning                                    |
-|-------------------|----------|--------------------------------------------|
-| ADO_ORG           | yes      | Azure DevOps organization: a name or URL   |
-| ADO_PROJECT       | yes      | Azure DevOps project                       |
-| PHR_TEMPLATE      | yes      | Template release definition (e.g. PHR-ABC) |
-| PHR_DEVOPS_HOME   | no       | Runtime data folder (default ~/.phr-devops) |
-| ADO_PAT           | for Azure DevOps calls | Personal access token        |
-| PHR_WRITE_TARGETS | no       | Comma-separated release definitions apply may write (default PHR-ZZTEST) |
+| Variable             | Required | Meaning                                    |
+|----------------------|----------|--------------------------------------------|
+| ADO_ORG              | yes      | Azure DevOps organization: a name or URL   |
+| ADO_PROJECT          | yes      | Azure DevOps project                       |
+| PHR_RELEASE_TEMPLATE | yes      | Template release definition (e.g. PHR-ABC) |
+| PHR_REPO_TEMPLATE    | yes      | Template repo for repo, CI, policies, groups and permissions (e.g. PHR-ABC) |
+| PHR_DEVOPS_HOME      | no       | Runtime data folder (default ~/.phr-devops) |
+| ADO_PAT              | for Azure DevOps calls | Personal access token        |
+| PHR_WRITE_TARGETS    | no       | Comma-separated client names apply may write (default PHR-ZZTEST) |
 
-There are no built-in defaults for the organization, project or template: every
+``Settings.release_template`` holds PHR_RELEASE_TEMPLATE; ``Settings.repo_template`` holds
+PHR_REPO_TEMPLATE. The release setting's old name is never read (see RENAMED_ENV).
+
+There are no built-in defaults for the organization, project or templates: every
 user sets them. A value that is empty, blank or starts with "${" counts as unset
 (Claude Code passes an unexpanded "${VAR}" through literally when VAR is not
 defined). The PAT is never stored on Settings.
@@ -21,7 +25,8 @@ supplies these values through ``.mcp.json`` (ADR-0017); the CLI reads them from 
 environment.
 
 Write guard: ``can_write(name)`` is True only for a name in ``write_targets``
-(case-insensitive) that is not the template. Every apply checks it.
+(case-insensitive) that is neither the release template nor the repo template.
+Every apply checks it (``core.guard``).
 """
 from __future__ import annotations
 
@@ -33,8 +38,11 @@ from typing import Any, Mapping, Optional, Tuple
 from urllib.parse import unquote, urlsplit
 
 PAT_ENV = "ADO_PAT"
-REQUIRED_ENV = ("ADO_ORG", "ADO_PROJECT", "PHR_TEMPLATE")
+REQUIRED_ENV = ("ADO_ORG", "ADO_PROJECT", "PHR_RELEASE_TEMPLATE", "PHR_REPO_TEMPLATE")
 WRITE_TARGETS_ENV = "PHR_WRITE_TARGETS"
+# Old name -> new name. The old variable is never read; when only the old one is
+# set, the missing-variable error says it was renamed (ADR-0018).
+RENAMED_ENV = {"PHR_TEMPLATE": "PHR_RELEASE_TEMPLATE"}
 DEFAULT_WRITE_TARGETS: Tuple[str, ...] = ("PHR-ZZTEST",)
 
 # Azure DevOps organization names: letters, digits and hyphens, starting and ending
@@ -56,7 +64,8 @@ def _default_home() -> Path:
 class Settings:
     org: str
     project: str
-    template: str
+    release_template: str
+    repo_template: str
     home: Path = field(default_factory=_default_home)
     write_targets: Tuple[str, ...] = DEFAULT_WRITE_TARGETS
 
@@ -67,8 +76,10 @@ class Settings:
         values = {name: _value(env, name) for name in REQUIRED_ENV}
         missing = [name for name, value in values.items() if value is None]
         if missing:
+            renamed = "".join(f"{old} was renamed to {new}. " for old, new in RENAMED_ENV.items()
+                              if new in missing and _value(env, old) is not None)
             raise ConfigError(
-                f"Missing required environment variable(s): {', '.join(missing)}. "
+                f"Missing required environment variable(s): {', '.join(missing)}. {renamed}"
                 "In Claude Code, fill in the plugin options (see /phr-devops:setup) and "
                 "restart Claude Code; for the CLI, set them as environment variables.")
         raw_home = _value(env, "PHR_DEVOPS_HOME")
@@ -79,7 +90,8 @@ class Settings:
         return cls(
             org=parse_org(values["ADO_ORG"]),
             project=values["ADO_PROJECT"],
-            template=values["PHR_TEMPLATE"],
+            release_template=values["PHR_RELEASE_TEMPLATE"],
+            repo_template=values["PHR_REPO_TEMPLATE"],
             **kwargs,
         )
 
@@ -96,14 +108,21 @@ class Settings:
         return self.home / "audit"
 
     def can_write(self, name: Any) -> bool:
-        """True when apply may write release definition ``name``: it is listed in
-        ``write_targets`` (case-insensitive) and is not the template."""
+        """True when apply may write client ``name``: it is listed in ``write_targets``
+        (case-insensitive) and is neither the release template nor the repo template."""
         if not isinstance(name, str) or not name.strip():
             return False
         upper = name.strip().upper()
-        if upper == (self.template or "").strip().upper():
+        if self.is_template(upper):
             return False
         return upper in {t.strip().upper() for t in self.write_targets}
+
+    def is_template(self, name: Any) -> bool:
+        """True when ``name`` is the release template or the repo template (case-insensitive)."""
+        if not isinstance(name, str) or not name.strip():
+            return False
+        upper = name.strip().upper()
+        return upper in {(self.release_template or "").strip().upper(), (self.repo_template or "").strip().upper()}
 
     def pat(self, env: Optional[Mapping[str, str]] = None) -> str:
         env = os.environ if env is None else env

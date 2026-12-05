@@ -13,7 +13,7 @@ from .transform import Context, Plan, render, strip_readonly
 
 
 def build_context(ado: AdoClient, settings: Settings, cfg: ClientConfig, need_ci: bool) -> Context:
-    ctx = Context(template_name=settings.template)
+    ctx = Context(release_template_name=settings.release_template)
     if need_ci:
         bd = ado.get_build_definition(cfg.ci_definition)
         ctx.project_id = bd["project"]["id"]
@@ -31,10 +31,10 @@ def build_context(ado: AdoClient, settings: Settings, cfg: ClientConfig, need_ci
     return ctx
 
 
-def _template(ado: AdoClient, settings: Settings) -> Dict[str, Any]:
-    t = ado.find_release_definition(settings.template)
+def _release_template(ado: AdoClient, settings: Settings) -> Dict[str, Any]:
+    t = ado.find_release_definition(settings.release_template)
     if not t:
-        raise AdoError(404, f"Template release definition {settings.template!r} not found")
+        raise AdoError(404, f"Release template definition {settings.release_template!r} not found")
     return t
 
 
@@ -44,14 +44,15 @@ def plan_create(ado: AdoClient, settings: Settings, cfg: ClientConfig) -> Plan:
         p.errors.append(f"release definition {cfg.name!r} already exists; use 'sync' or 'update'")
         return p
     ctx = build_context(ado, settings, cfg, need_ci=True)
-    return render(_template(ado, settings), cfg, ctx, "create")
+    return render(_release_template(ado, settings), cfg, ctx, "create")
 
 
 def plan_sync(ado: AdoClient, settings: Settings, cfg: ClientConfig,
-              template: Optional[Dict[str, Any]] = None, allow_stage_removal: bool = False) -> Plan:
-    if cfg.name.lower() == settings.template.lower():
+              release_template_def: Optional[Dict[str, Any]] = None,
+              allow_stage_removal: bool = False) -> Plan:
+    if cfg.name.lower() == settings.release_template.lower():
         p = Plan("sync", cfg.name, {})
-        p.errors.append("refusing to sync the template onto itself")
+        p.errors.append("refusing to sync the release template onto itself")
         return p
     target = ado.find_release_definition(cfg.name)
     if not target:
@@ -59,7 +60,7 @@ def plan_sync(ado: AdoClient, settings: Settings, cfg: ClientConfig,
         p.errors.append(f"release definition {cfg.name!r} does not exist; use 'create'")
         return p
     ctx = build_context(ado, settings, cfg, need_ci=True)
-    return render(template or _template(ado, settings), cfg, ctx, "sync",
+    return render(release_template_def or _release_template(ado, settings), cfg, ctx, "sync",
                   target=target, allow_stage_removal=allow_stage_removal)
 
 

@@ -27,6 +27,8 @@ INSTRUCTIONS = (
     "with confirm repeating the plan id. confirm must come from the user typing the plan id "
     "in the conversation; never fill it in on your own. Secrets are never accepted as values: give secret "
     "names only; their values are set in Azure DevOps. Clients may be named RIL, ril or PHR-RIL. "
+    "The release template (PHR_RELEASE_TEMPLATE) and the repo template (PHR_REPO_TEMPLATE) "
+    "are copied from and never written. "
     "For a missing PAT, 401/403 or other connection problem, run check_connection and point "
     "the user to /phr-devops:setup."
 )

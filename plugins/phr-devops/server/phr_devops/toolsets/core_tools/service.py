@@ -112,7 +112,8 @@ def whoami(ado: Any, settings: Any) -> Dict[str, Any]:
     return {
         "org": settings.org,
         "project": settings.project,
-        "template": settings.template,
+        "release_template": settings.release_template,
+        "repo_template": settings.repo_template,
         "project_id": project_id,
         "user": user,
         "scopes": scopes,

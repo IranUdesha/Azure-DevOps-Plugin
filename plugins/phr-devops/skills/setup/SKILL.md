@@ -15,7 +15,8 @@ Help the user connect the phr-devops plugin to Azure DevOps, then check the conn
 | --- | --- | --- |
 | Azure DevOps organization (`ado_org_url`) | `https://dev.azure.com/PeoplesHR` | The organization every call goes to. A URL or just the name (`PeoplesHR`) both work. |
 | Azure DevOps project (`ado_project`) | `Production-Customizations` | The project that holds the client repos and release pipelines. |
-| Template release pipeline (`phr_template`) | `PHR-ABC` | The release definition that client pipelines are built from. It is never written. |
+| Template release pipeline (`phr_release_template`) | `PHR-ABC` | The release definition that client pipelines are built from. It is never written. |
+| Template repository (`phr_repo_template`) | `PHR-ABC` | The repo that new client repos, CI, branch policies, groups and permissions are copied from (later `PHR-TEMPLATE`). It is never written. |
 | Personal access token (`ado_pat`) | none | Signs every Azure DevOps call as the user. Stored by Claude Code as a sensitive value. |
 
 ## Create the PAT
@@ -46,7 +47,7 @@ Help the user connect the phr-devops plugin to Azure DevOps, then check the conn
   - in a session: `/plugin` → **Installed** → **phr-devops** → **Configure options**.
 
   Then **restart Claude Code** so the MCP server starts with the new values.
-- **Upgrading from 0.4.0 or earlier:** if you set `ADO_ORG`, `ADO_PROJECT`, `PHR_TEMPLATE` or `ADO_PAT` as environment variables, fill in the dialog once. The MCP server no longer reads those variables, but the `phr-devops` CLI still does.
+- **Upgrading from 0.4.0 or earlier:** if you set `ADO_ORG`, `ADO_PROJECT`, the template variable or `ADO_PAT` as environment variables, fill in the dialog once. The MCP server no longer reads those variables, but the `phr-devops` CLI still does. The CLI now needs `PHR_RELEASE_TEMPLATE` (the template variable's new name) and `PHR_REPO_TEMPLATE`.
 
 **Where the PAT is stored:** Claude Code keeps sensitive options in the macOS Keychain, and elsewhere in `~/.claude/.credentials.json`. Anthropic does not document the Windows behaviour; it is most likely that file, so keep your Windows user profile protected and do not share or sync it.
 

@@ -1,7 +1,7 @@
 {
   "name": "phr-devops",
   "version": "0.5.0",
-  "description": "Create and maintain PHR client repos, CI, branch policies, groups, permissions and classic release pipelines in Azure DevOps. The organization, project, template and PAT are set in the plugin options when you enable it; run /phr-devops:setup for help.",
+  "description": "Create and maintain PHR client repos, CI, branch policies, groups, permissions and classic release pipelines in Azure DevOps. The organization, project, release and repo templates and PAT are set in the plugin options when you enable it; run /phr-devops:setup for help.",
   "author": {
     "name": "Iran Udesha",
     "email": "iran.u@hsenidbiz.com"
@@ -21,10 +21,17 @@
       "required": true,
       "default": "Production-Customizations"
     },
-    "phr_template": {
+    "phr_release_template": {
       "type": "string",
       "title": "Template release pipeline",
       "description": "Release definition that client pipelines are built from.",
+      "required": true,
+      "default": "PHR-ABC"
+    },
+    "phr_repo_template": {
+      "type": "string",
+      "title": "Template repository",
+      "description": "Repository that new client repos, CI, branch policies, groups and permissions are copied from (later PHR-TEMPLATE).",
       "required": true,
       "default": "PHR-ABC"
     },

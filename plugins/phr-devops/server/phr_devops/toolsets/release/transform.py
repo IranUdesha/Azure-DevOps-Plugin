@@ -1,4 +1,4 @@
-"""Pure functions that turn the template (or an existing definition) into a target definition.
+"""Pure functions that turn the release template (or an existing definition) into a target definition.
 
 No network calls here: everything external is resolved up front into a Context,
 so this module is fully unit-testable against an exported JSON.
@@ -26,7 +26,7 @@ Mode = str  # "create" | "sync" | "update"
 @dataclass
 class Context:
     """Everything resolved from Azure DevOps / the environment before rendering."""
-    template_name: str
+    release_template_name: str
     project_id: Optional[str] = None
     ci_definition_id: Optional[int] = None
     ci_definition_name: Optional[str] = None
@@ -198,15 +198,15 @@ def build_variables(base_vars: Dict[str, Any], cfg: ClientConfig, ctx: Context, 
                 inherited.append(k)
 
     if inherited:
-        label = "inherited from template" if mode == "create" else "NEW variable(s) added with template value"
+        label = "inherited from release template" if mode == "create" else "NEW variable(s) added with release template value"
         warnings.append(f"{label}: {sorted(inherited)}")
 
     for k in sorted(set(cfg.variables) - set(base_vars)):
         out[k] = {"value": cfg.variables[k]}
-        warnings.append(f"variable '{k}' is in client config but not in the template; added")
+        warnings.append(f"variable '{k}' is in client config but not in the release template; added")
     for k in sorted(unknown_secrets):
         out[k] = {"value": "" if mode == "create" else None, "isSecret": True}
-        warnings.append(f"secret '{k}' is in client config but not in the template; added")
+        warnings.append(f"secret '{k}' is in client config but not in the release template; added")
         if mode == "create":
             warnings.append(f"secret variable '{k}' is created EMPTY: "
                             "set its value in Azure DevOps before the first release")
@@ -216,7 +216,7 @@ def build_variables(base_vars: Dict[str, Any], cfg: ClientConfig, ctx: Context, 
         for k in extra:
             out[k] = copy.deepcopy(existing[k])
         if extra:
-            warnings.append(f"kept client-only variables not in template: {extra}")
+            warnings.append(f"kept client-only variables not in release template: {extra}")
     return out, warnings, errors
 
 
@@ -279,12 +279,12 @@ def machine_tag_variables(d: Dict[str, Any]) -> List[str]:
     return out
 
 
-def template_target_warnings(template: Dict[str, Any], d: Dict[str, Any], ctx: Context) -> List[str]:
-    """Create: warn (names only) when the new pipeline would deploy to the template's
-    machines: machine-tag variables that keep the template's value, or the template's
+def template_target_warnings(release_template: Dict[str, Any], d: Dict[str, Any], ctx: Context) -> List[str]:
+    """Create: warn (names only) when the new pipeline would deploy to the release template's
+    machines: machine-tag variables that keep the release template's value, or the release template's
     deployment group."""
     warnings: List[str] = []
-    tvars = {k.lower(): v for k, v in (template.get("variables") or {}).items()}
+    tvars = {k.lower(): v for k, v in (release_template.get("variables") or {}).items()}
     dvars = {k.lower(): v for k, v in (d.get("variables") or {}).items()}
     same = []
     for ref in machine_tag_variables(d):
@@ -295,14 +295,14 @@ def template_target_warnings(template: Dict[str, Any], d: Dict[str, Any], ctx: C
         if value and str(n.get("value") or "").strip() == value:
             same.append(ref)
     if same:
-        warnings.append(f"machine-tag variable(s) {same} keep the template's value: this pipeline "
-                        f"would deploy to the template's ({ctx.template_name}) servers; pass the "
+        warnings.append(f"machine-tag variable(s) {same} keep the release template's value: this pipeline "
+                        f"would deploy to the release template's ({ctx.release_template_name}) servers; pass the "
                         "client's server names in variables")
-    tqueues = {(ph.get("deploymentInput") or {}).get("queueId") for _e, ph in _phases(template)
+    tqueues = {(ph.get("deploymentInput") or {}).get("queueId") for _e, ph in _phases(release_template)
                if _is_deployment_group_phase(ph)} - {None}
     if ctx.deployment_group_id is not None and ctx.deployment_group_id in tqueues:
-        warnings.append(f"deployment group {ctx.deployment_group_id} is the template's "
-                        f"({ctx.template_name}) deployment group")
+        warnings.append(f"deployment group {ctx.deployment_group_id} is the release template's "
+                        f"({ctx.release_template_name}) deployment group")
     return warnings
 
 
@@ -429,16 +429,16 @@ def render(base: Dict[str, Any], cfg: ClientConfig, ctx: Context, mode: Mode,
                     env["deployStep"]["id"] = 0
         removed = sorted(set(target_envs) - set(_env_by_name(d)))
         if removed:
-            msg = f"stage(s) {removed} exist in {cfg.name} but not in the template and will be REMOVED"
+            msg = f"stage(s) {removed} exist in {cfg.name} but not in the release template and will be REMOVED"
             (plan.warnings if allow_stage_removal else plan.errors).append(
                 msg + ("" if allow_stage_removal else " (use --allow-stage-removal)"))
 
     strip_readonly(d)
 
     if mode in ("create", "sync"):
-        left = find_strings(d, ctx.template_name)
+        left = find_strings(d, ctx.release_template_name)
         if left:
-            plan.warnings.append(f"template name '{ctx.template_name}' still referenced at: {left}")
+            plan.warnings.append(f"release template name '{ctx.release_template_name}' still referenced at: {left}")
 
     w, e = validate(d)
     plan.warnings += w

@@ -1,3 +1,4 @@
+import json
 import pytest
 
 from phr_devops import cli
@@ -37,11 +38,11 @@ def test_list_without_target_variables_fails_before_network(monkeypatch, capsys)
     err = capsys.readouterr().err
     assert rc == 2
     assert "ADO_ORG" in err and "ADO_PROJECT" in err
-    assert "PHR_TEMPLATE" not in err
+    assert "PHR_RELEASE_TEMPLATE" not in err
 
 
 def test_help_works_without_any_settings(monkeypatch, capsys):
-    for name in ("ADO_ORG", "ADO_PROJECT", "PHR_TEMPLATE"):
+    for name in ("ADO_ORG", "ADO_PROJECT", "PHR_RELEASE_TEMPLATE", "PHR_REPO_TEMPLATE"):
         monkeypatch.delenv(name)
     with pytest.raises(SystemExit) as ei:
         cli.main(["--help"])
@@ -64,7 +65,7 @@ def home(tmp_path, monkeypatch):
 
 
 def _save(home, with_inputs=True):
-    params = {"client": "PHR-ZZTEST", "target_revision": 3}
+    params = {"client": "PHR-ZZTEST", "target": "PHR-ZZTEST", "target_revision": 3}
     if with_inputs:
         params["inputs"] = {"client": "PHR-ZZTEST", "variables": {"SECRETLOOKING": "hunter2-value"}}
     step = Step("1", "ensure_release_updated", "PHR-ZZTEST", "update PHR-ZZTEST: 1 change",
@@ -190,3 +191,23 @@ def test_apply_without_pat_is_config_error(home, monkeypatch, capsys):
     monkeypatch.delenv("ADO_PAT")
     assert cli.main(["apply", plan.id, "--yes"]) == 2
     assert "ADO_PAT" in capsys.readouterr().err
+
+
+def test_apply_refuses_plan_without_target_up_front(home, monkeypatch, capsys):
+    plan = _save(home)
+    path = Settings.from_env().plans_dir / f"{plan.id}.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    del raw["steps"][0]["params"]["target"]
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    monkeypatch.setattr(release_plans, "apply_plan_id", lambda *a, **k: pytest.fail("must not apply"))
+    assert cli.main(["apply", plan.id, "--yes"]) == 1
+    err = capsys.readouterr().err
+    assert "create a new plan" in err and "nothing was applied" in err
+
+
+def test_apply_refuses_target_outside_write_targets_up_front(home, monkeypatch, capsys):
+    plan = _save(home)
+    monkeypatch.setenv("PHR_WRITE_TARGETS", "PHR-OTHER")
+    monkeypatch.setattr(release_plans, "apply_plan_id", lambda *a, **k: pytest.fail("must not apply"))
+    assert cli.main(["apply", plan.id, "--yes"]) == 1
+    assert "PHR_WRITE_TARGETS" in capsys.readouterr().err

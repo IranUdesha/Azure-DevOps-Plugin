@@ -8,10 +8,11 @@ PRODUCTION, so:
 * A plan stores the inputs, the revisions it was rendered from and a hash of the
   rendered body (``body_hash``), never the body itself and never a secret value.
 * ``apply_plan_id`` runs the saved plan through ``core.plans.execute`` with
-  ``apply=True``. Each step re-checks the write guard (``Settings.can_write``)
-  and the target (org, project, template), requires every stale-check key for
+  ``apply=True`` and the combined registry (``toolsets.registry``). Each step
+  re-checks the shared write guard (``core.guard.guard_step`` on ``params.target``)
+  and the target (org, project, release template), requires every stale-check key for
   its kind (fail closed), re-renders from live Azure DevOps and refuses to write
-  when the target revision, template revision, body hash or (rollback) backup
+  when the target revision, release template revision, body hash or (rollback) backup
   file hash differs from the plan. Updates are backed up before the PUT
   (``service.apply_plan``); a 409 fails the step.
 """
@@ -27,10 +28,11 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from ...core import backup
 from ...core.ado import AdoError
 from ...core.diff import normalize
+from ...core.guard import TARGET_PARAM, guard_step, guard_target
 from ...core.naming import client_name
-from ...core.plans import Plan, PlanStore, Step, execute, new_plan
+from ...core.plans import Plan, PlanStore, Step, new_plan
 from ...core.redact import looks_secret_value, mask_definition, scrub
-from ...core.settings import WRITE_TARGETS_ENV, Settings
+from ...core.settings import Settings
 from . import service
 from .client_config import make_client_config
 from .transform import Plan as RenderPlan
@@ -51,16 +53,20 @@ EXISTS_DETAIL = "exists; not created by this apply"
 CLIENT_RE = re.compile(r"^PHR-")
 INPUT_KEYS = frozenset({"client", "ci_definition", "path", "deployment_group", "trigger_branch",
                         "variables", "secrets", "approvals", "variable_groups"})
-_TARGET_KEYS = ("org", "project", "template")
+_TARGET_KEYS = ("org", "project", "release_template")
+REL_REV = "release_template_revision"
+# Every step carries the client it writes as ``target`` (== ``client`` == ``Step.target``),
+# the one param the shared write guard reads (ADR-0018).
+_ID_KEYS = ("client", TARGET_PARAM)
 NO_DEPLOYMENT_GROUP = ("{name}: create needs an explicit deployment_group (a name or id). Without one "
-                       "the new pipeline would deploy to the template's deployment group and servers; "
+                       "the new pipeline would deploy to the release template's deployment group and servers; "
                        "nothing was planned")
 # Stale-check keys every step of a kind must carry; a missing one fails the step (closed).
 REQUIRED_PARAMS: Dict[str, Tuple[str, ...]] = {
-    CREATE: ("client", *_TARGET_KEYS, "inputs", "template_revision", "body_hash"),
-    SYNC: ("client", *_TARGET_KEYS, "inputs", "target_revision", "template_revision", "body_hash"),
-    UPDATE: ("client", *_TARGET_KEYS, "inputs", "target_revision", "body_hash"),
-    RESTORE: ("client", *_TARGET_KEYS, "backup_file", "backup_sha256", "target_revision", "body_hash"),
+    CREATE: (*_ID_KEYS, *_TARGET_KEYS, "inputs", REL_REV, "body_hash"),
+    SYNC: (*_ID_KEYS, *_TARGET_KEYS, "inputs", "target_revision", REL_REV, "body_hash"),
+    UPDATE: (*_ID_KEYS, *_TARGET_KEYS, "inputs", "target_revision", "body_hash"),
+    RESTORE: (*_ID_KEYS, *_TARGET_KEYS, "backup_file", "backup_sha256", "target_revision", "body_hash"),
 }
 
 
@@ -124,14 +130,8 @@ def _file_sha256(path: Path) -> str:
 
 
 def _guard(settings: Settings, name: Any) -> None:
-    if not isinstance(name, str) or not name.strip():
-        raise PermissionError(f"write guard: step target {name!r} is not a client name; "
-                              "the plan file is invalid, create a new plan")
-    if not settings.can_write(name):
-        why = (f"it is the template, never a write target (even if listed in {WRITE_TARGETS_ENV})"
-               if name.strip().upper() == settings.template.strip().upper()
-               else f"it is not in {WRITE_TARGETS_ENV} ({', '.join(settings.write_targets)})")
-        raise PermissionError(f"write guard: {name} may not be changed: {why}")
+    """Kept for callers of the old private name; the shared guard is ``core.guard``."""
+    guard_target(settings, name)
 
 
 def _clean_inputs(inputs: Any) -> Dict[str, Any]:
@@ -277,10 +277,10 @@ def _changes_summary(mode: str, name: str, changes: List[str], extra: str = "") 
     return _summary(f"{mode} {name}{extra}: {n} change{'s' if n != 1 else ''} ({'; '.join(changes)})")
 
 
-def _create_summary(name: str, template: str, body: Mapping[str, Any]) -> str:
+def _create_summary(name: str, release_template: str, body: Mapping[str, Any]) -> str:
     variables = body.get("variables") or {}
     secrets = sum(1 for v in variables.values() if isinstance(v, Mapping) and v.get("isSecret"))
-    return _summary(f"create {name} from {template}: {len(body.get('environments') or [])} stage(s), "
+    return _summary(f"create {name} from {release_template}: {len(body.get('environments') or [])} stage(s), "
                     f"{len(variables)} variable(s), {secrets} secret(s) created EMPTY")
 
 
@@ -305,11 +305,11 @@ def _backup_path(settings: Settings, name: str, backup_file: Optional[str]) -> P
     return p
 
 
-def _load_template(ado: Any, settings: Settings) -> Dict[str, Any]:
-    tpl = ado.find_release_definition(settings.template)
-    if not tpl:
-        raise ValueError(f"template release definition {settings.template!r} not found")
-    return tpl
+def _load_release_template(ado: Any, settings: Settings) -> Dict[str, Any]:
+    release_tpl = ado.find_release_definition(settings.release_template)
+    if not release_tpl:
+        raise ValueError(f"release template definition {settings.release_template!r} not found")
+    return release_tpl
 
 
 def _non_canonical(live: str, name: str) -> str:
@@ -320,7 +320,7 @@ def _non_canonical(live: str, name: str) -> str:
 @dataclass
 class _Rendered:
     plan: RenderPlan
-    template_revision: Optional[int] = None
+    release_template_revision: Optional[int] = None
     target_revision: Optional[int] = None
     changes: Optional[List[str]] = None
     backup_sha256: Optional[str] = None
@@ -348,14 +348,14 @@ def _render(ado: Any, settings: Settings, kind: str, params: Mapping[str, Any]) 
         if kind == CREATE:
             if cfg.deployment_group is None:
                 raise ValueError(NO_DEPLOYMENT_GROUP.format(name=name))
-            tpl = _load_template(ado, settings)
+            release_tpl = _load_release_template(ado, settings)
             sp = service.plan_create(ado, settings, cfg)
-            r = _Rendered(sp, template_revision=tpl.get("revision"))
+            r = _Rendered(sp, release_template_revision=release_tpl.get("revision"))
         elif kind == SYNC:
-            tpl = _load_template(ado, settings)
-            sp = service.plan_sync(ado, settings, cfg, template=tpl,
+            release_tpl = _load_release_template(ado, settings)
+            sp = service.plan_sync(ado, settings, cfg, release_template_def=release_tpl,
                                    allow_stage_removal=bool(params.get("allow_stage_removal")))
-            r = _Rendered(sp, template_revision=tpl.get("revision"),
+            r = _Rendered(sp, release_template_revision=release_tpl.get("revision"),
                           target_revision=(sp.current or {}).get("revision"))
         elif kind == UPDATE:
             sp = service.plan_update(ado, settings, cfg)
@@ -372,7 +372,7 @@ def _render(ado: Any, settings: Settings, kind: str, params: Mapping[str, Any]) 
 
 def _sync_inputs(target: Mapping[str, Any], name: str) -> Tuple[Dict[str, Any], List[str]]:
     """Sync keeps the client's identity: its CI definition, trigger branch and secret
-    variable names come from the live definition, not from the template.
+    variable names come from the live definition, not from the release template.
     Raises ValueError when the primary artifact names no CI definition."""
     out: Dict[str, Any] = {"client": name}
     warnings: List[str] = []
@@ -393,7 +393,7 @@ def _sync_inputs(target: Mapping[str, Any], name: str) -> Tuple[Dict[str, Any], 
     if branch:
         out["trigger_branch"] = branch
     else:
-        warnings.append(f"{name} has no trigger branch of its own; the template's trigger is used")
+        warnings.append(f"{name} has no trigger branch of its own; the release template's trigger is used")
     secrets = sorted(k for k, v in (target.get("variables") or {}).items()
                      if isinstance(v, Mapping) and v.get("isSecret"))
     if secrets:
@@ -406,7 +406,8 @@ def _step(n: int, kind: str, name: str, summary: str, params: Dict[str, Any]) ->
 
 
 def _base_params(settings: Settings, name: str) -> Dict[str, Any]:
-    return {"client": name, "org": settings.org, "project": settings.project, "template": settings.template}
+    return {"client": name, TARGET_PARAM: name, "org": settings.org, "project": settings.project,
+            "release_template": settings.release_template}
 
 
 def _finish(settings: Settings, mode: str, steps: List[Step], warnings: Dict[str, List[str]],
@@ -434,14 +435,14 @@ def _raise_errors(name: str, errors: List[str]) -> None:
 
 def _guard_or_value_error(settings: Settings, name: str) -> None:
     try:
-        _guard(settings, name)
+        guard_target(settings, name)
     except PermissionError as e:
         raise ValueError(str(e)) from None
 
 
 # -------------------------------------------------------------- plan builders
 def plan_create(ado: Any, settings: Settings, inputs: Mapping[str, Any]) -> Tuple[Plan, Dict[str, Any]]:
-    """Plan to create one client release definition from the template (POST at apply).
+    """Plan to create one client release definition from the release template (POST at apply).
     Raises ValueError for invalid inputs, the write guard or any render error."""
     clean = _clean_inputs(inputs)
     name = _config(clean).name
@@ -449,8 +450,8 @@ def plan_create(ado: Any, settings: Settings, inputs: Mapping[str, Any]) -> Tupl
     params: Dict[str, Any] = {**_base_params(settings, name), "inputs": clean}
     r = _render(ado, settings, CREATE, params)
     _raise_errors(name, r.plan.errors)
-    params.update(template_revision=r.template_revision, body_hash=r.hash)
-    step = _step(1, CREATE, name, _create_summary(name, settings.template, r.plan.body), params)
+    params.update(release_template_revision=r.release_template_revision, body_hash=r.hash)
+    step = _step(1, CREATE, name, _create_summary(name, settings.release_template, r.plan.body), params)
     return _finish(settings, "create", [step], {name: r.plan.warnings}, [], {})
 
 
@@ -475,13 +476,13 @@ def plan_update(ado: Any, settings: Settings, inputs: Mapping[str, Any]) -> Tupl
 
 def plan_sync(ado: Any, settings: Settings, clients: Optional[List[str]], all_clients: bool,
               allow_stage_removal: bool) -> Tuple[Plan, Dict[str, Any]]:
-    """Plan to push the template onto clients. Continue-on-error: a client that fails
+    """Plan to push the release template onto clients. Continue-on-error: a client that fails
     the write guard or has errors is listed in ``step_errors`` and gets no step."""
     if bool(all_clients) == bool(clients):
         raise ValueError("give either a list of clients or all_clients, not both or neither")
-    _load_template(ado, settings)   # fail fast: nothing can sync without the template
+    _load_release_template(ado, settings)   # fail fast: nothing can sync without it
     if all_clients:
-        tname = settings.template.strip().upper()
+        tname = settings.release_template.strip().upper()
         raw = sorted({d["name"] for d in ado.list_release_definitions()
                       if CLIENT_RE.match(d.get("name") or "") and d["name"].upper() != tname})
     else:
@@ -522,7 +523,7 @@ def plan_sync(ado: Any, settings: Settings, clients: Optional[List[str]], all_cl
             if not r.changes:
                 unchanged.append(name)
                 continue
-            params.update(template_revision=r.template_revision,
+            params.update(release_template_revision=r.release_template_revision,
                           target_revision=r.target_revision, body_hash=r.hash, changes=r.changes)
             steps.append(_step(len(steps) + 1, SYNC, name, _changes_summary("sync", name, r.changes), params))
         except (ValueError, AdoError) as e:
@@ -559,7 +560,7 @@ class ReleaseEnsurer:
         self.settings = settings
 
     def _verify_step(self, step: Step) -> None:
-        """Fail closed: every stale-check key present, and the same org/project/template."""
+        """Fail closed: every stale-check key present, and the same org/project/release template."""
         p = step.params
         required = REQUIRED_PARAMS.get(step.kind)
         if required is None:
@@ -567,10 +568,11 @@ class ReleaseEnsurer:
         missing = [k for k in required if p.get(k) is None]
         if missing:
             raise ValueError(f"plan step {step.id} is missing {missing}; create a new plan")
-        if str(p["client"]) != step.target:
-            raise ValueError(f"step params name {p['client']!r}, not {step.target}")
+        if str(p["client"]) != step.target or p[TARGET_PARAM] != step.target:
+            raise ValueError(f"step params name {p['client']!r} / target {p[TARGET_PARAM]!r}, "
+                             f"not {step.target}")
         s = self.settings
-        now = {"org": s.org, "project": s.project, "template": s.template}
+        now = {"org": s.org, "project": s.project, "release_template": s.release_template}
         diff = [f"{k} {p[k]!r} (now {now[k]!r})" for k in _TARGET_KEYS if p[k] != now[k]]
         if diff:
             raise ValueError("plan was made for a different target: " + ", ".join(diff)
@@ -589,7 +591,7 @@ class ReleaseEnsurer:
     def apply(self, step: Step, ado: Any) -> Dict[str, Any]:
         """Re-check the write guard, target and staleness, then write (backup before a PUT)."""
         name = step.target
-        _guard(self.settings, name)
+        guard_step(step, self.settings)
         self._verify_step(step)
         r = _render(ado, self.settings, step.kind, step.params)
         _raise_errors(name, r.plan.errors)
@@ -597,8 +599,9 @@ class ReleaseEnsurer:
         reasons = []
         if "target_revision" in REQUIRED_PARAMS[step.kind] and r.target_revision != p["target_revision"]:
             reasons.append(f"target revision {p['target_revision']} -> {r.target_revision}")
-        if "template_revision" in REQUIRED_PARAMS[step.kind] and r.template_revision != p["template_revision"]:
-            reasons.append(f"template revision {p['template_revision']} -> {r.template_revision}")
+        if (REL_REV in REQUIRED_PARAMS[step.kind]
+                and r.release_template_revision != p[REL_REV]):
+            reasons.append(f"release template revision {p[REL_REV]} -> {r.release_template_revision}")
         if step.kind == RESTORE and r.backup_sha256 != p["backup_sha256"]:
             reasons.append("backup file changed")
         if r.hash != p["body_hash"]:
@@ -623,9 +626,9 @@ def registry(settings: Settings) -> Dict[str, ReleaseEnsurer]:
 
 def apply_plan_id(ado: Any, settings: Settings, plan_id: str, *,
                   continue_on_error: bool = False) -> List[Dict[str, Any]]:
-    """Load a saved plan and APPLY it to PRODUCTION Azure DevOps (audited).
-    Returns ``StepResult.to_dict()`` per step."""
-    plan = PlanStore(settings.plans_dir).load(plan_id)
-    results = execute(plan, registry(settings), ado, apply=True,
-                      continue_on_error=continue_on_error, audit_dir=settings.audit_dir)
-    return [r.to_dict() for r in results]
+    """Load a saved plan and APPLY it to PRODUCTION Azure DevOps (audited), every step
+    kind through the combined registry (``toolsets.registry.apply_plan_id``).
+    Returns ``StepResult.to_dict()`` per step. Kept here because the MCP and CLI
+    ``apply`` call it by this name."""
+    from .. import registry as combined   # import here: toolsets.registry imports this module
+    return combined.apply_plan_id(ado, settings, plan_id, continue_on_error=continue_on_error)

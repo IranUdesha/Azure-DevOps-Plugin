@@ -57,10 +57,10 @@ def configure_logging(level: int = logging.INFO) -> logging.Logger:
 
 
 def get_settings() -> Settings:
-    """Settings from the environment (org, project, template, home). In Claude Code the
+    """Settings from the environment (org, project, release template, repo template, home). In Claude Code the
     plugin's userConfig fills that environment through ``.mcp.json`` (ADR-0017).
 
-    Raises ToolError naming every missing ADO_ORG / ADO_PROJECT / PHR_TEMPLATE, so the
+    Raises ToolError naming every missing ADO_ORG / ADO_PROJECT / PHR_RELEASE_TEMPLATE, so the
     server starts without them and each tool call says what to set.
     """
     try:

@@ -114,7 +114,7 @@ def _phase_type(v: Any) -> str:
 
 def _diff_task(path: str, t: Optional[Dict], c: Optional[Dict], out: List[Dict]) -> None:
     def add(p, kind, tv=None, cv=None):
-        out.append({"path": p, "kind": kind, "template": tv, "client": cv})
+        out.append({"path": p, "kind": kind, "release_template": tv, "client": cv})
     if c is None:
         return add(path, "task removed", t.get("name"), None)
     if t is None:
@@ -155,16 +155,17 @@ def _diff_tasks(base: str, tt: List[Dict], ct: List[Dict], out: List[Dict]) -> N
                 _diff_task(path(j, ct[j]), None, ct[j], out)
 
 
-def diff_definition(ado, name: str, template: str) -> Dict[str, Any]:
+def diff_definition(ado, name: str, release_template: str) -> Dict[str, Any]:
+    """Structural diff of client ``name`` against the release template (names only)."""
     client = _load(ado, name)
-    tpl = _load(ado, template)
-    tpl = _sub(tpl, primary_alias(tpl), primary_alias(client))
+    release_tpl = _load(ado, release_template)
+    release_tpl = _sub(release_tpl, primary_alias(release_tpl), primary_alias(client))
     diffs: List[Dict[str, Any]] = []
 
     def add(path, kind, tv=None, cv=None):
-        diffs.append({"path": path, "kind": kind, "template": tv, "client": cv})
+        diffs.append({"path": path, "kind": kind, "release_template": tv, "client": cv})
 
-    te = {e.get("name", "?"): e for e in tpl.get("environments", [])}
+    te = {e.get("name", "?"): e for e in release_tpl.get("environments", [])}
     ce = {e.get("name", "?"): e for e in client.get("environments", [])}
     for n in te:
         if n not in ce:
@@ -198,7 +199,7 @@ def diff_definition(ado, name: str, template: str) -> Dict[str, Any]:
             ct = cp[pn].get("workflowTasks") or []
             _diff_tasks(base, tt, ct, diffs)
 
-    tv, cv = tpl.get("variables") or {}, client.get("variables") or {}
+    tv, cv = release_tpl.get("variables") or {}, client.get("variables") or {}
     for k in sorted(set(tv) - set(cv)):
         add(f"variable[{k}]", "variable missing in client")
     for k in sorted(set(cv) - set(tv)):
@@ -208,7 +209,7 @@ def diff_definition(ado, name: str, template: str) -> Dict[str, Any]:
         if a != b:
             add(f"variable[{k}]/isSecret", "secret flag differs", a, b)
 
-    out: Dict[str, Any] = {"template": template, "client": name, "identical": not diffs,
+    out: Dict[str, Any] = {"release_template": release_template, "client": name, "identical": not diffs,
                            "differences": diffs[:MAX_DIFFERENCES]}
     if len(diffs) > MAX_DIFFERENCES:
         out["truncated"] = {"shown": MAX_DIFFERENCES, "total": len(diffs)}

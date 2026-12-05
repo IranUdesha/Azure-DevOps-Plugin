@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any, Dict, List
 
+from ...core.guard import guard_plan
 from ...core.plans import PlanStore, mask_secret_keys
 from ...core.redact import scrub
 from ...mcp_support import READ_ONLY, WRITE, MCPServer, ToolError, get_ado, get_settings, run_tool
@@ -32,11 +33,7 @@ def _show_plan(settings, plan_id: str) -> Dict[str, Any]:
 def _preflight(settings, plan_id: str):
     """Load the plan and refuse it whole when any step target fails the write guard."""
     plan = PlanStore(settings.plans_dir).load(plan_id)
-    for st in plan.steps:
-        try:
-            release_plans._guard(settings, st.target)
-        except PermissionError as e:
-            raise PermissionError(f"{e}; nothing was applied") from None
+    guard_plan(plan, settings)
     return plan
 
 
@@ -69,7 +66,7 @@ def register(mcp: MCPServer) -> None:
     def whoami() -> Dict[str, Any]:
         """Show who the Azure DevOps PAT belongs to and which scopes it has (read-only).
 
-        Returns the org, project and template names, the authenticated user, and one
+        Returns the org, project, release template and repo template names, the authenticated user, and one
         result per scope probe (code, build, release, graph, identity, project,
         deployment_groups, permission_evaluation): ok, missing (401/203/403), error or
         skipped. permission_evaluation also reports create_repository (true/false),

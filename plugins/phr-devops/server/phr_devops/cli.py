@@ -2,14 +2,16 @@
 
 Read-only: list, show, export, plans, plan-show. plan-rollback saves a plan and changes
 nothing. Only `apply <plan id>` writes to Azure DevOps (it asks you to type the plan id
-unless --yes). Exit codes: 0 ok, 1 step failed/skipped or aborted, 2 config error.
+unless --yes); a plan with any target the write guard refuses is not applied at all.
+Exit codes: 0 ok, 1 step failed/skipped or aborted, 2 config error.
 
-Environment variables (no built-in defaults for the first three):
-  ADO_ORG          Azure DevOps organization (required)
-  ADO_PROJECT      Azure DevOps project (required)
-  PHR_TEMPLATE     template release definition, e.g. PHR-ABC (required)
-  ADO_PAT          Azure DevOps personal access token (required for any Azure DevOps call)
-  PHR_DEVOPS_HOME  runtime data folder: backups, plans, audit (default ~/.phr-devops)
+Environment variables (no built-in defaults for the first four):
+  ADO_ORG               Azure DevOps organization (required)
+  ADO_PROJECT           Azure DevOps project (required)
+  PHR_RELEASE_TEMPLATE  release template: the release definition clients copy, e.g. PHR-ABC (required)
+  PHR_REPO_TEMPLATE     repo template: repo, CI, policies, groups, permissions, e.g. PHR-ABC (required)
+  ADO_PAT               Azure DevOps personal access token (required for any Azure DevOps call)
+  PHR_DEVOPS_HOME       runtime data folder: backups, plans, audit (default ~/.phr-devops)
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ from pathlib import Path
 
 from .core.ado import AdoClient, AdoError
 from .core.diff import masked
+from .core.guard import guard_plan
 from .core.plans import PlanStore, mask_secret_keys
 from .core.redact import scrub
 from .core.settings import ConfigError, Settings
@@ -134,6 +137,11 @@ def cmd_apply(args, settings):
         plan = _store(settings).load(args.id)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
+        return 1
+    try:
+        guard_plan(plan, settings)   # the whole plan is refused up front (ADR-0018)
+    except PermissionError as e:
+        print(f"error: {scrub(str(e), cap=500)}", file=sys.stderr)
         return 1
     ado = _client(settings)
     if not args.yes:

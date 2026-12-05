@@ -79,7 +79,7 @@ def _save_plan(targets: List[str], inputs: Dict[str, Any] = None) -> str:
     s = Settings.from_env()
     steps = [Step(id=str(n), kind="ensure_release_updated", target=t, summary=f"update {t}: 1 change",
                   permission=release_plans.PERMISSION,
-                  params={"client": t, "org": s.org, "project": s.project, "template": s.template,
+                  params={"client": t, "target": t, "org": s.org, "project": s.project, "release_template": s.release_template,
                           "inputs": inputs or {"client": t}, "target_revision": 3, "body_hash": "ab" * 32})
              for n, t in enumerate(targets, 1)]
     plan = new_plan(f"Release update: {len(steps)} client(s)", steps, route="local", route_reason="r")
@@ -297,7 +297,7 @@ def test_apply_masks_secret_looking_result_keys(srv, monkeypatch):
     assert "hunter2-value" not in json.dumps(out)
 
 
-@pytest.mark.parametrize("target, why", [("PHR-RIL", "PHR_WRITE_TARGETS"), ("PHR-ABC", "template")])
+@pytest.mark.parametrize("target, why", [("PHR-RIL", "PHR_WRITE_TARGETS"), ("PHR-ABC", "release template")])
 def test_apply_write_guard_refuses_whole_plan(srv, monkeypatch, target, why):
     plan_id = _save_plan(["PHR-ZZTEST", target])
     monkeypatch.setattr(release_plans, "apply_plan_id", lambda *a, **k: pytest.fail("must not apply"))
@@ -380,3 +380,23 @@ def test_create_docstring_requires_deployment_group():
     tools = {t.name: t.description or "" for t in anyio.run(server.build_server().list_tools)}
     assert "deployment_group" in tools["release_plan_create"]
     assert "refused" in tools["release_plan_create"]
+
+
+def test_apply_refuses_plan_saved_without_target(srv, monkeypatch):
+    """A plan saved before ADR-0018 has no params.target: the shared guard refuses it whole."""
+    plan_id = _save_plan(["PHR-ZZTEST"])
+    path = Settings.from_env().plans_dir / f"{plan_id}.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    del raw["steps"][0]["params"]["target"]
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    monkeypatch.setattr(release_plans, "apply_plan_id", lambda *a, **k: pytest.fail("must not apply"))
+    msg = _err(srv, "apply", {"plan_id": plan_id, "confirm": plan_id})
+    assert "create a new plan" in msg and "nothing was applied" in msg
+
+
+def test_apply_refuses_repo_template_target(srv, monkeypatch):
+    monkeypatch.setenv("PHR_REPO_TEMPLATE", "PHR-ZZTEST")
+    plan_id = _save_plan(["PHR-ZZTEST"])
+    monkeypatch.setattr(release_plans, "apply_plan_id", lambda *a, **k: pytest.fail("must not apply"))
+    msg = _err(srv, "apply", {"plan_id": plan_id, "confirm": plan_id})
+    assert "repo template" in msg and "nothing was applied" in msg

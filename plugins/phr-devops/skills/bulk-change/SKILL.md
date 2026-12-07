@@ -44,7 +44,7 @@ Ask the user to type `"<batch id> <count>"`: the batch id, a space, and the numb
   - set `ADO_ORG`, `ADO_PROJECT`, `PHR_RELEASE_TEMPLATE`, `PHR_REPO_TEMPLATE`, `PHR_DEVOPS_HOME` (if they set it) and `ADO_PAT` to **exactly** the plugin option values, or the batch is refused (server README, "Settings and environment variables" and "Applying a large batch from your terminal");
   - run `uv run --frozen phr-devops apply <batch id>` and type `<batch id> <count>` at its prompt.
 
-  Never add `--confirm` or the count to that command, and **never run `phr-devops apply` yourself.**
+  Never add a confirmation option or the client count to that command, and **never run `phr-devops apply` yourself.**
 - A batch applies clients in parallel (`PHR_APPLY_WORKERS`). Each client stops at its first failed step; the other clients carry on.
 
 ## 5. After apply

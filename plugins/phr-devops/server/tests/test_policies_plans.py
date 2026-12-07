@@ -715,7 +715,7 @@ def test_collect_policy_apply_raises_on_unplannable_policy(settings):
     ado = FakeAdo()
     ado.add_all()
     ado.builds[20]["name"] = "PHR-ABC-Lint"
-    ado.identities["g-shared"]["providerDisplayName"] = "[p]\PHR-ABC-UK Approvers"
+    ado.identities["g-shared"]["providerDisplayName"] = r"[p]\PHR-ABC-UK Approvers"
     with pytest.raises(ValueError, match=r"Required reviewers \(template policy 4\).*not the template's"):
         plans.collect_policy_apply(ado, settings, "zztest")
 

@@ -241,7 +241,7 @@ def test_group_409_found_on_reread_fails_not_changed(ado, settings):
     ado.add_group("PHR-ZZTEST Approvers", "Approvers for PHR-ZZTEST releases")
     plans._project_groups = hide_once
     try:
-        with pytest.raises(ValueError, match="already exists \(created concurrently"):
+        with pytest.raises(ValueError, match=r"already exists \(created concurrently"):
             ens.apply(step, ado)
     finally:
         plans._project_groups = real
@@ -594,7 +594,7 @@ def test_existing_repo_missing_groups_baseline_catches_shared_deny(ado, settings
     p = plans.steps_permissions_apply(ado, settings, "zztest", first_id=len(g) + 1)
     base = {b["group"]: b for b in p[0].params["client_baseline"]}
     assert base["PHR-ZZTEST Approvers"] == {"group": "PHR-ZZTEST Approvers", "absent": True}
-    assert base["[Proj]\Readers"] == {"group": "[Proj]\Readers", "absent": True}
+    assert base[r"[Proj]\Readers"] == {"group": r"[Proj]\Readers", "absent": True}
     ado.client_acl()["aces"][ado.ace("Readers")] = {"allow": 0, "deny": 2}   # hand-made deny
     from phr_devops.core.plans import new_plan
     results = run(new_plan("onboard", g + p), settings, ado, apply=True)

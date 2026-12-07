@@ -292,9 +292,9 @@ These are environment variables for the CLI. The plugin gets them as `userConfig
 
 1. Section 7 engine work.
 2. ADR-0020 and the write-rule change, including `CLAUDE.md` rule 10 and the removal of `PHR_WRITE_TARGETS`.
-3. `client_plan_onboard`, then `client_plan_change`.
+3. `client_plan_onboard`, then `client_plan_change` with the sync-loss check.
 4. Sheet template, parser and checks.
-5. Batch record, `batch_plan_from_sheet`, `batch_show`, `batch_plan_replace`.
+5. Batch record, `batch_plan_from_sheet`, `batch_show`, `batch_plan_replace`; multi-client `release_plan_sync` producing batches and `batch_plan_sync_all` (removing `all_clients`).
 6. Parallel `apply` for batches and the CLI; batch rollback.
 7. Skills, docs (README, setup skill, PLAN.md, CLAUDE.md), version, live check.
 

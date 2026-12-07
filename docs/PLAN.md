@@ -6,7 +6,7 @@ Repo copy of the design doc (as of 2026-12-04). Tick the checklists here as work
 
 ## Summary
 
-A developer describes a client in Claude Code, and the `phr-devops` plugin builds and maintains everything for it in Azure DevOps. Every release pipeline then reads that client's values from Azure App Configuration at run time.
+A developer describes a client in Claude Code, and the `phr-fleet` plugin builds and maintains everything for it in Azure DevOps. Every release pipeline then reads that client's values from Azure App Configuration at run time.
 
 **The problem today**
 
@@ -18,7 +18,7 @@ A developer describes a client in Claude Code, and the `phr-devops` plugin build
 
 - **Pipelines become structure only.** Every client's release pipeline is a copy of one template. Only `client_code` differs.
 - **Values live in one place.** One App Configuration store holds each client's values under a label equal to its client code. Secrets stay in Key Vault and are referenced from App Configuration.
-- **A Claude Code plugin does the work.** `phr-devops` bundles an MCP server that creates and maintains repos, CI, policies, groups, permissions and release pipelines. Every change is planned first and applied only after confirmation.
+- **A Claude Code plugin does the work.** `phr-fleet` bundles an MCP server that creates and maintains repos, CI, policies, groups, permissions and release pipelines. Every change is planned first and applied only after confirmation.
 - **Admin rights stay contained.** People without admin rights get their changes applied by a locked-down pipeline after approval.
 
 ## Solution diagram
@@ -32,8 +32,8 @@ Read it top to bottom. A developer asks Claude Code, and the plugin's MCP server
 | Part | What it is | What it does |
 | --- | --- | --- |
 | Claude Code | The developer's AI coding tool (CLI, IDE or the desktop Code tab) | Takes the developer's request, runs the plugin's skills and calls its tools |
-| PHR-DEVOPS-PLUGINS | A private GitHub repo that works as a plugin marketplace | Distributes `phr-devops` and any future plugins, with versions |
-| `phr-devops` plugin | One installable package: skills + MCP server + standards | Everything a developer needs; installed with one command |
+| PHR-DEVOPS-PLUGINS | A private GitHub repo that works as a plugin marketplace | Distributes `phr-fleet` and any future plugins, with versions |
+| `phr-fleet` plugin | One installable package: skills + MCP server + standards | Everything a developer needs; installed with one command |
 | Skills | Step-by-step instructions Claude follows (`SKILL.md`) | Map the values in the prompt to fields, ask for what's missing, enforce plan → confirm → apply |
 | Standards | Versioned files in the plugin | Define what a correct client looks like: template IDs, branch policy settings, group names, permission sets |
 | MCP server | A Python program started locally with `uv` | Calls the Azure DevOps REST API with the developer's PAT; plans, applies, backs up and rolls back changes |
@@ -54,7 +54,7 @@ Full records with context, alternatives and consequences: `docs/adr/`.
 
 | # | Decision | Why |
 | --- | --- | --- |
-| 1 | One plugin, `phr-devops`, in the private `PHR-DEVOPS-PLUGINS` marketplace; one MCP server split into toolsets | One version for skills and server; new capabilities are added as toolsets |
+| 1 | One plugin, `phr-fleet`, in the private `PHR-DEVOPS-PLUGINS` marketplace; one MCP server split into toolsets | One version for skills and server; new capabilities are added as toolsets |
 | 2 | Python MCP server run with `uv run --frozen` | Developers install only `uv`: no Docker, Node, Git or Azure CLI |
 | 3 | Microsoft's ADO MCP server is not bundled | Our server calls the Azure DevOps REST API directly |
 | 4 | Claude Code only | Chat has no access to the plugin's tools; skills redirect anyone asking in chat |
@@ -77,18 +77,18 @@ Note on decision 12: until `PHR-TEMPLATE` exists, the provisioning tools copy th
 PHR-DEVOPS-PLUGINS/
 ├─ .claude-plugin/marketplace.json     lists every plugin in the repo
 ├─ plugins/
-│  └─ phr-devops/
+│  └─ phr-fleet/
 │     ├─ .claude-plugin/plugin.json    name, version, description
 │     ├─ .mcp.json                     starts the server:
-│     │                                  uv run --frozen --project ${CLAUDE_PLUGIN_ROOT}/server phr-devops-mcp
+│     │                                  uv run --frozen --project ${CLAUDE_PLUGIN_ROOT}/server phr-fleet-mcp
 │     ├─ skills/                       client-onboard, client-inspect, release-sync, release-update
 │     ├─ standards/                    template ids, branch policies, group names, permission sets
 │     └─ server/
 │        ├─ pyproject.toml · .python-version · uv.lock
-│        ├─ phr_devops/core/           Azure DevOps client, auth, retries, backups, audit, plan/apply, routing
-│        ├─ phr_devops/toolsets/       release · repos · pipelines · policies · security · onboarding
-│        ├─ phr_devops/server.py       MCP entry point
-│        ├─ phr_devops/cli.py          phr-devops CLI (same core; used by PHR-Onboarding)
+│        ├─ phr_fleet/core/           Azure DevOps client, auth, retries, backups, audit, plan/apply, routing
+│        ├─ phr_fleet/toolsets/       release · repos · pipelines · policies · security · onboarding
+│        ├─ phr_fleet/server.py       MCP entry point
+│        ├─ phr_fleet/cli.py          phr-fleet CLI (same core; used by PHR-Onboarding)
 │        └─ tests/
 ├─ pipelines/phr-onboarding.yml        the privileged pipeline
 ├─ docs/diagrams/                      editable .drawio sources of the diagrams
@@ -100,8 +100,8 @@ Proposed (open question): the `PHR-Onboarding` pipeline's YAML lives in this rep
 
 **On each developer's machine (outside the plugin)**
 
-- `~/.phr-devops/backups/` holds the JSON of every definition before it is overwritten.
-- `~/.phr-devops/plans/` and `~/.phr-devops/audit/` hold saved plans and the local audit log.
+- `~/.phr-fleet/backups/` holds the JSON of every definition before it is overwritten.
+- `~/.phr-fleet/plans/` and `~/.phr-fleet/audit/` hold saved plans and the local audit log.
 - They sit outside the plugin because a plugin update replaces its cached folder.
 
 **Azure DevOps, Production-Customizations project**
@@ -149,7 +149,7 @@ Every write tool only produces a plan; nothing changes until `apply` runs that p
 | `bulk-change` | Many clients at once: a sheet, a list sync or a sync of every client, reviewed and approved as one batch |
 | `setup` | First-time settings and PAT scopes |
 
-Every skill starts with the same check: if the `phr-devops` tools are missing, stop and tell the user to run the task in Claude Code.
+Every skill starts with the same check: if the `phr-fleet` tools are missing, stop and tell the user to run the task in Claude Code.
 
 ## Release pipeline v2
 
@@ -243,17 +243,17 @@ Ten phases in two tracks: read-only tools first, the loader proved early in para
 
 ### Phase 0 · Foundations
 
-- [x] Lay out the marketplace repo: `.claude-plugin/marketplace.json`, `plugins/phr-devops/.claude-plugin/plugin.json`, `.gitignore`, `CLAUDE.md`, `docs/`
-- [x] Move `phr-release-tool` into `plugins/phr-devops/server/` as package `phr_devops` (tests pass)
+- [x] Lay out the marketplace repo: `.claude-plugin/marketplace.json`, `plugins/phr-fleet/.claude-plugin/plugin.json`, `.gitignore`, `CLAUDE.md`, `docs/`
+- [x] Move `phr-release-tool` into `plugins/phr-fleet/server/` as package `phr_fleet` (tests pass)
 - [ ] Create the private GitHub repo `PHR-DEVOPS-PLUGINS` and push the first commit
 - [x] Split the package into `core/` and `toolsets/release/`
 - [x] Switch to `uv`: `pyproject.toml` (`requires-python >=3.12`), `.python-version`, `uv.lock`
 - [x] Replace the `phr-release.yaml` settings file with environment variables and defaults
-- [x] Move backups and plans to `~/.phr-devops/`; read the PAT from `ADO_PAT` only (backups written there now; `plans/` and `audit/` reserved for later phases)
+- [x] Move backups and plans to `~/.phr-fleet/`; read the PAT from `ADO_PAT` only (backups written there now; `plans/` and `audit/` reserved for later phases)
 - [x] Rewrite `server/README.legacy.md` as the server README (`server/README.md`)
 - [x] Fix the final PAT scope lists (developer and admin): in `server/README.md`, signed off 2026-12-04 by the Senior DevOps Engineer
 
-Done when: `uv run --frozen pytest` passes and `phr-devops list` works with a PAT.
+Done when: `uv run --frozen pytest` passes and `phr-fleet list` works with a PAT.
 
 ### Phase 1 · Read-only MCP server
 
@@ -405,7 +405,7 @@ The template v2 work starts only when every box below is ticked. A failed item s
 | DAB | Microsoft Data API Builder, run as a Docker container per client |
 | App Configuration | Azure key-value store; a key plus a label is one entry, e.g. `db_server_name` + `ril` |
 | Key Vault reference | An App Configuration value that points at a Key Vault secret instead of holding it |
-| MCP server | A program that gives Claude tools; ours is `phr-devops`, written in Python |
+| MCP server | A program that gives Claude tools; ours is `phr-fleet`, written in Python |
 | Plugin / marketplace | An installable bundle of skills and an MCP server / the repo that lists plugins |
 | Skill | Written steps Claude follows for one kind of task |
 | `uv` | A small tool that downloads the right Python and libraries and runs the server |

@@ -4,7 +4,7 @@ Private Claude Code plugin marketplace for PeoplesHR DevOps automation.
 
 | Plugin | What it does |
 | --- | --- |
-| `phr-devops` | Creates and maintains PHR client repos, CI, branch policies, groups, permissions and classic release pipelines in Azure DevOps |
+| `phr-fleet` | Creates and maintains PHR client repos, CI, branch policies, groups, permissions and classic release pipelines in Azure DevOps |
 
 - Design and phased plan: [docs/PLAN.md](docs/PLAN.md)
 - Architecture decisions: [docs/adr/](docs/adr/README.md)
@@ -22,6 +22,6 @@ Phase 0 (foundations) in progress. Install instructions arrive with Phase 1.
 ## Develop
 
 ```powershell
-cd plugins\phr-devops\server
+cd plugins\phr-fleet\server
 uv run pytest
 ```

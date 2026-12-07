@@ -2,7 +2,7 @@
 
 ## What this repo is
 
-A private Claude Code plugin marketplace. Its first plugin, `phr-devops`, bundles skills and a Python MCP server that manage PeoplesHR's Azure DevOps (org `PeoplesHR`, project `Production-Customizations`): client repos, CI pipelines, branch policies, security groups, repo permissions and classic release pipelines.
+A private Claude Code plugin marketplace. Its first plugin, `phr-fleet`, bundles skills and a Python MCP server that manage PeoplesHR's Azure DevOps (org `PeoplesHR`, project `Production-Customizations`): client repos, CI pipelines, branch policies, security groups, repo permissions and classic release pipelines.
 
 - Design and phased plan: `docs/PLAN.md` (read it before starting any phase)
 - Diagrams (editable in draw.io): `docs/diagrams/*.drawio`
@@ -12,13 +12,13 @@ A private Claude Code plugin marketplace. Its first plugin, `phr-devops`, bundle
 
 ```
 .claude-plugin/marketplace.json        marketplace catalog (lists every plugin)
-plugins/phr-devops/
+plugins/phr-fleet/
   .claude-plugin/plugin.json           plugin manifest
-  .mcp.json                            starts the MCP server: uv run --frozen --no-dev ... phr-devops-mcp
+  .mcp.json                            starts the MCP server: uv run --frozen --no-dev ... phr-fleet-mcp
   skills/                              (Phase 6) one folder per skill, each with SKILL.md
   standards/                           (Phase 4b) what a correct client looks like
   server/                              Python project (uv)
-    phr_devops/                        package: core/ (no MCP code), toolsets/<area>/ (service.py + tools.py), server.py, mcp_support.py, cli.py
+    phr_fleet/                         package: core/ (no MCP code), toolsets/<area>/ (service.py + tools.py), server.py, mcp_support.py, cli.py
     tests/                             pytest; fixtures hold no real secrets
 pipelines/                             (Phase 7) phr-onboarding.yml
 docs/                                  PLAN.md, adr/, diagrams/
@@ -28,7 +28,7 @@ docs/                                  PLAN.md, adr/, diagrams/
 
 - Work one phase at a time from `docs/PLAN.md`. Start in plan mode and show the plan before editing files.
 - One branch per phase (e.g. `phase-0-foundations`), small commits, PR to `main`. Never push to `main` directly.
-- Run the tests after every change: `cd plugins/phr-devops/server && uv run --frozen pytest`.
+- Run the tests after every change: `cd plugins/phr-fleet/server && uv run --frozen pytest`.
 - Tick the phase checklist in `docs/PLAN.md` as items are finished.
 - Before committing plugin or marketplace changes, run `claude plugin validate .` from the repo root.
 
@@ -38,7 +38,7 @@ docs/                                  PLAN.md, adr/, diagrams/
 2. **No secrets anywhere:** not in code, tests, fixtures, logs, plan files or commits. The PAT comes only from the `ADO_PAT` environment variable. Never print tokens or secret variable values; mask them.
 3. **Python run with `uv` only.** No Docker, Node, compiled binaries or Azure CLI dependency. Must work on Windows and Linux (use `pathlib`, no shell-specific code).
 4. **No top-level `bin/` folder inside a plugin** (org plugin sync rejects it).
-5. **Runtime data lives in `~/.phr-devops/`** (backups, plans, audit log), never inside the plugin folder: the installed plugin cache is replaced on every update.
+5. **Runtime data lives in `~/.phr-fleet/`** (backups, plans, audit log), never inside the plugin folder: the installed plugin cache is replaced on every update.
 6. **Every write is an idempotent `ensure_*` step.** Re-running the same plan must change nothing.
 7. **Back up a release definition before every PUT.** A 409 revision conflict aborts that item; never force.
 8. **Keep `core/` free of MCP code.** The MCP server and the CLI share it; the CLI is also what the `PHR-Onboarding` pipeline runs.
@@ -48,15 +48,15 @@ docs/                                  PLAN.md, adr/, diagrams/
 
 ## Current state (2026-12-07)
 
-- Phase 6 merged into local `main` (merge a219951, not pushed; code-complete, live check pending; Phase 4a + 5 are ADR-0018, ADR-0019; write rule ADR-0020). Plugin version 0.8.0. The MCP server exposes 30 tools:
+- Phase 6 merged into local `main` (merge a219951, not pushed; code-complete, live check pending; Phase 4a + 5 are ADR-0018, ADR-0019; write rule ADR-0020). Plugin version 0.9.0 (renamed from `phr-devops` to `phr-fleet`, ADR-0021; the marketplace is still `phr-devops-plugins`; runtime data now lives in `~/.phr-fleet/`, old data is not migrated). The MCP server exposes 30 tools:
   - Read-only: `whoami`, `check_connection`, `release_list`, `release_show`, `release_diff`, `repo_show`, `ci_show`, `policy_show`, `group_show`, `client_inspect`, `plan_show`.
   - Client plan tools (one client): `client_plan_onboard` (new client, everything in one plan), `client_plan_change` (existing client: sync and/or values, one release step; refuses a sync that drops stage secret variables or release variable groups unless `allow_sync_loss`).
   - Batch plan tools: `batch_sheet_template` (writes a blank local `.xlsx`), `batch_plan_from_sheet`, `batch_show`, `batch_plan_replace`, `batch_plan_sync_all` (every client; `first_batch_size` makes a canary batch), `batch_plan_rollback` (release definitions only; no secret values).
   - Release plan tools: `release_plan_create`, `release_plan_sync` (a list of clients; returns a batch; `all_clients` is gone), `release_plan_update`, `release_plan_rollback`.
   - Provisioning plan tools, copied from the repo template: `repo_plan_create`, `group_plan_create`, `permissions_plan_apply`, `ci_plan_create`, `policy_plan_apply`; and `access_plan_apply`, a fixed read-only standard for client groups on the project, CI and release (ADR-0019). Order: repo → groups → permissions → CI → policies → release → access.
-  - `apply` is the only write tool. It takes a plan id or a batch id (`B...`) and needs `confirm` = the id and the number of clients it changes, typed by the user (`"<id> <n>"`, ADR-0020). Any client may be written; neither template ever is. A batch of more than `PHR_MCP_BATCH_MAX` clients is refused over MCP and applied by the user in their own terminal: from the server folder (`plugins/phr-devops/server`; the refusal names the installed folder), `uv run --frozen phr-devops apply <batch id>`, typing `<batch id> <count>` at the prompt, with `ADO_ORG`, `ADO_PROJECT`, `PHR_RELEASE_TEMPLATE`, `PHR_REPO_TEMPLATE`, `PHR_DEVOPS_HOME` (if set) and `ADO_PAT` equal to the plugin options or the batch is refused (server README, "Applying a large batch from your terminal"). Never hand out `--confirm`; Claude never runs it.
+  - `apply` is the only write tool. It takes a plan id or a batch id (`B...`) and needs `confirm` = the id and the number of clients it changes, typed by the user (`"<id> <n>"`, ADR-0020). Any client may be written; neither template ever is. A batch of more than `PHR_MCP_BATCH_MAX` clients is refused over MCP and applied by the user in their own terminal: from the server folder (`plugins/phr-fleet/server`; the refusal names the installed folder), `uv run --frozen phr-fleet apply <batch id>`, typing `<batch id> <count>` at the prompt, with `ADO_ORG`, `ADO_PROJECT`, `PHR_RELEASE_TEMPLATE`, `PHR_REPO_TEMPLATE`, `PHR_FLEET_HOME` (if set) and `ADO_PAT` equal to the plugin options or the batch is refused (server README, "Applying a large batch from your terminal"). Never hand out `--confirm`; Claude never runs it.
   - Skills: `setup`, `bulk-change`, `client-onboard`, `client-change`, `client-inspect`.
-- Settings (ADR-0014, ADR-0017, ADR-0018, ADR-0020): `ADO_ORG`, `ADO_PROJECT`, `PHR_RELEASE_TEMPLATE` (release template), `PHR_REPO_TEMPLATE` (repo template), `ADO_PAT` and the batch settings `PHR_BATCH_MAX` (100), `PHR_APPLY_WORKERS` (4, 1–8), `PHR_MCP_BATCH_MAX` (20), from plugin `userConfig` (`phr_release_template`, `phr_repo_template`, both default `PHR-ABC`; `batch_max`, `apply_workers`, `mcp_batch_max`) or, for the CLI, environment variables. No code defaults for the org, project and templates (the batch settings have defaults). `PHR_WRITE_TARGETS` is removed and ignored with a notice. Release create plans made before 0.8.0 must be made again. See `plugins/phr-devops/server/README.md`.
+- Settings (ADR-0014, ADR-0017, ADR-0018, ADR-0020): `ADO_ORG`, `ADO_PROJECT`, `PHR_RELEASE_TEMPLATE` (release template), `PHR_REPO_TEMPLATE` (repo template), `ADO_PAT` and the batch settings `PHR_BATCH_MAX` (100), `PHR_APPLY_WORKERS` (4, 1–8), `PHR_MCP_BATCH_MAX` (20), from plugin `userConfig` (`phr_release_template`, `phr_repo_template`, both default `PHR-ABC`; `batch_max`, `apply_workers`, `mcp_batch_max`) or, for the CLI, environment variables. No code defaults for the org, project and templates (the batch settings have defaults). `PHR_WRITE_TARGETS` is removed and ignored with a notice. Release create plans made before 0.8.0 must be made again. See `plugins/phr-fleet/server/README.md`.
 - Live checks pending (user, real PAT; add Variable Groups (Read) to the PAT first, without it `check_connection` reports FAILED): the Phase 6 batch live check (README, "Live check for Phase 6"), the Phase 5 provisioning run and its LIVE CHECK list on `PHR-ZZTEST` (README, "Live check on PHR-ZZTEST"), the Phase 2 release create/sync/rollback, Phase 1's live check and the Phase 0 leftovers (GitHub repo and push; the PAT-scope open questions). The revised PAT scopes are not yet re-signed.
 - `phr-release-tool/` at the repo root holds the old local files (`.env`, `backups/`, `clients/`, `.venv`). It is git-ignored and will be deleted. **Never read from it or commit it.**
 

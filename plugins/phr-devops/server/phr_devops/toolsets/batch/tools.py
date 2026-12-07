@@ -9,7 +9,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Dict
 
-from ...mcp_support import READ_ONLY, MCPServer, get_ado, get_settings, run_tool, with_batch_next
+from ...mcp_support import READ_ONLY, MCPServer, cap_lists, get_ado, get_settings, run_tool, with_batch_next
 from . import batches
 from .sheet import write_template
 
@@ -63,18 +63,21 @@ def register(mcp: MCPServer) -> None:
             if not p.is_file():
                 raise ValueError(f"sheet {p.name} not found")
             return batches.plan_batch_from_sheet(get_ado(s), s, p)[1]
-        return with_batch_next(run_tool(plan))
+        return with_batch_next(cap_lists(run_tool(plan)))
 
     @mcp.tool(annotations=READ_ONLY)
     def batch_show(batch_id: str) -> Dict[str, Any]:
         """Show a saved batch for review (no Azure DevOps call). This tool changes nothing.
 
-        Returns counts, grouped changes, one line per client, warnings and notes; the whole
-        review is in review_file. Use plan_show(plan_id) of one client's plan for its detail.
+        Returns counts, grouped changes, one line per client (its plan id, the allow_stage_removal
+        / allow_sync_loss flags set, and any plan-time "blocked: ..." or "pending: ..." step),
+        warnings and notes; the whole review is in review_file. Clients with a blocked step are
+        counted (``blocked``) and listed first, marked BLOCKED: tell the user. Use
+        plan_show(plan_id) of one client's plan for its detail.
         Show it to the user and ask them to type "<batch id> <count>"; never fill that in yourself.
         """
         s = get_settings()
-        return with_batch_next(run_tool(batches.batch_show, s, batch_id))
+        return with_batch_next(cap_lists(run_tool(batches.batch_show, s, batch_id)))
 
     @mcp.tool(annotations=READ_ONLY)
     def batch_plan_replace(batch_id: str, client: str) -> Dict[str, Any]:
@@ -85,7 +88,8 @@ def register(mcp: MCPServer) -> None:
         the user and ask them to type "<batch id> <count>"; never fill that in yourself.
         """
         s = get_settings()
-        return with_batch_next(run_tool(lambda: batches.plan_batch_replace(get_ado(s), s, batch_id, client)[1]))
+        return with_batch_next(cap_lists(run_tool(
+            lambda: batches.plan_batch_replace(get_ado(s), s, batch_id, client)[1])))
 
     @mcp.tool(annotations=READ_ONLY)
     def batch_plan_sync_all(first_batch_size: int = 0, allow_stage_removal: bool = False,
@@ -116,4 +120,4 @@ def register(mcp: MCPServer) -> None:
         "<batch id> <count>"; never fill that in yourself.
         """
         s = get_settings()
-        return with_batch_next(run_tool(lambda: batches.plan_batch_rollback(get_ado(s), s, batch_id)[1]))
+        return with_batch_next(cap_lists(run_tool(lambda: batches.plan_batch_rollback(get_ado(s), s, batch_id)[1])))

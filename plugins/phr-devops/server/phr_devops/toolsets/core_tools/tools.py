@@ -24,8 +24,13 @@ __all__ = ["CONFIRM_MESSAGE", "register"]
 
 # Step params some kinds keep to explain the step; plan_show lifts them next to the summary.
 SHOWN_PARAMS = ("changes", "pending", "planned_action")
-WARNINGS_NOTE = ("Warnings and review lists are returned when the plan is made; they are not saved "
-                 "in the plan file. Make the plan again to see them.")
+# Client and batch plans (``core.plans.compose``) save their warnings and plan-time step states;
+# plans made by the per-area plan tools save neither.
+WARNINGS_SAVED_NOTE = ("warnings and states are the ones saved when this plan was made (plan-time; "
+                       "apply re-checks every step against live Azure DevOps).")
+WARNINGS_NOTE = ("Warnings and step states are not saved in the plan file of a per-area plan (release, "
+                 "repo, groups, permissions, CI, policies, access): make the plan again to see them. "
+                 "Client and batch plans save theirs.")
 # Apply result fields worth showing, whatever the step kind (ids, names, flags; never bodies).
 RESULT_FIELDS = ("id", "revision", "backup", "name", "path", "created", "action", "group",
                  "definition_id", "authorized", "entries_set", "commitId", "branch",
@@ -42,6 +47,8 @@ def _show_plan(settings, plan_id: str) -> Dict[str, Any]:
         params = {k: v for k, v in st.params.items() if k != "inputs"}
         entry: Dict[str, Any] = {"id": st.id, "kind": st.kind, "target": st.target,
                                  "summary": scrub(st.summary), "permission": st.permission}
+        if st.id in plan.states:
+            entry["state"] = scrub(str(plan.states[st.id]))
         for k in SHOWN_PARAMS:
             if params.get(k):
                 entry[k] = mask_secret_keys(params[k])
@@ -49,7 +56,9 @@ def _show_plan(settings, plan_id: str) -> Dict[str, Any]:
         steps.append(entry)
     out = {"plan_id": plan.id, "title": plan.title, "created": plan.created, "route": plan.route,
            "route_reason": plan.route_reason, "steps": steps, "text": scrub(plan.render_text(), cap=20000),
-           "note": WARNINGS_NOTE}
+           "warnings": {c: [scrub(str(w)) for w in ws] for c, ws in plan.warnings.items()},
+           "states": {k: scrub(str(v)) for k, v in plan.states.items()},
+           "note": WARNINGS_SAVED_NOTE if plan.warnings or plan.states else WARNINGS_NOTE}
     return cap_lists(out)
 
 
@@ -153,10 +162,12 @@ def register(mcp: MCPServer) -> None:
     def plan_show(plan_id: str) -> Dict[str, Any]:
         """Show a saved plan (local file only). This tool changes nothing.
 
-        Works for every plan kind (release, repo, groups, permissions, CI, policies).
+        Works for every plan kind (release, repo, groups, permissions, CI, policies, client).
         Returns the title, the steps (target, summary, required permission, params and,
-        when a step has them, its changes, pending dependency and planned action) and the
-        plan as text. Warnings are not saved in plans: make the plan again to see them.
+        when a step has them, its changes, pending dependency, planned action and plan-time
+        state) and the plan as text. Client and batch plans save their warnings and step
+        states (``warnings``, ``states``; e.g. "blocked: ..."); plans from the per-area plan
+        tools do not: make such a plan again to see its warnings (``note`` says which).
         Input values are left out and secrets are never shown: secrets are
         never accepted as values in a plan.
         """

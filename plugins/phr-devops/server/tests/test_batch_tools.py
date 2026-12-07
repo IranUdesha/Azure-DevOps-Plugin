@@ -647,3 +647,20 @@ def test_cli_batch_apply_oserror_is_an_error(cli_env, settings, capsys, monkeypa
     monkeypatch.setattr(cli, "apply_batch", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "No space left")))
     assert cli.main(["apply", batch.id, "--confirm", f"{batch.id} 1"]) == 1
     assert "No space left" in capsys.readouterr().err
+
+
+# ------------------------------------------------------------------ final review I-1: caps over MCP
+def test_mcp_batch_review_lists_are_capped(mcp, monkeypatch):
+    big = {"batch_id": BAD_ID, "count": 300, "changing": [f"PHR-C{i}" for i in range(300)],
+           "warnings": {"PHR-C1": [f"w{i}" for i in range(300)]}, "confirm_format": "<batch id> <count>"}
+    monkeypatch.setattr(batch_tools.batches, "batch_show", lambda s, b: dict(big))
+    monkeypatch.setattr(batch_tools.batches, "plan_batch_replace", lambda *a: (None, dict(big)))
+    monkeypatch.setattr(batch_tools.batches, "plan_batch_rollback", lambda *a: (None, dict(big)))
+    monkeypatch.setattr(plans, "plan_sync", lambda *a, **k: (None, dict(big)))
+    for tool, args in (("batch_show", {"batch_id": BAD_ID}),
+                       ("batch_plan_replace", {"batch_id": BAD_ID, "client": "zzb"}),
+                       ("batch_plan_rollback", {"batch_id": BAD_ID}),
+                       ("release_plan_sync", {"clients": ["zzb"]})):
+        out = _data(_call(mcp, tool, args))
+        assert len(out["changing"]) == 200 and len(out["warnings"]["PHR-C1"]) == 200, tool
+        assert out["truncated"] == {"changing": 300, "warnings.PHR-C1": 300}, tool

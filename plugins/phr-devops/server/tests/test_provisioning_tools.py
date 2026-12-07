@@ -449,3 +449,42 @@ def test_apply_result_shows_only_scalar_allow_listed_fields(guard_env, monkeypat
     assert step["commitId"] == "c1" and step["warning"] == "executable bit lost"
     assert step["tree_matches_template"] is False and "files" not in step
     assert SECRET not in json.dumps(out)
+
+
+# --------------------------------------------------------------- final review I-1: plan_show
+def _save_composed_plan() -> str:
+    from phr_devops.core.plans import StepSet, compose
+    s = Settings.from_env()
+    base = {"client": "PHR-ZZTEST", "target": "PHR-ZZTEST", "org": s.org, "project": s.project}
+    a = StepSet([Step("1", "ensure_repo", "PHR-ZZTEST", "create repo PHR-ZZTEST", "p", dict(base))],
+                ["machine tag db_server_name keeps the template's value"], {"1": "would_change"})
+    b = StepSet([Step("1", "ensure_repo_acl", "PHR-ZZTEST", "set ACL", "p", dict(base))],
+                [], {"1": "blocked: an explicit Deny for Readers"})
+    plan = compose("Onboard client: PHR-ZZTEST", "PHR-ZZTEST", [a, b])
+    PlanStore(s.plans_dir).save(plan)
+    return plan.id
+
+
+def test_plan_show_shows_saved_warnings_and_states(srv):
+    pid = _save_composed_plan()
+    out = _data(_call(srv, "plan_show", {"plan_id": pid}))
+    assert out["warnings"] == {"PHR-ZZTEST": ["machine tag db_server_name keeps the template's value"]}
+    assert out["states"] == {"1": "would_change", "2": "blocked: an explicit Deny for Readers"}
+    assert out["steps"][1]["state"] == "blocked: an explicit Deny for Readers"
+    assert "not saved" not in out["note"] and "saved" in out["note"]
+
+
+def test_plan_show_note_for_a_plan_without_saved_warnings(srv):
+    pid = _save_policy_plan()
+    out = _data(_call(srv, "plan_show", {"plan_id": pid}))
+    assert out["warnings"] == {} and out["states"] == {}
+    assert "per-area" in out["note"] and "make the plan again" in out["note"].lower()
+
+
+def test_cli_plan_show_prints_saved_warnings_and_states(capsys):
+    pid = _save_composed_plan()
+    assert cli.main(["plan-show", pid]) == 0
+    out = capsys.readouterr().out
+    assert "machine tag db_server_name keeps the template's value" in out
+    assert "blocked: an explicit Deny for Readers" in out
+    assert "not saved in the plan file" not in out

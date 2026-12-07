@@ -9,7 +9,7 @@ from typing import Any, Dict, List, Optional, Union
 
 from ...core import backup as backups
 from ...core.naming import client_name
-from ...mcp_support import (NEXT_STEP, NO_STEPS, READ_ONLY, MCPServer, get_ado, get_settings,  # noqa: F401
+from ...mcp_support import (NEXT_STEP, NO_STEPS, READ_ONLY, MCPServer, cap_lists, get_ado, get_settings,  # noqa: F401
                              run_tool, with_batch_next, with_next)
 from . import plans, read
 
@@ -117,9 +117,9 @@ def register(mcp: MCPServer) -> None:
         "<batch id> <count>"; never fill that in yourself. Only apply writes.
         """
         s = get_settings()
-        return with_batch_next(run_tool(
+        return with_batch_next(cap_lists(run_tool(
             lambda: plans.plan_sync(get_ado(s), s, clients, allow_stage_removal=allow_stage_removal,
-                                    allow_sync_loss=allow_sync_loss)[1]))
+                                    allow_sync_loss=allow_sync_loss)[1])))
 
     @mcp.tool(annotations=READ_ONLY)
     def release_plan_update(client: str, deployment_group: Optional[Union[int, str]] = None,

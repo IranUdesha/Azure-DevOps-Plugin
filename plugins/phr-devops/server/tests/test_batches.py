@@ -280,3 +280,37 @@ def test_replace_ado_error_names_the_client(settings, world, monkeypatch, tmp_pa
         bt.plan_batch_replace(object(), settings, old.id, "aaa")
     assert str(ei.value).startswith("PHR-AAA: HTTP 500: boom") and ei.value.status == 500
     assert len(snapshot(settings)) == n
+
+
+# ------------------------------------------------------------------ final review I-1: batch_show
+def test_show_names_plan_flags_and_blocked_or_pending_steps(settings, world, monkeypatch, tmp_path):
+    def change(ado, s, inputs, *, sync, allow_stage_removal, allow_sync_loss):
+        name = inputs["client"]
+        state = {"PHR-AAA": "pending: needs repo PHR-AAA (created by an earlier step)",
+                 "PHR-BBB": "blocked: an explicit Deny for PHR-BBB Readers"}.get(name, "would_change")
+        return [StepSet([Step("1", "ensure_x", name, f"x {name}", "p", {"t": 1})], [], {"1": state})]
+    monkeypatch.setattr(bt, "collect_client_change", change)
+    path = book(tmp_path / "f.xlsx", [["aaa", "change", "yes", None, None, None, "yes", "yes", None],
+                                      _row("bbb"), _row("ccc")])
+    batch, shown = bt.plan_batch_from_sheet(object(), settings, path)
+    pid = {e.client: e.plan_id for e in batch.entries}
+    lines = shown["client_lines"]
+    assert shown["blocked"] == 1
+    assert lines[0].startswith("BLOCKED PHR-BBB:") and pid["PHR-BBB"] in lines[0]
+    assert "step 1 blocked: an explicit Deny for PHR-BBB Readers" in lines[0]
+    aaa = next(ln for ln in lines if "PHR-AAA" in ln)
+    assert pid["PHR-AAA"] in aaa and "allow_stage_removal" in aaa and "allow_sync_loss" in aaa
+    assert "step 1 pending: needs repo PHR-AAA" in aaa
+    ccc = next(ln for ln in lines if "PHR-CCC" in ln)
+    assert pid["PHR-CCC"] in ccc and "allow_" not in ccc and "pending" not in ccc
+    review = (settings.batches_dir / f"{batch.id}-review.txt").read_text(encoding="utf-8")
+    assert "blocked 1" in review and all(ln in review for ln in lines)
+    assert review.index("BLOCKED PHR-BBB") < review.index("PHR-AAA: change")
+
+
+def test_show_caps_the_warnings(settings, world, tmp_path):
+    rows = [_row(f"c{n:03d}", "change", "no") for n in range(120)]
+    s2 = Settings(org="o", project="Proj", release_template="PHR-ABC", repo_template="PHR-ABC",
+                  home=settings.home, batch_max=200)
+    batch, shown = bt.plan_batch_from_sheet(object(), s2, book(tmp_path / "big.xlsx", rows))
+    assert len(shown["warnings"]) == 100 and shown["more"]["warnings"] == 20

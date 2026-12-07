@@ -141,7 +141,19 @@ def cmd_plan_show(args, settings):
         params = {k: v for k, v in s.params.items() if k != "inputs"}
         print(f"\nStep {s.id} params ({s.kind}, inputs not shown):")
         print(json.dumps(mask_secret_keys(params), indent=2, sort_keys=True))
-    print("\nWarnings are shown when a plan is made; they are not saved in the plan file.")
+    if plan.states:
+        print("\nStep states when planned:")
+        for step_id, state in plan.states.items():
+            print(f"  step {step_id}: {scrub(str(state), cap=500)}")
+    if plan.warnings:
+        print("\nWarnings when planned:")
+        for client, warnings in plan.warnings.items():
+            for w in warnings:
+                print(f"  {client}: {scrub(str(w), cap=500)}")
+    if not (plan.states or plan.warnings):
+        print("\nWarnings are not saved in the plan file of a per-area plan (release, repo, groups, "
+              "permissions, CI, policies, access); make the plan again to see them. Client and batch "
+              "plans save theirs.")
     return 0
 
 

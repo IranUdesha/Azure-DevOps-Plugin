@@ -29,6 +29,7 @@ from ..release.client_config import APPROVAL_MODES
 
 MAX_BYTES = 5 * 1024 * 1024
 MAX_TAB_ROWS = 50_000          # non-blank data rows per tab: a runaway-sheet guard
+MAX_RAW_ROWS = 100_000         # rows read per tab, blank or not
 
 CLIENTS_COLUMNS = ["client", "action", "sync", "deployment_group", "trigger_branch", "secrets",
                    "allow_stage_removal", "allow_sync_loss", "notes"]
@@ -38,6 +39,7 @@ TABS: Dict[str, Tuple[List[str], List[str]]] = {   # tab -> (all columns, requir
     "Approvals": (["client", "stage", "pre", "post", "mode"], ["client", "stage"]),
     "VariableGroups": (["client", "stage", "group_ids"], ["client", "stage", "group_ids"]),
 }
+_BAD_CLIENT = "client is empty or not a valid code or name (letters, digits and '-')"
 _TRUE = {"yes", "true", "1"}
 _FALSE = {"no", "false", "0"}
 _NAME_RE = re.compile(r"[A-Za-z0-9_.\-]+")
@@ -93,6 +95,21 @@ def _cell(v: Any) -> str:
     return str(v).strip()
 
 
+def _show(text: str) -> str:
+    """A cell value safe to repeat in a message: never one that looks like a credential."""
+    return "<value looks like a credential>" if looks_secret_value(text) else repr(text)
+
+
+def _capped(rows: Any) -> List[List[Any]]:
+    """Materialise rows, refusing a runaway sheet before it is all in memory."""
+    out: List[List[Any]] = []
+    for r in rows:
+        out.append(list(r))
+        if len(out) > MAX_RAW_ROWS:
+            raise ValueError(f"a tab has more than {MAX_RAW_ROWS} rows")
+    return out
+
+
 def _load_tabs(path: Path, data: bytes) -> Dict[str, List[List[Any]]]:
     """Raw rows (header included) per known tab. Raises ValueError for an unusable file."""
     if path.suffix.lower() == ".csv":
@@ -100,7 +117,10 @@ def _load_tabs(path: Path, data: bytes) -> Dict[str, List[List[Any]]]:
             text = data.decode("utf-8-sig")
         except UnicodeDecodeError:
             raise ValueError("CSV must be UTF-8 encoded") from None
-        rows = list(csv.reader(io.StringIO(text)))
+        try:
+            rows = _capped(csv.reader(io.StringIO(text)))
+        except csv.Error as e:
+            raise ValueError(f"CSV is not readable: {e}") from None
         first = [_cell(c).lower() for c in (rows[0] if rows else [])]
         if "client" not in first and any(";" in c for c in first):
             raise ValueError("CSV looks semicolon-delimited: save it comma-separated (a .csv carries the "
@@ -115,7 +135,7 @@ def _load_tabs(path: Path, data: bytes) -> Dict[str, List[List[Any]]]:
         out: Dict[str, List[List[Any]]] = {}
         for tab in TABS:
             if tab.lower() in by_name:
-                out[tab] = [list(r) for r in wb[by_name[tab.lower()]].iter_rows(values_only=True)]
+                out[tab] = _capped(wb[by_name[tab.lower()]].iter_rows(values_only=True))
         return out
     finally:
         wb.close()
@@ -174,12 +194,14 @@ def read_sheet(path: Path, *, max_rows: int) -> Sheet:
 
     # ---- Clients
     seen: Dict[str, List[int]] = {}
+    invalid_clients: set = set()      # raw cells of Clients rows with an invalid name: reported once
     by_client: Dict[str, ClientRow] = {}
     for n, rec in client_rows:
         try:
             name = client_name(rec["client"])
-        except ValueError as e:
-            err("Clients", n, str(e))
+        except ValueError:
+            invalid_clients.add(rec["client"].strip().upper())
+            err("Clients", n, _BAD_CLIENT)
             continue
         seen.setdefault(name, []).append(n)
         if len(seen[name]) > 1:
@@ -222,8 +244,9 @@ def read_sheet(path: Path, *, max_rows: int) -> Sheet:
     def owner(tab: str, n: int, rec: Dict[str, str]) -> Optional[ClientRow]:
         try:
             name = client_name(rec["client"])
-        except ValueError as e:
-            err(tab, n, str(e))
+        except ValueError:
+            if rec["client"].strip().upper() not in invalid_clients:
+                err(tab, n, _BAD_CLIENT)
             return None
         if name not in seen:
             err(tab, n, f"client {name} is not listed in the Clients tab")
@@ -273,7 +296,7 @@ def read_sheet(path: Path, *, max_rows: int) -> Sheet:
             err("Approvals", n, "; ".join(bad))
         elif row is not None:
             if stage in row.approvals:
-                err("Approvals", n, f"stage {stage} is listed twice for {row.client}")
+                err("Approvals", n, f"stage {_show(stage)} is listed twice for {row.client}")
             else:
                 row.approvals[stage] = entry
                 row.approval_rows[stage] = n
@@ -286,7 +309,7 @@ def read_sheet(path: Path, *, max_rows: int) -> Sheet:
             err("VariableGroups", n, "stage is required and group_ids must be ';'-separated positive integers")
         elif row is not None:
             if stage in row.variable_groups:
-                err("VariableGroups", n, f"stage {stage} is listed twice for {row.client}")
+                err("VariableGroups", n, f"stage {_show(stage)} is listed twice for {row.client}")
             else:
                 row.variable_groups[stage] = [int(float(p)) for p in parts]
                 row.group_rows[stage] = n
@@ -350,7 +373,7 @@ def check_sheet_live(ado: AdoClient, settings: Settings, sheet: Sheet) -> List[S
             n = r.approval_rows[stage]
             known = stages()
             if known is not None and stage not in known:
-                add("Approvals", n, f"stage {stage!r} does not exist in the template (stages: {known})")
+                add("Approvals", n, f"stage {_show(stage)} does not exist in the template (stages: {known})")
             bad: List[str] = []
             for email in entry.get("pre", []) + entry.get("post", []):
                 ok, val = look("id", email, lambda email=email: ado.resolve_identity(email))
@@ -363,7 +386,7 @@ def check_sheet_live(ado: AdoClient, settings: Settings, sheet: Sheet) -> List[S
             n = r.group_rows[stage]
             known = stages()
             if known is not None and stage not in known:
-                add("VariableGroups", n, f"stage {stage!r} does not exist in the template (stages: {known})")
+                add("VariableGroups", n, f"stage {_show(stage)} does not exist in the template (stages: {known})")
                 continue
             bad = [i for i in ids if not look("vg", i, lambda i=i: ado.get_json(
                 f"{ado.core}/distributedtask/variablegroups/{i}"))[0]]
@@ -399,6 +422,8 @@ _INSTRUCTIONS = [
     "VariableGroups tab: client, stage, group_ids (variable group ids separated by ';').",
     "",
     "Allowed yes/no values: yes, no, true, false, 1, 0.",
+    "Formulas are not evaluated: enter plain values (a formula without a saved result reads as empty).",
+    "A deployment_group made only of digits is treated as a deployment group id, not a name.",
     "Files: .xlsx or .csv (a .csv holds the Clients tab only; comma-separated), at most 5 MB.",
 ]
 

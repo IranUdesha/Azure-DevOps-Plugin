@@ -87,7 +87,7 @@ def test_bad_boolean_and_action(tmp_path):
 def test_duplicate_client_after_canonicalisation(tmp_path):
     s = read(tmp_path, clients=[["ril", "change"], ["abx", "change"], ["PHR-RIL", "change"]])
     dups = [e for e in s.errors if "duplicate" in e.message.lower()]
-    assert len(dups) == 1 and "2" in dups[0].message and "4" in dups[0].message
+    assert len(dups) == 1 and dups[0].message == "duplicate client PHR-RIL: rows 2, 4" and dups[0].row == 4
     assert [r.client for r in s.rows] == ["PHR-ABX"]   # a duplicated client yields no row
 
 
@@ -249,7 +249,8 @@ def test_write_template(tmp_path):
     assert [c.value for c in wb["Clients"][1]] == CLIENTS_HDR
     assert [c.value for c in wb["Approvals"][1]] == ["client", "stage", "pre", "post", "mode"]
     text = " ".join(str(c.value) for row in wb["Instructions"].iter_rows() for c in row if c.value)
-    for word in ("secret VALUES are never accepted", "allow_sync_loss", "sequence", "group_ids", "onboard"):
+    for word in ("secret VALUES are never accepted", "allow_sync_loss", "sequence", "group_ids", "onboard",
+                 "Formulas are not evaluated", "treated as a deployment group id"):
         assert word in text
     assert sh.read_sheet(p, max_rows=5).rows == []
 
@@ -262,3 +263,45 @@ def test_write_template_refuses_overwrite(tmp_path):
     assert p.read_text() == "keep"
     with pytest.raises(ValueError, match="xlsx"):
         sh.write_template(tmp_path / "t.csv")
+
+
+# ---------------------------------------------------------- review fix round 1
+def test_credential_in_client_or_stage_cell_never_echoed(tmp_path):
+    bad = "Password=" + CRED
+    s = read(tmp_path, clients=[[bad, "change"], ["ril", "change"]],
+             variables=[[bad, "A", "1"]], approvals=[["ril", bad, "a@x.com", None, None], ["ril", bad, None, None, None]],
+             groups=[[bad, "QA", "1"], ["ril", bad, "1"], ["ril", bad, "2"]])
+    assert s.errors
+    assert CRED not in "".join(e.message for e in s.errors)
+    # the invalid Clients row is reported once; other tabs do not cascade "not listed" errors for it
+    assert [(e.tab, e.row) for e in s.errors if "not listed" in e.message] == []
+    assert {e.tab for e in s.errors if "credential" in e.message} == {"Approvals", "VariableGroups"}
+
+
+def test_invalid_client_other_tabs_do_not_cascade(tmp_path):
+    s = read(tmp_path, clients=[["bad name!", "change"]], variables=[["bad name!", "A", "1"]])
+    assert [(e.tab, e.row) for e in s.errors] == [("Clients", 2)]
+
+
+def test_date_and_formula_cells(tmp_path):
+    import datetime
+    p = make_book(tmp_path / "d.xlsx", clients=[["ril", "change", None, None, "main"]],
+                  variables=[["ril", "Since", datetime.date(2026, 12, 7)], ["ril", "Calc", "=1+1"]])
+    s = sh.read_sheet(p, max_rows=5)
+    assert s.errors == []
+    # a date reads as ISO text; a formula never written by Excel has no cached value -> empty
+    assert s.rows[0].variables["Since"].startswith("2026-12-07") and s.rows[0].variables["Calc"] == ""
+
+
+def test_malformed_csv_is_valueerror(tmp_path):
+    p = tmp_path / "x.csv"
+    p.write_bytes(b"client,action" + bytes([10]) + b"ri" + b"x" * 200_000 + b",change")   # over the csv field-size limit
+    with pytest.raises(ValueError, match="CSV"):
+        sh.read_sheet(p, max_rows=5)
+
+
+def test_runaway_sheet_stops_early(tmp_path, monkeypatch):
+    monkeypatch.setattr(sh, "MAX_RAW_ROWS", 5)
+    p = make_book(tmp_path / "r.xlsx", clients=[["c%d" % i, "change"] for i in range(8)])
+    with pytest.raises(ValueError, match="more than 5 rows"):
+        sh.read_sheet(p, max_rows=100)

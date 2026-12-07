@@ -23,8 +23,9 @@ Call `client_plan_change`. It makes one release step: sync, then set the values,
 
 Explain what a sync replaces: the client's stage variables, release-level variable groups and other stage settings come from the release template. The plan lists what only the client has and the sync would drop:
 - stage secret variables (lost for good) and release-level variable groups: **refused** unless `allow_sync_loss` is set. Set it only if the user understands the loss;
-- stage gates, conditions and schedules: warnings;
-- stages the template no longer has: removed only with `allow_stage_removal`.
+- non-secret stage variables removed or changed (names only, never values): warnings;
+- stage pre- and post-deployment gates, conditions and schedules that differ from the template's: warnings;
+- stages the template no longer has: removed only with `allow_stage_removal`. A removed stage's secret variables are lost with it: the plan warns, naming them.
 
 ## 3. Approve and apply
 

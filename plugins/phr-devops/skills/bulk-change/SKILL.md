@@ -16,16 +16,17 @@ Plan, review and apply a batch of clients. Every target is PRODUCTION Azure DevO
 - Tabs: `Clients` (`client`, `action` = `onboard` or `change`, `sync`, `deployment_group`, `trigger_branch`, `secrets`, `allow_stage_removal`, `allow_sync_loss`, `notes`), `Variables`, `Approvals`, `VariableGroups`. A `.csv` carries only `Clients`.
 - **Secret values never go in the sheet.** Secrets are names only, separated by `;`. They are created empty and set in Azure DevOps.
 
-For a template sync with no sheet, use `release_plan_sync(clients)` for a list of clients, or `batch_plan_sync_all(first_batch_size)` for every client. A `first_batch_size` of 1 or 2 makes a small first batch to look at first.
+For a template sync with no sheet, use `release_plan_sync(clients)` for a list of clients, or `batch_plan_sync_all(first_batch_size)` for every client. A `first_batch_size` of 1 or 2 makes a small first batch to look at first. These make their batches directly: **skip the sheet steps (1 and 2)** and go to step 3 (Review) with each batch id.
 
 ## 2. Plan
 
-Call `batch_plan_from_sheet(path)`. Any problem in any row refuses the whole sheet and saves nothing. Explain each refused row by tab and row in plain words, tell the user what to fix, and plan again after they edit the sheet. Do not fix the sheet yourself.
+Call `batch_plan_from_sheet(path)`. For a large sheet (for example 100 onboarding rows), planning in one call here can be slow: suggest the user plans it in their own terminal with `phr-devops batch-plan <sheet>` (it changes nothing in Azure DevOps and prints the batch id), then review that batch here with `batch_show`. Any problem in any row refuses the whole sheet and saves nothing; every client that cannot be planned is listed with its sheet row. Explain each refused row by tab and row in plain words, tell the user what to fix, and plan again after they edit the sheet. Do not fix the sheet yourself.
 
 ## 3. Review
 
 Call `batch_show(batch id)` and present it:
-- the counts (new clients, existing clients, syncs, value updates);
+- the counts (new clients, existing clients, syncs, value updates, blocked clients);
+- **clients marked BLOCKED first**: a step of their plan is blocked (for example an explicit Deny); say what blocks it and that it will fail until fixed;
 - the grouped changes (for example "30 clients: sync adds stage `UAT`");
 - **highlight** clients that set `allow_stage_removal` or `allow_sync_loss`, every warning, and any change that hits many clients at once (one variable on a large group);
 - for one client's detail, call `plan_show` with its plan id.
@@ -52,4 +53,5 @@ Ask the user to type `"<batch id> <count>"`: the batch id, a space, and the numb
 - Explain each result: done, unchanged, failed (step and reason) or not run. Point to the result file.
 - A failed or not-run client: the user fixes the cause (a 409 revision conflict means someone edited the pipeline: plan again), then applies the same batch id again with the same confirmation. Finished work comes back unchanged.
 - If the plan itself must change, call `batch_plan_replace(batch id, client)`. It makes a NEW batch with that one client re-planned; approve the new batch.
+- `batch_plan_replace` of an `onboard` client whose release definition now exists (an earlier apply created it) is refused: onboarding refuses an existing client. Finish that client with the per-area plan tools (`repo_plan_create`, `group_plan_create`, `permissions_plan_apply`, `ci_plan_create`, `policy_plan_apply`, `access_plan_apply`), each of which plans only what is missing.
 - To undo, call `batch_plan_rollback(batch id)`. It restores release definitions only, from the oldest backup each apply wrote. It never deletes repos, groups, CI definitions or policies, and it cannot restore secret values: set those again in Azure DevOps.

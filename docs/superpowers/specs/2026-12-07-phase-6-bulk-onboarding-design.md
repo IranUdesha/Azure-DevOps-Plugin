@@ -1,6 +1,6 @@
 # Phase 6 design: client plans and spreadsheet batches
 
-- **Status:** Draft for approval
+- **Status:** Approved (2026-12-07)
 - **Date:** 2026-12-07
 - **Owner:** Senior DevOps Engineer
 - **Replaces:** Phase 6 as written in `docs/PLAN.md`, by extending it. `client_plan_onboard` is still built; the batch layer is added on top.
@@ -217,6 +217,7 @@ Every problem is reported by tab and row. If any row has an error, **no batch is
 - **One run at a time.** A lock file per batch stops two applies of the same batch running at once (builder's call).
 - **MCP vs CLI.**
   - Over MCP, a batch of more than `PHR_MCP_BATCH_MAX` clients (default 20) is refused, pointing to `phr-devops apply <batch-id> --confirm "<id> <n>"` on the command line.
+  - **Note (as built):** the refusal carries **no `--confirm`** and no client count. Per ADR-0020 and the controller ruling, nothing handed to the model fills in a confirmation: the user runs `uv run --frozen phr-devops apply <batch id>` in their own terminal (from the server folder, with the plugin options as environment variables) and types `<batch id> <count>` at the prompt.
   - The CLI prints progress per client as it runs.
   - Both run the same code.
 

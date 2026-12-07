@@ -80,9 +80,9 @@ Tools return compact summaries because Claude Code limits MCP output to 25,000 t
 A batch is many client plans approved and applied together. Each client keeps its own saved plan; the batch record (`~/.phr-devops/batches/<batch id>.json`) lists them with each plan's SHA-256, and is never changed. The batch id looks like `B20261207-093000-d4e5f6`.
 
 1. **Sheet.** `batch_sheet_template` (MCP) or `phr-devops sheet-template PATH` (CLI) writes a blank `.xlsx`. Fill it in (see "The sheet").
-2. **Plan.** `batch_plan_from_sheet` (or `phr-devops batch-plan SHEET`) checks every row, plans one client per row, saves the plans and the batch, and returns the review. Any error in any row refuses the whole sheet and saves nothing; the errors are listed by tab and row.
+2. **Plan.** `batch_plan_from_sheet` (or `phr-devops batch-plan SHEET`) checks every row, plans one client per row, saves the plans and the batch, and returns the review. Any error in any row refuses the whole sheet and saves nothing; the errors are listed by tab and row, and every client that cannot be planned is listed with its sheet row. For a large sheet, plan it with the CLI, `phr-devops batch-plan SHEET`: planning a 100-row onboarding sheet in one MCP call can be slow. Then review the batch with `batch_show` in Claude Code or `phr-devops batch-show ID`.
 3. **Review.** `batch_show` (or `phr-devops batch-show ID`): counts, grouped changes (for example "30 clients: sync adds stage UAT"), one line per client, warnings. The full review is written to a file under `~/.phr-devops/batches/`. For one client's detail use `plan_show` with its plan id.
-4. **Fix one client.** `batch_plan_replace` (or `phr-devops batch-replace ID CLIENT`) re-plans that client into a NEW batch; approve the new batch.
+4. **Fix one client.** `batch_plan_replace` (or `phr-devops batch-replace ID CLIENT`) re-plans that client into a NEW batch; approve the new batch. An `onboard` client whose release definition now exists (an earlier apply created it) is refused, because onboarding refuses an existing client: finish it with the per-area plan tools (`repo_plan_create`, `group_plan_create`, `permissions_plan_apply`, `ci_plan_create`, `policy_plan_apply`, `access_plan_apply`), each of which plans only what is missing.
 5. **Apply.** `apply` with the batch id and `confirm` = `<batch id> <count>`, typed by you. Up to `PHR_APPLY_WORKERS` clients run at once; within a client, steps run in order and stop at the first failure; one failed client never stops the others. The result lists each client as done, unchanged, failed (step and reason) or not run, with totals and a result file. One apply of a batch runs at a time (a lock file).
 6. **Resume.** Apply the same batch id again with the same confirmation. Finished steps are unchanged; failed and not-run clients continue.
 
@@ -118,8 +118,10 @@ The checks, before any plan is made:
 - `onboard` needs no release definition; `change` needs an existing one;
 - the deployment group exists, every approver e-mail resolves, variable group ids exist and stage names exist in the template;
 - **secrets are names only**: a variable name that looks like a credential, a variable that is both a value and a secret, and a cell value that looks like a credential are all refused (the value is never repeated in the error);
-- for `onboard`, a warning when a machine-tag variable keeps the template's value;
+- a `deployment_group`, `trigger_branch` or variable name that looks like a credential is refused too;
 - at most `PHR_BATCH_MAX` client rows. The sheet lists clients explicitly: there is no "all clients" row; use `batch_plan_sync_all`.
+
+Not a sheet check but a **plan-time warning**, shown in the review: for `onboard`, a machine-tag variable (such as `db_server_name`) that keeps the template's value.
 
 ### Provisioning a new client
 

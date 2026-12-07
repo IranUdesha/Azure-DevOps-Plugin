@@ -9,8 +9,8 @@ has there is lost. ``sync_losses`` lists it by name, never by value:
 * warned: a non-secret stage variable removed or changed, and a stage whose gates,
   conditions or schedules differ (server-assigned ``id`` keys ignored).
 
-Stages missing from the synced body are not listed here: removing a stage is refused
-or allowed by ``allow_stage_removal`` already.
+A stage missing from the synced body is refused or allowed by ``allow_stage_removal``
+already; when allowed, its secret variables are named in a warning (their values are lost).
 """
 from __future__ import annotations
 
@@ -51,6 +51,11 @@ def sync_losses(current: Mapping[str, Any], body: Mapping[str, Any]) -> Tuple[Li
     for name, env in _stages(current).items():
         new = after.get(name)
         if new is None:
+            # The removal itself is refused or allowed by allow_stage_removal; its secrets are named.
+            secrets = sorted(var for var, value in _mapping(env.get("variables")).items() if _is_secret(value))
+            if secrets:
+                warned.append(f"stage '{name}' is removed: its secret variable(s) "
+                              f"{', '.join(repr(v) for v in secrets)} are lost (their values cannot be restored)")
             continue
         old_vars, new_vars = _mapping(env.get("variables")), _mapping(new.get("variables"))
         for var, value in old_vars.items():

@@ -68,10 +68,18 @@ def test_task_ids_in_gates_are_compared():
 
 
 def test_removed_stage_is_left_to_allow_stage_removal():
-    cur = {"environments": [_env("Old", variables={"pw": {"value": None, "isSecret": True}},
-                                 schedules=[{"startHours": 1}])]}
+    # Final review M-10: the removal itself is gated by allow_stage_removal (not refused here),
+    # but the secret variables it takes with it are named in a warning (names only).
+    cur = {"environments": [_env("Old", variables={"pw": {"value": SECRET_VALUE, "isSecret": True},
+                                                   "db_pwd": {"value": None, "isSecret": True},
+                                                   "plain": {"value": "1"}},
+                                 schedules=[{"startHours": 1}]), _env("Gone")]}
     body = {"environments": [_env("New")]}
-    assert sync_losses(cur, body) == ([], [])
+    refused, warned = sync_losses(cur, body)
+    assert refused == []
+    assert warned == ["stage 'Old' is removed: its secret variable(s) 'db_pwd', 'pw' are lost "
+                      "(their values cannot be restored)"]
+    assert SECRET_VALUE not in " ".join(warned)
 
 
 def test_no_secret_value_in_messages():

@@ -730,3 +730,19 @@ def test_live_lock_refusal_names_the_lock_file(env_settings, live, monkeypatch, 
         core_tools._apply(env_settings, batch.id, f"{batch.id} 1", False)
     assert str(lock) in str(ei.value) and "only if no apply is running" in str(ei.value)
     assert live.applied == [] and lock.exists()
+
+
+# ------------------------------------------------------------------ final review: template after planning
+@pytest.mark.parametrize("field", ["release_template", "repo_template"])
+def test_batch_refused_when_a_client_became_a_template_after_planning(settings, live, monkeypatch, field):
+    batch = make_batch(settings, [two_steps(c) for c in FIVE[:2]])
+    later = Settings(**{**{k: getattr(settings, k) for k in ("org", "project", "release_template",
+                                                                "repo_template", "home")}, field: "PHR-BBB"})
+    with pytest.raises(ValueError, match="nothing was applied"):
+        bapply.apply_batch(later, batch.id, confirm(batch), ado_factory=Factory())
+    monkeypatch.setenv("ADO_PAT", PAT)
+    monkeypatch.setattr(core_tools, "get_ado", lambda s=None: pytest.fail("must not connect"))
+    with pytest.raises(ValueError, match="nothing was applied"):
+        core_tools._apply(later, batch.id, confirm(batch), False)
+    assert live.applied == [] and not list(settings.batches_dir.glob("*-result-*"))
+    assert not (settings.batches_dir / f"{batch.id}.lock").exists()

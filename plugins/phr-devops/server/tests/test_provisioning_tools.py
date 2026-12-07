@@ -516,3 +516,18 @@ def test_apply_runs_the_preflighted_plan_object_not_a_reload(guard_env, monkeypa
     assert cli.main(["apply", pid, "--confirm", f"{pid} 1"]) == 0
     assert loads == [pid]
     assert [k for k, _ in seen] == ["guarded", "applied"] and seen[0][1] is seen[1][1]
+
+
+# --------------------------------------------------------------- final review: template after planning
+@pytest.mark.parametrize("env, why", [("PHR_RELEASE_TEMPLATE", "release template"),
+                                      ("PHR_REPO_TEMPLATE", "repo template")])
+def test_apply_refuses_a_client_that_became_a_template_after_planning(guard_env, monkeypatch, capsys, env, why):
+    from phr_devops.toolsets import registry as combined
+    pid = _save("ensure_repo_seed", "PHR-ZZTEST")              # planned while PHR-ZZTEST was a client
+    monkeypatch.setenv(env, "PHR-ZZTEST")                       # the setting now names it a template
+    monkeypatch.setattr(combined, "apply_plan", lambda *a, **k: pytest.fail("must not apply"))
+    msg = _err(server.build_server(), "apply", {"plan_id": pid, "confirm": f"{pid} 1"})
+    assert why in msg and "nothing was applied" in msg
+    assert cli.main(["apply", pid, "--confirm", f"{pid} 1"]) == 1
+    err = capsys.readouterr().err
+    assert why in err and "nothing was applied" in err

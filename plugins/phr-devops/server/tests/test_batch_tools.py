@@ -700,3 +700,20 @@ def test_sync_all_lists_a_lowercase_definition_as_non_canonical(world, tmp_path)
     assert "PHR-LOW" in out["refused"] and "rename" in out["refused"]["PHR-LOW"][0].lower()
     assert "phr-low" in out["refused"]["PHR-LOW"][0]
     assert out["batches"] == [] and out["clients"] == 3
+
+
+# ------------------------------------------------------------------ final review: rollback holds no secret value
+def test_rollback_batch_and_its_plans_hold_no_secret_value(ado, settings):
+    created(ado, settings)
+    _with_stage_secret(ado)                         # the live definition (and so its backup) has a value
+    ado.add_template_task()
+    batch, _ = plans.plan_sync(ado, settings, ["zztest"], allow_sync_loss=True)
+    assert apply_all(settings, ado, batch)["ok"]
+    [backup_file] = backup.list_backups(settings.backup_dir, "PHR-ZZTEST")
+    assert SECRET_VALUE in backup_file.read_text(encoding="utf-8")   # the fake returns it: a real test
+    rb, shown = bt.plan_batch_rollback(ado, settings, batch.id)
+    record = (settings.batches_dir / f"{rb.id}.json").read_text(encoding="utf-8")
+    assert SECRET_VALUE not in record and SECRET_VALUE not in json.dumps(shown)
+    for e in rb.entries:
+        assert SECRET_VALUE not in (settings.plans_dir / f"{e.plan_id}.json").read_text(encoding="utf-8")
+    assert SECRET_VALUE not in (settings.batches_dir / f"{rb.id}-review.txt").read_text(encoding="utf-8")

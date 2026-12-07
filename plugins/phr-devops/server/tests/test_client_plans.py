@@ -143,7 +143,17 @@ def test_credential_looking_value_refused_and_nothing_saved(settings, monkeypatc
 
 
 def test_plan_file_has_secret_names_only(settings, monkeypatch):
+    from phr_devops.toolsets.release.plans import collect_release_create
     _patch_parts(monkeypatch)
+    # Final review: a REAL credential-looking value, through the real release input check
+    # (the other areas stay faked): refused, its value never echoed, and no plan file saved.
+    monkeypatch.setattr(cp, "collect_release_create", collect_release_create)
+    with pytest.raises(ValueError) as ei:
+        cp.plan_client_onboard(FakeAdo(), settings, {"client": "ZZTEST", "deployment_group": "dg",
+                                                     "secrets": ["DB_PASSWORD"],
+                                                     "variables": {"ConnStr": "Password=" + SECRET}})
+    assert "credential" in str(ei.value) and SECRET not in str(ei.value)
+    assert not settings.plans_dir.exists()
 
     def release(ado, s, inputs, *, first_id=1):
         st = _step("ensure_release_created")

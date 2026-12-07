@@ -709,3 +709,21 @@ def test_collect_policy_apply_states_and_unchanged(settings):
     execute(new_plan("t", s.steps), reg(settings), ado, apply=True, audit_dir=settings.audit_dir)
     again = plans.collect_policy_apply(ado, settings, "zztest")
     assert again.steps == [] and again.unchanged and again.states == {}
+
+
+def test_collect_policy_apply_raises_on_unplannable_policy(settings):
+    ado = FakeAdo()
+    ado.add_all()
+    ado.builds[20]["name"] = "PHR-ABC-Lint"
+    ado.identities["g-shared"]["providerDisplayName"] = "[p]\PHR-ABC-UK Approvers"
+    with pytest.raises(ValueError, match=r"Required reviewers \(template policy 4\).*not the template's"):
+        plans.collect_policy_apply(ado, settings, "zztest")
+
+
+def test_collect_policy_apply_warns_about_skipped_template_policies(settings):
+    ado = FakeAdo()
+    ado.add_all()
+    s = plans.collect_policy_apply(ado, settings, "zztest")
+    w = " | ".join(s.warnings)
+    assert "not copied: deleted" in w and "not copied: enterprise-managed" in w
+    assert "not copied: inherited" in w and "Release Approvers" in w

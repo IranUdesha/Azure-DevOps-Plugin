@@ -322,6 +322,8 @@ def collect_from_info(steps: List[Step], info: Dict[str, Any], first_id: int) ->
                   unchanged=[scrub(u) for u in info.get("unchanged") or []])
     for s in steps:
         state = str((extra.get(s.id) or {}).get("state") or "")
+        if not state:
+            raise ValueError(f"{s.target}: step {s.kind} has no plan-time state; refusing to guess")
         if state == "unchanged":
             continue
         s.id = str(first_id + len(out.steps))

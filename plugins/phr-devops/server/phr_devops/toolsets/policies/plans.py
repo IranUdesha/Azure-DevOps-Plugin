@@ -735,13 +735,18 @@ def collect_policy_apply(ado: Any, settings: Settings, client: str, *, first_id:
     """The branch-policy steps still to do for ``client``. ``_build`` already leaves out
     policies that match (their labels go in ``unchanged``); a step needing a repo, CI or
     group an earlier step creates is ``pending: needs ...``, the rest ``would_change``.
-    Template policies that could not be planned (``step_errors``) are added to ``warnings``.
-    Ids start at ``first_id``."""
+    Template policies that could not be planned (``step_errors``) raise ValueError, so an
+    incomplete onboarding is never mistaken for a complete one; skipped template policies
+    (deleted, enterprise-managed, inherited) are named in ``warnings``. Ids start at
+    ``first_id``."""
     b = _build(ado, settings, client)
     name = client_name(client)
+    if b.step_errors:
+        raise ValueError(f"{name}: branch policies not planned: " + "; ".join(
+            f"{label}: {scrub(e)}" for label, errs in b.step_errors.items() for e in errs))
     out = StepSet([], [scrub(w) for w in b.warnings], unchanged=[f"{name}: {u}" for u in b.unchanged])
-    for label, errs in b.step_errors.items():
-        out.warnings.extend(f"{label}: {e}" for e in errs)
+    out.warnings.extend(scrub(f"template policy {sk['type']} ({sk['id']}) not copied: {sk['reason']}")
+                        for sk in b.skipped)
     for s in b.steps:
         needs = s.params.get("pending")
         s.id = str(first_id + len(out.steps))

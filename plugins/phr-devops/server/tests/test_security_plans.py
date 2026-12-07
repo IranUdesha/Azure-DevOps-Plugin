@@ -680,3 +680,15 @@ def test_collect_permissions_apply_states_and_unchanged(ado, settings):
     run(new_plan("t", g.steps + s.steps), settings, ado, apply=True)
     now = plans.collect_permissions_apply(ado, settings, "zztest")
     assert now.steps == [] and now.unchanged and now.states == {}
+
+
+def test_collect_from_info_refuses_a_missing_state(ado, settings):
+    from phr_devops.core.plans import Step
+    step = Step(id="1", kind="ensure_group", target="PHR-ZZTEST", summary="x", permission="p", params={})
+    with pytest.raises(ValueError, match="no plan-time state"):
+        plans.collect_from_info([step], {"extra": {}}, 1)
+
+
+def test_collect_group_create_warnings_are_scrubbed_strings(ado, settings):
+    s = plans.collect_group_create(ado, settings, "zztest")
+    assert isinstance(s.warnings, list) and all(isinstance(w, str) for w in s.warnings)

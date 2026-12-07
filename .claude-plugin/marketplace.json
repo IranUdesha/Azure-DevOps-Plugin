@@ -10,10 +10,10 @@
   },
   "plugins": [
     {
-      "name": "phr-devops",
-      "source": "./plugins/phr-devops",
+      "name": "phr-fleet",
+      "source": "./plugins/phr-fleet",
       "description": "Create and maintain PHR client repos, CI, branch policies, groups, permissions and classic release pipelines in Azure DevOps",
-      "version": "0.8.0"
+      "version": "0.9.1"
     }
   ]
 }

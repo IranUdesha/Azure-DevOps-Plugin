@@ -221,6 +221,9 @@ def read_sheet(path: Path, *, max_rows: int) -> Sheet:
             dg = str(int(float(dg)))
         if action == "onboard" and not dg:
             err("Clients", n, "deployment_group is required for onboard")
+        for col, text in (("deployment_group", dg), ("trigger_branch", rec.get("trigger_branch", ""))):
+            if looks_secret_value(text):
+                err("Clients", n, f"{col} looks like a credential and is refused")
         secrets: List[str] = []
         for s in _split(rec.get("secrets", "")):
             if not _NAME_RE.fullmatch(s) or looks_secret_value(s):
@@ -257,7 +260,7 @@ def read_sheet(path: Path, *, max_rows: int) -> Sheet:
     for n, rec in _records("Variables", tabs["Variables"]) if "Variables" in tabs else []:
         row = owner("Variables", n, rec)
         name, value = rec["name"], rec["value"]
-        if not _NAME_RE.fullmatch(name):
+        if not _NAME_RE.fullmatch(name) or looks_secret_value(name):
             err("Variables", n, "variable name is empty or not a valid name (letters, digits, '_', '.', '-')")
             continue
         if SECRET_NAME_STRICT.search(name):
@@ -361,13 +364,15 @@ def check_sheet_live(ado: AdoClient, settings: Settings, sheet: Sheet) -> List[S
             add("Clients", r.row, f"{r.client} already has a release definition: use action change")
 
         dg = r.deployment_group
-        if dg:
+        if dg and looks_secret_value(dg):   # read_sheet refuses it already; never looked up or echoed
+            add("Clients", r.row, f"deployment group {_show(dg)} is refused")
+        elif dg:
             if dg.isdigit():
                 ok, val = look("dg", dg, lambda dg=dg: ado.get_json(f"{ado.core}/distributedtask/deploymentgroups/{int(dg)}"))
             else:
                 ok, val = look("dg", dg, lambda dg=dg: ado.get_deployment_group(dg))
             if not ok:
-                add("Clients", r.row, f"deployment group {dg}: {val}")
+                add("Clients", r.row, f"deployment group {_show(dg)}: {val}")
 
         for stage, entry in r.approvals.items():
             n = r.approval_rows[stage]

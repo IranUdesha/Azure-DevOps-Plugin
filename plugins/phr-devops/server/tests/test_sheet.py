@@ -305,3 +305,30 @@ def test_runaway_sheet_stops_early(tmp_path, monkeypatch):
     p = make_book(tmp_path / "r.xlsx", clients=[["c%d" % i, "change"] for i in range(8)])
     with pytest.raises(ValueError, match="more than 5 rows"):
         sh.read_sheet(p, max_rows=100)
+
+
+# ------------------------------------------------------------------ final review M-4
+@pytest.mark.parametrize("column", [3, 4])   # deployment_group, trigger_branch
+def test_credential_in_deployment_group_or_trigger_branch_refused(tmp_path, column):
+    row = ["ril", "onboard", None, "DG-OK", None]
+    row[column] = "Password=" + CRED
+    s = read(tmp_path, clients=[row])
+    assert s.rows == [] and len(s.errors) == 1
+    assert "credential" in s.errors[0].message and CRED not in s.errors[0].message
+
+
+def test_credential_looking_variable_name_refused(tmp_path):
+    s = read(tmp_path, clients=[["ril", "change"]], variables=[["ril", "token=" + CRED, "x"]])
+    assert len(s.errors) == 1 and CRED not in s.errors[0].message
+    assert s.rows[0].variables == {}
+
+
+def test_live_check_never_echoes_a_credential_looking_deployment_group(settings):
+    row = sh.ClientRow(row=2, client="PHR-GOOD", action="onboard", sync=False,
+                       deployment_group="token=" + CRED)
+    sheet = sh.Sheet(path=None, sha256="0", rows=[row])
+    ado = FakeAdo()
+    errs = sh.check_sheet_live(ado, settings, sheet)
+    text = " ".join(e.message for e in errs)
+    assert errs and "<value looks like a credential>" in text and CRED not in text
+    assert not any(c[0] == "dg" for c in ado.calls)

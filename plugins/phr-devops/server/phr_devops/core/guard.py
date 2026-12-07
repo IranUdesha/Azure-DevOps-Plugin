@@ -1,4 +1,4 @@
-"""The one write guard every apply uses (ADR-0015, ADR-0018).
+"""The one write guard every apply uses (ADR-0015, ADR-0018, ADR-0020).
 
 Every plan step, of every kind, names the client it writes in ``params["target"]``
 (the canonical client name, e.g. ``PHR-ZZTEST``). The guard decides on that value
@@ -8,9 +8,10 @@ only, and fails closed:
   plan": plans saved before ADR-0018 have no ``target`` param);
 * ``params["target"]`` must equal ``step.target``, so a hand-edited plan cannot
   point the guard at one client while the step names another;
-* the target must pass ``Settings.can_write``: listed in ``PHR_WRITE_TARGETS`` and
-  neither the release template (``PHR_RELEASE_TEMPLATE``) nor the repo template
-  (``PHR_REPO_TEMPLATE``).
+* the target must pass ``Settings.can_write``: any client except the release template
+  (``PHR_RELEASE_TEMPLATE``) and the repo template (``PHR_REPO_TEMPLATE``). There is no
+  allowlist (ADR-0020); instead every apply calls ``check_confirm``: the user types the
+  plan (or batch) id and the number of clients it changes.
 
 Refusals raise PermissionError. Callers: the MCP ``apply`` and the CLI ``apply``
 check every step up front (``guard_plan``); the combined registry
@@ -23,11 +24,25 @@ from typing import Any
 
 from .naming import client_name
 from .plans import Plan, Step
-from .settings import WRITE_TARGETS_ENV, Settings, _canon
+from .settings import Settings, _canon
 
-__all__ = ["TARGET_PARAM", "guard_target", "guard_step", "guard_plan", "guard_not_template"]
+__all__ = ["TARGET_PARAM", "CONFIRM_MESSAGE", "guard_target", "guard_step", "guard_plan",
+           "guard_not_template", "expected_confirm", "check_confirm"]
 
 TARGET_PARAM = "target"
+CONFIRM_MESSAGE = ('confirm must be the plan (or batch) id and the number of clients it changes, '
+                   'as the user typed them, e.g. "<id> <n>"')
+
+
+def expected_confirm(item_id: str, n: int) -> str:
+    """The text the user types to approve ``item_id`` (a plan or batch id) changing ``n`` clients."""
+    return f"{item_id} {n}"
+
+
+def check_confirm(item_id: str, confirm: str, n: int) -> None:
+    """Raise PermissionError(CONFIRM_MESSAGE) unless ``confirm`` is exactly the id and ``n``."""
+    if not isinstance(confirm, str) or confirm.split() != [item_id, str(n)]:
+        raise PermissionError(CONFIRM_MESSAGE)
 
 
 def guard_target(settings: Settings, name: Any) -> None:
@@ -44,14 +59,10 @@ def guard_target(settings: Settings, name: Any) -> None:
                               "(like PHR-ZZTEST); the plan file is invalid, create a new plan")
     if settings.can_write(name):
         return
-    if settings.is_template(name) and _same(name, settings.release_template):
-        why = ("it is the release template (PHR_RELEASE_TEMPLATE), never a write target "
-               f"(even if listed in {WRITE_TARGETS_ENV})")
-    elif settings.is_template(name):
-        why = ("it is the repo template (PHR_REPO_TEMPLATE), never a write target "
-               f"(even if listed in {WRITE_TARGETS_ENV})")
+    if _same(name, settings.release_template):
+        why = "it is the release template (PHR_RELEASE_TEMPLATE), never a write target"
     else:
-        why = f"it is not in {WRITE_TARGETS_ENV} ({', '.join(settings.write_targets)})"
+        why = "it is the repo template (PHR_REPO_TEMPLATE), never a write target"
     raise PermissionError(f"write guard: {name} may not be changed: {why}")
 
 

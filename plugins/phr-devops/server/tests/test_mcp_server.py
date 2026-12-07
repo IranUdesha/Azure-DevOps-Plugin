@@ -24,13 +24,16 @@ DUMMY = "dummy-not-a-token"
 
 # Tools the server must expose: 9 read-only (Phase 1) + 4 release plan tools,
 # plan_show and apply (Phase 2) + check_connection (setup) + 5 provisioning plan
-# tools (Phase 5). Only apply writes.
+# tools (Phase 5) + 2 client plan tools and 6 batch tools (Phase 6). Only apply writes.
 EXPECTED_TOOLS: list[str] = [
     "whoami", "check_connection", "release_list", "release_show", "release_diff", "repo_show",
     "ci_show", "policy_show", "group_show", "client_inspect",
     "release_plan_create", "release_plan_sync", "release_plan_update", "release_plan_rollback",
     "repo_plan_create", "group_plan_create", "permissions_plan_apply", "ci_plan_create",
     "policy_plan_apply", "access_plan_apply",
+    "client_plan_onboard", "client_plan_change",
+    "batch_sheet_template", "batch_plan_from_sheet", "batch_show", "batch_plan_replace",
+    "batch_plan_sync_all", "batch_plan_rollback",
     "plan_show", "apply",
 ]
 WRITE_TOOLS = {"apply"}
@@ -85,7 +88,7 @@ def test_server_starts_without_pat_and_lists_tools(tmp_path):
 def test_toolset_modules_all_register():
     srv = server.build_server()
     assert srv.name == "phr-devops"
-    assert len(server.TOOLSET_MODULES) == 7
+    assert len(server.TOOLSET_MODULES) == 9
 
 
 # ------------------------------------------------------------- mcp_support
@@ -235,7 +238,7 @@ def test_run_tool_maps_shape_errors(exc):
 
 def test_all_tools_but_apply_annotated_read_only():
     tools = anyio.run(server.build_server().list_tools)
-    assert len(EXPECTED_TOOLS) == 22
+    assert len(EXPECTED_TOOLS) == 30
     assert {t.name for t in tools} == set(EXPECTED_TOOLS)
     for t in tools:
         assert t.annotations is not None, t.name
@@ -246,6 +249,9 @@ PLUGIN_DIR = Path(__file__).resolve().parents[2]
 USER_CONFIG_ENV = {"ADO_ORG": "ado_org_url", "ADO_PROJECT": "ado_project",
                    "PHR_RELEASE_TEMPLATE": "phr_release_template", "PHR_REPO_TEMPLATE": "phr_repo_template",
                    "ADO_PAT": "ado_pat"}
+BATCH_ENV = {"PHR_BATCH_MAX": "batch_max", "PHR_APPLY_WORKERS": "apply_workers",
+             "PHR_MCP_BATCH_MAX": "mcp_batch_max"}
+BATCH_DEFAULTS = {"batch_max": "100", "apply_workers": "4", "mcp_batch_max": "20"}
 
 
 def _load(rel):
@@ -261,12 +267,24 @@ def test_mcp_json_passes_every_setting_to_the_server():
     assert set(USER_CONFIG_ENV) == {*REQUIRED_ENV, PAT_ENV}
     for name, key in USER_CONFIG_ENV.items():
         assert env.get(name) == "${user_config." + key + "}", name
-    for name in ("PHR_DEVOPS_HOME", "PHR_WRITE_TARGETS"):
-        assert env.get(name) == "${" + name + ":-}", name
+    for name, key in BATCH_ENV.items():
+        assert env.get(name) == "${user_config." + key + "}", name
+    assert env.get("PHR_DEVOPS_HOME") == "${PHR_DEVOPS_HOME:-}"
     assert env.get("UV_LINK_MODE") == "copy"
     assert server_cfg["command"] == "uv"
     assert server_cfg["args"] == ["run", "--frozen", "--no-dev", "--quiet", "--project",
                                   "${CLAUDE_PLUGIN_ROOT}/server", "phr-devops-mcp"]
+
+
+def test_mcp_json_has_no_write_targets_and_batch_options_declared():
+    """ADR-0020: PHR_WRITE_TARGETS is gone; the three batch settings are optional string options."""
+    text = (PLUGIN_DIR / ".mcp.json").read_text(encoding="utf-8")
+    assert "WRITE_TARGETS" not in text
+    options = _load(".claude-plugin/plugin.json")["userConfig"]
+    for key, default in BATCH_DEFAULTS.items():
+        assert options[key]["type"] == "string" and options[key]["default"] == default, key
+        assert options[key]["title"] and options[key]["description"], key
+        assert options[key].get("required") is False, key
 
 
 def test_mcp_json_user_config_keys_exist_in_plugin_json():
@@ -275,11 +293,11 @@ def test_mcp_json_user_config_keys_exist_in_plugin_json():
     text = (PLUGIN_DIR / ".mcp.json").read_text(encoding="utf-8")
     used = set(_re.findall(r"\$\{user_config\.([A-Za-z0-9_]+)\}", text))
     options = _load(".claude-plugin/plugin.json")["userConfig"]
-    assert used == set(USER_CONFIG_ENV.values())
+    assert used == set(USER_CONFIG_ENV.values()) | set(BATCH_ENV.values())
     assert used <= set(options)
     for key, opt in options.items():
         assert opt["type"] == "string" and opt["title"] and opt["description"], key
-        assert opt.get("required") is True, key
+        assert opt.get("required") is (key not in BATCH_ENV.values()), key
     assert options["ado_pat"].get("sensitive") is True
     assert "default" not in options["ado_pat"]
     assert options["ado_org_url"]["default"] == "https://dev.azure.com/PeoplesHR"

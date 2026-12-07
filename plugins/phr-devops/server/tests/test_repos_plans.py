@@ -6,7 +6,7 @@ import json
 import pytest
 
 from phr_devops.core.ado import AdoError, RevisionConflict
-from phr_devops.core.plans import PlanStore, execute
+from phr_devops.core.plans import PlanStore, execute, new_plan
 from phr_devops.core.settings import Settings
 from phr_devops.toolsets import registry as combined
 from phr_devops.toolsets.repos import plans as rp
@@ -178,7 +178,7 @@ class FakeAdo:
 
 def make_settings(tmp_path, **kw):
     base = dict(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC",
-                home=tmp_path / "home", write_targets=("PHR-ZZTEST",))
+                home=tmp_path / "home")
     base.update(kw)
     return Settings(**base)
 
@@ -486,19 +486,17 @@ def test_repo_appearing_before_create_is_a_failure(ado, settings):
     assert ado.writes == []
 
 
-def test_write_guard_non_allowed_target(ado, tmp_path):
-    s_plan = make_settings(tmp_path, write_targets=("PHR-ZZTEST",))
+def test_write_guard_rechecked_at_apply(ado, tmp_path):
+    s_plan = make_settings(tmp_path)
     plan, _ = rp.plan_repo_create(ado, s_plan, "zztest")
-    s_apply = make_settings(tmp_path, write_targets=("PHR-OTHER",))
+    s_apply = make_settings(tmp_path, repo_template="PHR-ZZTEST")   # the client is a template at apply
     out = combined.apply_plan_id(ado, s_apply, plan.id)
-    assert out[0]["status"] == "failed" and "write guard" in out[0]["detail"]
+    assert out[0]["status"] == "failed" and "repo template" in out[0]["detail"]
     assert ado.writes == []
-    with pytest.raises(ValueError, match="write guard"):
-        rp.plan_repo_create(ado, s_plan, "ril")
 
 
 def test_template_is_never_a_target(ado, tmp_path):
-    s = make_settings(tmp_path, write_targets=("PHR-ZZTEST", "PHR-ABC"))
+    s = make_settings(tmp_path)
     with pytest.raises(ValueError, match="repo template"):
         rp.plan_repo_create(ado, s, "abc")
     with pytest.raises(ValueError, match="repo template"):
@@ -601,8 +599,7 @@ def test_no_secrets_in_plan_or_output(ado, settings, monkeypatch):
 
 
 def test_template_given_as_code_is_protected(ado, tmp_path):
-    s = make_settings(tmp_path, repo_template="ABC", release_template="PHR-REL",
-                      write_targets=("PHR-ZZTEST", "PHR-ABC"))
+    s = make_settings(tmp_path, repo_template="ABC", release_template="PHR-REL")
     with pytest.raises(ValueError, match="repo template"):
         rp.plan_repo_create(ado, s, "PHR-ABC")
 
@@ -644,9 +641,30 @@ def test_empty_push_response_fails_closed(ado, settings, monkeypatch):
     assert out[0]["status"] == "failed" and "seed content differs" in out[0]["detail"]
 
 
-def test_pending_at_apply_fails_and_does_not_push(ado, settings, tmp_path):
+def test_pending_at_apply_fails_and_does_not_push(ado, settings, tmp_path, monkeypatch):
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", lambda s: None)   # apply re-checks pending
     plan, _ = rp.plan_repo_create(ado, settings, "zztest")
     plan.steps = plan.steps[1:]        # seed without ensure_repo: the repo never appears
     res = execute(plan, combined.build_registry(settings), ado, apply=True, audit_dir=tmp_path / "audit")
     assert res[0].status == "failed" and "pending" in res[0].detail
     assert ado.writes == []
+
+
+def test_collect_repo_create_states_and_unchanged(ado, settings):
+    s = rp.collect_repo_create(ado, settings, "zztest", first_id=5)
+    assert [st.id for st in s.steps] == ["5", "6"]
+    assert set(s.states) == {"5", "6"}
+    assert s.states["5"] == "would_change"
+    assert s.states["6"].startswith("pending: needs repo PHR-ZZTEST")
+    assert ado.writes == [] and not settings.plans_dir.exists()
+    execute(new_plan("t", s.steps), combined.build_registry(settings), ado, apply=True,
+            audit_dir=settings.audit_dir)
+    again = rp.collect_repo_create(ado, settings, "zztest")
+    assert again.steps == [] and again.unchanged and again.states == {}
+
+
+def test_collect_repo_create_keeps_seed_for_an_empty_repo(ado, settings):
+    ado.add_repo("PHR-ZZTEST")
+    s = rp.collect_repo_create(ado, settings, "zztest")
+    assert [st.kind for st in s.steps] == ["ensure_repo_seed"] and s.steps[0].id == "1"
+    assert s.states == {"1": "would_change"} and s.unchanged

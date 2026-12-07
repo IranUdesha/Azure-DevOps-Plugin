@@ -11,16 +11,17 @@ import pytest
 from mcp.server.mcpserver.exceptions import UnexpectedToolError
 
 from phr_devops import server
+from phr_devops.core.guard import CONFIRM_MESSAGE
 from phr_devops.core.plans import PlanStore, Step, new_plan
 from phr_devops.core.settings import Settings
 from phr_devops.mcp_support import PAT_MISSING_MESSAGE, WRITE, ToolError, run_tool
+from phr_devops.toolsets import registry as combined
 from phr_devops.toolsets.core_tools import tools as core_tools
 from phr_devops.toolsets.release import plans as release_plans
 from phr_devops.toolsets.release import tools as release_tools
 
 DUMMY_PAT = "dummy-pat-not-a-token-0123456789"
 PLAN_ID = "20261204-101500-a1b2c3"
-CONFIRM_MESSAGE = "confirm must repeat the plan id after the user explicitly approved this plan"
 PLAN_TOOLS = ["release_plan_create", "release_plan_sync", "release_plan_update", "release_plan_rollback"]
 
 
@@ -103,7 +104,9 @@ def test_plan_create_forwards_every_input_and_saves_nothing_else(srv, monkeypatc
     assert seen["inputs"] == args
     assert isinstance(seen["ado"], _NoAdo) and isinstance(seen["settings"], Settings)
     assert out["plan_id"] == PLAN_ID and out["steps"][0]["target"] == "PHR-ZZTEST"
-    assert PLAN_ID in out["next"] and "approves" in out["next"]
+    assert PLAN_ID in out["next"] and "PHR-ZZTEST" in out["next"] and "the user types the plan id" in out["next"]
+    assert '"<plan id> <n>"' in out["next"] and "Never fill in confirm yourself" in out["next"]
+    assert f"{PLAN_ID} 1" not in out["next"]   # the confirmation is never pre-filled for the model
 
 
 def test_plan_create_unset_inputs_are_none(srv, monkeypatch):
@@ -117,18 +120,24 @@ def test_plan_create_unset_inputs_are_none(srv, monkeypatch):
 
 def test_plan_sync_forwards_arguments(srv, monkeypatch):
     seen = {}
+    batch_id = "B20261207-093000-d4e5f6"
 
-    def fake(ado, settings, clients, all_clients, allow_stage_removal):
-        seen.update(clients=clients, all_clients=all_clients, allow=allow_stage_removal)
-        return None, _result(steps=2)
+    def fake(ado, settings, clients, *, allow_stage_removal=False, allow_sync_loss=False):
+        seen.update(clients=clients, allow=allow_stage_removal, loss=allow_sync_loss)
+        return None, {"batch_id": batch_id, "count": 2, "confirm_format": "<batch id> <count>"}
     monkeypatch.setattr(release_plans, "plan_sync", fake)
     out = _data(_call(srv, "release_plan_sync", {"clients": ["ZZTEST", "PHR-RIL"],
                                                  "allow_stage_removal": True}))
-    assert seen == {"clients": ["ZZTEST", "PHR-RIL"], "all_clients": False, "allow": True}
-    assert len(out["steps"]) == 2
+    assert seen == {"clients": ["ZZTEST", "PHR-RIL"], "allow": True, "loss": False}
+    assert out["batch_id"] == batch_id and out["count"] == 2
+    assert batch_id in out["next"] and '"<batch id> <count>"' in out["next"]
+    assert f"{batch_id} 2" not in out["next"]   # the confirmation is never pre-filled for the model
 
-    _call(srv, "release_plan_sync", {"all_clients": True})
-    assert seen == {"clients": None, "all_clients": True, "allow": False}
+    _call(srv, "release_plan_sync", {"clients": ["ZZTEST"], "allow_sync_loss": True})
+    assert seen["loss"] is True
+
+    msg = _err(srv, "release_plan_sync", {"all_clients": True})   # gone: clients is required
+    assert "clients" in msg
 
 
 def test_plan_update_forwards_inputs(srv, monkeypatch):
@@ -149,10 +158,11 @@ def test_plan_with_no_steps_says_nothing_to_apply(srv, monkeypatch):
 
 def test_plan_errors_are_tool_errors(srv, monkeypatch):
     def boom(ado, settings, inputs):
-        raise ValueError("write guard: PHR-RIL may not be changed: it is not in PHR_WRITE_TARGETS (PHR-ZZTEST)")
+        raise ValueError("write guard: PHR-ABC may not be changed: it is the release template "
+                         "(PHR_RELEASE_TEMPLATE), never a write target")
     monkeypatch.setattr(release_plans, "plan_create", boom)
-    msg = _err(srv, "release_plan_create", {"client": "RIL"})
-    assert "PHR_WRITE_TARGETS" in msg
+    msg = _err(srv, "release_plan_create", {"client": "ABC"})
+    assert "release template" in msg
 
 
 def test_plan_tools_need_the_pat(monkeypatch):
@@ -162,7 +172,7 @@ def test_plan_tools_need_the_pat(monkeypatch):
         monkeypatch.setattr(release_plans, fn, lambda *a, **k: called.append(a))
     srv = server.build_server()
     assert PAT_MISSING_MESSAGE in _err(srv, "release_plan_create", {"client": "ZZTEST"})
-    assert PAT_MISSING_MESSAGE in _err(srv, "release_plan_sync", {"all_clients": True})
+    assert PAT_MISSING_MESSAGE in _err(srv, "release_plan_sync", {"clients": ["ZZTEST"]})
     assert called == []
 
 
@@ -226,39 +236,53 @@ def test_plan_show_unknown_or_invalid(srv, plan_id, expected):
 def test_apply_confirm_mismatch_touches_nothing(monkeypatch):
     monkeypatch.setenv("ADO_PAT", DUMMY_PAT)
     monkeypatch.setattr(core_tools, "get_ado", _ExplodingGetAdo())
-    monkeypatch.setattr(release_plans, "apply_plan_id", lambda *a, **k: pytest.fail("must not apply"))
+    monkeypatch.setattr(combined, "apply_plan", lambda *a, **k: pytest.fail("must not apply"))
     srv = server.build_server()
     plan_id = _save_plan(["PHR-ZZTEST"])
-    for confirm in ("", "yes", plan_id.upper() + "x", " " + plan_id, PLAN_ID):
+    # the plan id alone, the wrong count, extra words, another id: none is enough
+    for confirm in ("", "yes", plan_id, f"{plan_id} 2", f"{plan_id} 0", f"{plan_id} 1 x", f"{PLAN_ID} 1",
+                    f"{plan_id.upper()}x 1", "1"):
         msg = _err(srv, "apply", {"plan_id": plan_id, "confirm": confirm})
-        assert msg.endswith(CONFIRM_MESSAGE)
+        assert msg.endswith(CONFIRM_MESSAGE), confirm
 
 
-def test_apply_confirm_checked_before_settings_and_pat(monkeypatch):
-    for name in ("ADO_ORG", "ADO_PAT"):
-        monkeypatch.delenv(name, raising=False)
+def test_mcp_apply_needs_count(srv, monkeypatch):
+    plan_id = _save_plan(["PHR-ZZTEST", "PHR-ZZB", "PHR-ZZTEST"])   # 3 steps, 2 distinct clients
+    calls = []
+    monkeypatch.setattr(combined, "apply_plan", lambda ado, s, plan, **k: calls.append(plan.id) or [])
+    assert _err(srv, "apply", {"plan_id": plan_id, "confirm": plan_id}).endswith(CONFIRM_MESSAGE)
+    assert _err(srv, "apply", {"plan_id": plan_id, "confirm": f"{plan_id} 3"}).endswith(CONFIRM_MESSAGE)
+    assert calls == []
+    out = _data(_call(srv, "apply", {"plan_id": plan_id, "confirm": f" {plan_id}  2 "}))
+    assert calls == [plan_id] and out["plan_id"] == plan_id
+
+
+def test_apply_confirm_is_checked_before_the_pat(monkeypatch):
+    monkeypatch.delenv("ADO_PAT", raising=False)
+    monkeypatch.setattr(combined, "apply_plan", lambda *a, **k: pytest.fail("must not apply"))
     srv = server.build_server()
-    assert _err(srv, "apply", {"plan_id": PLAN_ID, "confirm": "ok"}).endswith(CONFIRM_MESSAGE)
+    plan_id = _save_plan(["PHR-ZZTEST"])
+    assert _err(srv, "apply", {"plan_id": plan_id, "confirm": plan_id}).endswith(CONFIRM_MESSAGE)
 
 
 def test_apply_without_pat(monkeypatch):
     monkeypatch.delenv("ADO_PAT", raising=False)
-    monkeypatch.setattr(release_plans, "apply_plan_id", lambda *a, **k: pytest.fail("must not apply"))
+    monkeypatch.setattr(combined, "apply_plan", lambda *a, **k: pytest.fail("must not apply"))
     srv = server.build_server()
     plan_id = _save_plan(["PHR-ZZTEST"])
-    assert _err(srv, "apply", {"plan_id": plan_id, "confirm": plan_id}).endswith(PAT_MISSING_MESSAGE)
+    assert _err(srv, "apply", {"plan_id": plan_id, "confirm": f"{plan_id} 1"}).endswith(PAT_MISSING_MESSAGE)
 
 
 def test_apply_reports_status_detail_and_backups(srv, monkeypatch):
     plan_id = _save_plan(["PHR-ZZTEST"])
     seen = {}
 
-    def fake(ado, settings, pid, *, continue_on_error=False):
-        seen.update(pid=pid, coe=continue_on_error, ado=ado)
+    def fake(ado, settings, plan, *, continue_on_error=False):   # registry.apply_plan: the loaded plan
+        seen.update(pid=plan.id, coe=continue_on_error, ado=ado)
         return [{"step_id": "1", "status": "changed", "detail": "update PHR-ZZTEST: 1 change",
                  "result": {"id": 9, "revision": 4, "backup": "/home/backups/PHR-ZZTEST/x_rev3.json"}}]
-    monkeypatch.setattr(release_plans, "apply_plan_id", fake)
-    out = _data(_call(srv, "apply", {"plan_id": plan_id, "confirm": plan_id}))
+    monkeypatch.setattr(combined, "apply_plan", fake)
+    out = _data(_call(srv, "apply", {"plan_id": plan_id, "confirm": f"{plan_id} 1"}))
     assert seen["pid"] == plan_id and seen["coe"] is False and isinstance(seen["ado"], _NoAdo)
     step = out["steps"][0]
     assert step == {"step_id": "1", "target": "PHR-ZZTEST", "kind": "ensure_release_updated",
@@ -271,17 +295,16 @@ def test_apply_reports_status_detail_and_backups(srv, monkeypatch):
 
 def test_apply_failed_steps_are_returned_not_raised(srv, monkeypatch):
     plan_id = _save_plan(["PHR-ZZTEST", "PHR-ZZTEST2"])
-    monkeypatch.setenv("PHR_WRITE_TARGETS", "PHR-ZZTEST,phr-zztest2")
     seen = {}
 
-    def fake(ado, settings, pid, *, continue_on_error=False):
+    def fake(ado, settings, plan, *, continue_on_error=False):
         seen["coe"] = continue_on_error
         return [{"step_id": "1", "status": "failed",
                  "detail": f"ValueError: PHR-ZZTEST changed since the plan was made; Authorization: Basic {DUMMY_PAT}",
                  "result": {}},
                 {"step_id": "2", "status": "skipped", "detail": "an earlier step failed", "result": {}}]
-    monkeypatch.setattr(release_plans, "apply_plan_id", fake)
-    out = _data(_call(srv, "apply", {"plan_id": plan_id, "confirm": plan_id, "continue_on_error": True}))
+    monkeypatch.setattr(combined, "apply_plan", fake)
+    out = _data(_call(srv, "apply", {"plan_id": plan_id, "confirm": f"{plan_id} 2", "continue_on_error": True}))
     assert seen["coe"] is True
     assert [s["status"] for s in out["steps"]] == ["failed", "skipped"]
     assert "changed since the plan was made" in out["steps"][0]["detail"]
@@ -291,17 +314,17 @@ def test_apply_failed_steps_are_returned_not_raised(srv, monkeypatch):
 
 def test_apply_masks_secret_looking_result_keys(srv, monkeypatch):
     plan_id = _save_plan(["PHR-ZZTEST"])
-    monkeypatch.setattr(release_plans, "apply_plan_id", lambda *a, **k: [
+    monkeypatch.setattr(combined, "apply_plan", lambda *a, **k: [
         {"step_id": "1", "status": "changed", "detail": "", "result": {"id": 1, "db_password": "hunter2-value"}}])
-    out = _data(_call(srv, "apply", {"plan_id": plan_id, "confirm": plan_id}))
+    out = _data(_call(srv, "apply", {"plan_id": plan_id, "confirm": f"{plan_id} 1"}))
     assert "hunter2-value" not in json.dumps(out)
 
 
-@pytest.mark.parametrize("target, why", [("PHR-RIL", "PHR_WRITE_TARGETS"), ("PHR-ABC", "release template")])
+@pytest.mark.parametrize("target, why", [("PHR-ABC", "release template")])
 def test_apply_write_guard_refuses_whole_plan(srv, monkeypatch, target, why):
     plan_id = _save_plan(["PHR-ZZTEST", target])
-    monkeypatch.setattr(release_plans, "apply_plan_id", lambda *a, **k: pytest.fail("must not apply"))
-    msg = _err(srv, "apply", {"plan_id": plan_id, "confirm": plan_id})
+    monkeypatch.setattr(combined, "apply_plan", lambda *a, **k: pytest.fail("must not apply"))
+    msg = _err(srv, "apply", {"plan_id": plan_id, "confirm": f"{plan_id} 1"})
     assert "write guard" in msg and target in msg and why in msg and "nothing was applied" in msg
 
 
@@ -314,13 +337,13 @@ def test_apply_non_string_target_is_a_clean_refusal(srv, monkeypatch, target):
     raw = json.loads(path.read_text(encoding="utf-8"))
     raw["steps"][0]["target"] = target
     path.write_text(json.dumps(raw), encoding="utf-8")
-    monkeypatch.setattr(release_plans, "apply_plan_id", lambda *a, **k: pytest.fail("must not apply"))
-    msg = _err(srv, "apply", {"plan_id": plan_id, "confirm": plan_id})
+    monkeypatch.setattr(combined, "apply_plan", lambda *a, **k: pytest.fail("must not apply"))
+    msg = _err(srv, "apply", {"plan_id": plan_id, "confirm": f"{plan_id} 1"})
     assert "write guard" in msg and "not a client name" in msg and "nothing was applied" in msg
 
 
 def test_apply_unknown_plan(srv, monkeypatch):
-    monkeypatch.setattr(release_plans, "apply_plan_id", lambda *a, **k: pytest.fail("must not apply"))
+    monkeypatch.setattr(combined, "apply_plan", lambda *a, **k: pytest.fail("must not apply"))
     pid = "20261204-000000-000000"
     assert "not found" in _err(srv, "apply", {"plan_id": pid, "confirm": pid})
 
@@ -329,7 +352,7 @@ def test_apply_end_to_end_without_patching_apply_plan_id(srv):
     """The real apply_plan_id runs: the ensurer reads through the fake (which fails),
     so the step fails and nothing is written. Output still has status and detail."""
     plan_id = _save_plan(["PHR-ZZTEST"])
-    out = _data(_call(srv, "apply", {"plan_id": plan_id, "confirm": plan_id}))
+    out = _data(_call(srv, "apply", {"plan_id": plan_id, "confirm": f"{plan_id} 1"}))
     assert out["steps"][0]["status"] == "failed"
     assert "Azure DevOps touched" in out["steps"][0]["detail"]
     assert out["ok"] is False
@@ -372,7 +395,7 @@ def test_instructions_state_the_apply_rule():
     assert "apply is the only tool that changes PRODUCTION" in text
     assert "explicitly approves that plan id" in text
     assert "never accepted as values" in text
-    assert "confirm must come from the user typing the plan id" in text
+    assert '"<plan id> <n>"' in text and "never fill it in on your own" in text
     assert "no write tools" not in text
 
 
@@ -389,14 +412,14 @@ def test_apply_refuses_plan_saved_without_target(srv, monkeypatch):
     raw = json.loads(path.read_text(encoding="utf-8"))
     del raw["steps"][0]["params"]["target"]
     path.write_text(json.dumps(raw), encoding="utf-8")
-    monkeypatch.setattr(release_plans, "apply_plan_id", lambda *a, **k: pytest.fail("must not apply"))
-    msg = _err(srv, "apply", {"plan_id": plan_id, "confirm": plan_id})
+    monkeypatch.setattr(combined, "apply_plan", lambda *a, **k: pytest.fail("must not apply"))
+    msg = _err(srv, "apply", {"plan_id": plan_id, "confirm": f"{plan_id} 1"})
     assert "create a new plan" in msg and "nothing was applied" in msg
 
 
 def test_apply_refuses_repo_template_target(srv, monkeypatch):
     monkeypatch.setenv("PHR_REPO_TEMPLATE", "PHR-ZZTEST")
     plan_id = _save_plan(["PHR-ZZTEST"])
-    monkeypatch.setattr(release_plans, "apply_plan_id", lambda *a, **k: pytest.fail("must not apply"))
-    msg = _err(srv, "apply", {"plan_id": plan_id, "confirm": plan_id})
+    monkeypatch.setattr(combined, "apply_plan", lambda *a, **k: pytest.fail("must not apply"))
+    msg = _err(srv, "apply", {"plan_id": plan_id, "confirm": f"{plan_id} 1"})
     assert "repo template" in msg and "nothing was applied" in msg

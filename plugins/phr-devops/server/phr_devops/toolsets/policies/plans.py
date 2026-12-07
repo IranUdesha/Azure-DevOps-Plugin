@@ -91,13 +91,13 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from ...core.ado import GRAPH_API_VERSION, AdoError, seg
 from ...core.guard import TARGET_PARAM, guard_not_template, guard_step, guard_target
 from ...core.naming import client_name, is_template_token, mentions_template, swap_template
-from ...core.plans import Pending, Plan, PlanStore, Step, new_plan, pending_note
+from ...core.plans import Pending, Plan, PlanStore, Step, StepSet, new_plan, pending_note
 from ...core.redact import scrub
 from ...core.settings import Settings
 from .service import _applies
 
 __all__ = ["KINDS", "KIND", "PERMISSION", "BRANCH", "REQUIRED_PARAMS", "BUILD_TYPE",
-           "REQUIRED_REVIEWERS_TYPE", "plan_policy_apply", "steps_policy_apply",
+           "REQUIRED_REVIEWERS_TYPE", "plan_policy_apply", "steps_policy_apply", "collect_policy_apply",
            "PolicyEnsurer", "registry"]
 
 KIND = "ensure_branch_policy"
@@ -729,6 +729,30 @@ def steps_policy_apply(ado: Any, settings: Settings, client: str) -> List[Step]:
     Reads only. Raises ValueError for the write guard, a missing template or an
     unpairable client policy."""
     return _build(ado, settings, client).steps
+
+
+def collect_policy_apply(ado: Any, settings: Settings, client: str, *, first_id: int = 1) -> StepSet:
+    """The branch-policy steps still to do for ``client``. ``_build`` already leaves out
+    policies that match (their labels go in ``unchanged``); a step needing a repo, CI or
+    group an earlier step creates is ``pending: needs ...``, the rest ``would_change``.
+    Template policies that could not be planned (``step_errors``) raise ValueError, so an
+    incomplete onboarding is never mistaken for a complete one; skipped template policies
+    (deleted, enterprise-managed, inherited) are named in ``warnings``. Ids start at
+    ``first_id``."""
+    b = _build(ado, settings, client)
+    name = client_name(client)
+    if b.step_errors:
+        raise ValueError(f"{name}: branch policies not planned: " + "; ".join(
+            f"{label}: {scrub(e)}" for label, errs in b.step_errors.items() for e in errs))
+    out = StepSet([], [scrub(w) for w in b.warnings], unchanged=[f"{name}: {u}" for u in b.unchanged])
+    out.warnings.extend(scrub(f"template policy {sk['type']} ({sk['id']}) not copied: {sk['reason']}")
+                        for sk in b.skipped)
+    for s in b.steps:
+        needs = s.params.get("pending")
+        s.id = str(first_id + len(out.steps))
+        out.states[s.id] = f"pending: needs {', '.join(needs)}" if needs else "would_change"
+        out.steps.append(s)
+    return out
 
 
 def plan_policy_apply(ado: Any, settings: Settings, client: str) -> Tuple[Plan, Dict[str, Any]]:

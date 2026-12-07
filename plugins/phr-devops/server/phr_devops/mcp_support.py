@@ -26,14 +26,17 @@ from .core.settings import PAT_ENV, ConfigError, Settings
 
 __all__ = ["MCPServer", "ToolError", "ToolAnnotations", "READ_ONLY", "WRITE", "PAT_MISSING_MESSAGE", "configure_logging",
            "get_settings", "get_ado", "run_tool", "NEXT_STEP", "NO_STEPS", "PENDING_NOTE",
-           "MAX_LIST_ITEMS", "cap_lists", "with_next"]
+           "MAX_LIST_ITEMS", "cap_lists", "with_next", "BATCH_NEXT_STEP", "NO_BATCH_STEPS", "with_batch_next"]
 
 PAT_MISSING_MESSAGE = "Azure DevOps PAT not configured. Run /phr-devops:setup."
 MAX_ERROR_CHARS = 500
 
 # ------------------------------------------------------------ plan tool results
-NEXT_STEP = ("Show this plan to the user. It changes nothing until the user explicitly approves "
-             "plan id {plan_id}; only then call apply(plan_id, confirm=plan_id).")
+NEXT_STEP = ("Show this plan to the user. It changes nothing until the user approves it. It changes "
+             "{count} client(s): {clients}. To approve, the user types the plan id and the number of "
+             'clients, as "<plan id> <n>" (plan id {plan_id}); ask the user to type it, then call '
+             "apply(plan_id, confirm) with exactly what the user typed. Never fill in confirm yourself.")
+MAX_NAMED_CLIENTS = 20
 NO_STEPS = "Nothing to change: this plan has no steps, so there is nothing to apply."
 PENDING_NOTE = ("Step(s) {ids} are pending: they need a resource that an earlier step creates "
                 "(an earlier step of this plan, or an earlier plan in the onboarding order "
@@ -82,12 +85,33 @@ def with_next(result: Dict[str, Any]) -> Dict[str, Any]:
     if not steps:
         out["next"] = NO_STEPS
         return out
-    text = NEXT_STEP.format(plan_id=out.get("plan_id"))
+    clients = sorted({str(s.get("target")) for s in steps if isinstance(s, dict) and s.get("target")})
+    named = ", ".join(clients[:MAX_NAMED_CLIENTS])
+    if len(clients) > MAX_NAMED_CLIENTS:
+        named += f" and {len(clients) - MAX_NAMED_CLIENTS} more"
+    text = NEXT_STEP.format(plan_id=out.get("plan_id"), count=len(clients), clients=named or "none")
     pending: List[str] = [str(s.get("id")) for s in steps if _is_pending(s)]
     if pending:
         text += " " + PENDING_NOTE.format(ids=", ".join(pending))
     out["next"] = text
     return out
+
+BATCH_NEXT_STEP = ("Show this batch to the user: the grouped changes, the client lines, the warnings and the "
+                   "notes (review_file holds the whole review). It changes nothing until the user approves it. "
+                   "It changes {count} client(s). To approve, the user types the batch id and the number of "
+                   'clients, as "<batch id> <count>" (batch id {batch_id}); ask the user to type it, then call '
+                   "apply(batch_id, confirm) with exactly what the user typed. Never fill in confirm yourself.")
+NO_BATCH_STEPS = "Nothing to change: no client in this batch has steps, so there is nothing to apply."
+
+
+def with_batch_next(result: Dict[str, Any]) -> Dict[str, Any]:
+    """Add ``next`` to a batch review (``batch_show``): the approval reminder, or that there
+    is nothing to apply. The confirmation is never filled in."""
+    out = dict(result)
+    count = out.get("count") or 0
+    out["next"] = BATCH_NEXT_STEP.format(count=count, batch_id=out.get("batch_id")) if count else NO_BATCH_STEPS
+    return out
+
 
 # Every Phase 1 tool only reads (readOnlyHint) from Azure DevOps, an external system
 # (openWorldHint). Pass as @mcp.tool(annotations=READ_ONLY).
@@ -124,7 +148,7 @@ def get_settings() -> Settings:
     """
     try:
         return Settings.from_env()
-    except ConfigError as e:
+    except (ConfigError, ValueError) as e:   # ValueError: an invalid batch setting
         raise ToolError(str(e)) from None
 
 

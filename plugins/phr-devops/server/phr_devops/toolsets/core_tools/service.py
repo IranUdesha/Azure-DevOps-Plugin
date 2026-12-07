@@ -14,8 +14,8 @@ import requests
 
 from ...core.ado import (GRAPH_API_VERSION, SCOPE_BUILD_READ, SCOPE_CODE_READ,
                          SCOPE_DEPLOYMENT_GROUP, SCOPE_GRAPH_READ, SCOPE_IDENTITY_READ,
-                         SCOPE_PROJECT_READ, SCOPE_RELEASE_READ, UNAUTHORIZED_MESSAGE,
-                         AdoError, seg)
+                         SCOPE_PROJECT_READ, SCOPE_RELEASE_READ, SCOPE_VARIABLE_GROUPS_READ,
+                         UNAUTHORIZED_MESSAGE, AdoError, seg)
 
 # Git Repositories security namespace and its CreateRepository bit. Verified against
 # learn.microsoft.com: namespace-reference (id, token format) and the REST 7.1
@@ -85,6 +85,9 @@ def whoami(ado: Any, settings: Any) -> Dict[str, Any]:
     project_id = (proj or {}).get("id") if isinstance(proj, dict) else None
     scopes["deployment_groups"], _ = _probe(lambda: ado.get_json(
         f"{ado.core}/distributedtask/deploymentgroups", {"$top": 1}))
+    # The batch sheet's VariableGroups tab reads variable groups by id (Variable Groups (Read)).
+    scopes["variable_groups"], _ = _probe(lambda: ado.get_json(
+        f"{ado.core}/distributedtask/variablegroups", {"$top": 1}))
 
     # permission evaluation (read-only POST): can the caller create repositories?
     if project_id:
@@ -131,6 +134,7 @@ PROBE_SCOPES: Dict[str, str] = {
     "identity": SCOPE_IDENTITY_READ,
     "project": SCOPE_PROJECT_READ,
     "deployment_groups": SCOPE_DEPLOYMENT_GROUP,
+    "variable_groups": SCOPE_VARIABLE_GROUPS_READ,
 }
 SETUP_HINT = "see /phr-devops:setup"
 

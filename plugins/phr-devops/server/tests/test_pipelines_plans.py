@@ -141,7 +141,7 @@ def _template_def():
 @pytest.fixture
 def settings(tmp_path):
     return Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC",
-                    home=tmp_path / "home", write_targets=("PHR-ZZTEST",))
+                    home=tmp_path / "home")
 
 
 def _apply(plan, settings, ado):
@@ -218,7 +218,8 @@ def test_applied_steps_planned_while_pending_do_not_say_pending(settings):
     assert all("pending" not in r.detail for r in results), [r.detail for r in results]
 
 
-def test_apply_with_repo_missing_fails_before_writing_the_definition(settings):
+def test_apply_with_repo_missing_fails_before_writing_the_definition(settings, monkeypatch):
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", lambda s: None)   # apply re-checks pending
     ado = FakeAdo(with_client_repo=False)
     plan, _ = plans.plan_ci_create(ado, settings, "PHR-ZZTEST")
     results = _apply(plan, settings, ado)
@@ -329,29 +330,22 @@ def test_template_repo_mismatch_and_no_yaml_fail_closed(settings):
 
 
 # ------------------------------------------------------------------ guard
-def test_plan_refuses_non_allowed_target_and_template(settings):
+def test_plan_refuses_template(settings):
     ado = FakeAdo()
-    with pytest.raises(ValueError, match="write guard"):
-        plans.plan_ci_create(ado, settings, "RIL")
     with pytest.raises(ValueError, match="write guard"):
         plans.plan_ci_create(ado, settings, "ABC")
 
 
-def test_registry_guard_refuses_non_allowed_target_and_template(settings, tmp_path):
+def test_registry_guard_refuses_template_targets(settings, tmp_path):
     ado = FakeAdo()
     plan, _ = plans.plan_ci_create(ado, settings, "ZZTEST")
-    narrow = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC",
-                      home=settings.home, write_targets=("PHR-OTHER",))
-    results = _apply(plan, narrow, ado)
-    assert results[0].status == "failed" and "write guard" in results[0].detail
-    assert ado.writes() == []
     # A hand-edited plan that targets the template itself.
     steps = []
     for s in plan.steps:
         p = {**s.params, "target": "PHR-ABC", "client": "PHR-ABC"}
         steps.append(type(s)(s.id, s.kind, "PHR-ABC", s.summary, s.permission, p))
     wide = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC",
-                    home=settings.home, write_targets=("PHR-ZZTEST", "PHR-ABC"))
+                    home=settings.home)
     results = _apply(new_plan("t", steps), wide, ado)
     assert results[0].status == "failed" and "write guard" in results[0].detail
     assert ado.writes() == []
@@ -373,7 +367,7 @@ def test_changed_settings_fail_closed(settings):
     ado = FakeAdo()
     plan, _ = plans.plan_ci_create(ado, settings, "ZZTEST")
     other = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-XYZ",
-                     home=settings.home, write_targets=("PHR-ZZTEST",))
+                     home=settings.home)
     results = _apply(plan, other, ado)
     assert results[0].status == "failed" and "different target" in results[0].detail
 
@@ -391,15 +385,15 @@ def test_no_secret_values_in_plan_files_or_output(settings):
 
 
 # ---------------------------------------------------------------- fix round 1
-def _client_settings(settings, *targets):
+def _client_settings(settings):
     return Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC",
-                    home=settings.home, write_targets=targets)
+                    home=settings.home)
 
 
 @pytest.mark.parametrize("code", ["ABC-UK", "ABCD"])
 def test_client_code_starting_with_the_template_code_plans_and_applies(settings, code):
     name = f"PHR-{code}"
-    s = _client_settings(settings, name)
+    s = _client_settings(settings)
     ado = FakeAdo(with_client_repo=False)
     ado.add_repo(name, f"repo-{code}")
     plan, _ = plans.plan_ci_create(ado, s, code)
@@ -538,3 +532,15 @@ def test_existing_definition_on_wrong_repo_is_refused(settings):
     with pytest.raises(ValueError, match="builds repository 'PHR-ABC'"):
         plans.plan_ci_create(ado, settings, "ZZTEST")
     assert ado.writes() == []
+
+
+def test_collect_ci_create_states_and_unchanged(settings):
+    ado = FakeAdo()
+    s = plans.collect_ci_create(ado, settings, "zztest", first_id=5)
+    assert [st.id for st in s.steps] == ["5", "6", "7"] and ado.writes() == []
+    assert s.states["5"] == "would_change" and s.states["6"] == "would_change"
+    assert s.states["7"].startswith("pending: needs CI definition PHR-ZZTEST")
+    assert any("Pwd" in w and "EMPTY" in w for w in s.warnings)
+    _apply(new_plan("t", s.steps), settings, ado)
+    again = plans.collect_ci_create(ado, settings, "zztest")
+    assert again.steps == [] and again.unchanged and again.states == {}

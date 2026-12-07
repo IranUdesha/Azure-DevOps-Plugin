@@ -24,15 +24,25 @@ INSTRUCTIONS = (
     "*_plan_* tools change nothing: a plan tool only reads Azure DevOps and saves a plan. "
     "apply is the only tool that changes PRODUCTION: show the plan to the user first and "
     "call apply only after the user explicitly approves that plan id in the conversation, "
-    "with confirm repeating the plan id. confirm must come from the user typing the plan id "
-    "in the conversation; never fill it in on your own. Secrets are never accepted as values: give secret "
+    "with confirm in the form \"<plan id> <n>\" (the plan id and the number of clients it "
+    "changes). confirm must come from the user typing it in the conversation; never fill it "
+    "in on your own. apply also takes a batch id (B...), confirmed with \"<batch id> <count>\" (the "
+    "batch id and the number of clients it changes); a batch of more than PHR_MCP_BATCH_MAX clients "
+    "is refused here: relay the phr-devops apply command it returns for the user to run in their own "
+    "terminal, where they type the confirmation at the prompt. Never run phr-devops apply yourself. "
+    "Secrets are never accepted as values: give secret "
     "names only; their values are set in Azure DevOps. Clients may be named RIL, ril or PHR-RIL. "
     "The release template (PHR_RELEASE_TEMPLATE) and the repo template (PHR_REPO_TEMPLATE) "
     "are copied from and never written. "
     "Plan tools: release_plan_create, release_plan_sync, release_plan_update, "
     "release_plan_rollback, repo_plan_create, group_plan_create, permissions_plan_apply, "
     "ci_plan_create, policy_plan_apply and access_plan_apply. Every plan tool is safe: it only reads and saves a "
-    "plan. To onboard a client, plan and apply in this order, one plan at a time: "
+    "plan. release_plan_sync with a list of clients returns a batch. Batch tools, all safe (they only read and "
+    "save): batch_sheet_template (writes a blank local .xlsx), batch_plan_from_sheet, batch_show, "
+    "batch_plan_replace, batch_plan_sync_all (every client, one batch per chunk) and batch_plan_rollback. "
+    "Show each batch to the user and ask them to type \"<batch id> <count>\". To onboard or change ONE client, prefer client_plan_onboard (a new client, everything in one plan) "
+    "or client_plan_change (an existing client's release); both are safe plan tools. The step-by-step way: "
+    "plan and apply in this order, one plan at a time: "
     "repo_plan_create -> group_plan_create -> permissions_plan_apply -> ci_plan_create -> "
     "policy_plan_apply -> release_plan_create -> access_plan_apply. The repo, CI pipeline, branch policies, groups "
     "and permissions are copied from the repo template; groups are created EMPTY (members are "
@@ -56,6 +66,8 @@ TOOLSET_MODULES: List[str] = [
     "phr_devops.toolsets.policies.tools",
     "phr_devops.toolsets.security.tools",
     "phr_devops.toolsets.onboarding.tools",
+    "phr_devops.toolsets.clients.tools",
+    "phr_devops.toolsets.batch.tools",
 ]
 
 

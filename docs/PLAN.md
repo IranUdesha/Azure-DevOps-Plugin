@@ -304,13 +304,21 @@ Done when: `PHR-ZZTEST`, created from v2, deploys end to end with values from Ap
 
 Done when: each tool creates on its first run and changes nothing on a second run.
 
-### Phase 6 · Onboarding and skills
+### Phase 6 · Client plans, bulk onboarding and skills (ADR-0020)
 
-- [ ] `client_plan_onboard`: every plan in order (repo → groups → permissions → CI → policies → release → access; CI before policies, ADR-0018; access last, ADR-0019)
-- [ ] Skills `client-onboard`, `client-inspect`, `release-sync`, `release-update`, each starting with the Claude Code check
-- [ ] Prompt mapping: required fields, derivation rules, validation, and the mapping shown in the plan
+Design: `docs/superpowers/specs/2026-12-07-phase-6-bulk-onboarding-design.md`.
 
-Done when: one prompt onboards a complete test client.
+- [x] Write rule: the approved client list replaces `PHR_WRITE_TARGETS`; every apply needs the typed id and client count (ADR-0020) (code-complete; live check pending)
+- [x] `client_plan_onboard`: every plan in order (repo → groups → permissions → CI → policies → release → access; CI before policies, ADR-0018; access last, ADR-0019) (code-complete; live check pending)
+- [x] `client_plan_change`: sync and/or values in one release step, with the sync-loss check (code-complete; live check pending)
+- [x] Spreadsheet: `batch_sheet_template`, reader and checks for `Clients`, `Variables`, `Approvals`, `VariableGroups` (code-complete; live check pending)
+- [x] Batches: `batch_plan_from_sheet`, `batch_show`, `batch_plan_replace`; `release_plan_sync` for a list of clients makes a batch; `batch_plan_sync_all` for every client, with a canary first batch (code-complete; live check pending)
+- [x] Parallel batch apply (`PHR_APPLY_WORKERS`), resume, the MCP size limit (`PHR_MCP_BATCH_MAX`) with the CLI route, and `batch_plan_rollback` (code-complete; live check pending)
+- [x] Skills `bulk-change`, `client-onboard`, `client-change`, `client-inspect` and the updated `setup`, each starting with `check_connection`; the sheet and the skills are the prompt mapping (required fields, checks, review before apply) (code-complete; live check pending)
+- [x] README, `CLAUDE.md` and plugin 0.8.0
+- [ ] Live check on throwaway clients (README, "Live check for Phase 6"), then a first real round of 1–2 clients
+
+Done when: one sheet onboards two throwaway test clients, a second sheet changes them, a failed client resumes, and a batch rollback restores the release definitions.
 
 ### Phase 7 · Hybrid privileged route
 

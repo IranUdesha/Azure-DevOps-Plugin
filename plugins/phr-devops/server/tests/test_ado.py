@@ -260,9 +260,9 @@ def test_post_and_patch_are_sent_once_even_on_5xx(name, method):
 def test_put_json_is_retried_and_returns_json(monkeypatch):
     monkeypatch.setattr("phr_devops.core.ado.time.sleep", lambda s: None)
     c = client([FakeResponse(status=503, headers={"Retry-After": "0"}), FakeResponse(body={"id": 1})])
-    assert c.put_json("https://x/w", {"a": 1}, {"path": "\F"}) == {"id": 1}
+    assert c.put_json("https://x/w", {"a": 1}, {"path": r"\F"}) == {"id": 1}
     assert [k["method"] for k in c.s.calls] == ["PUT", "PUT"]
-    assert c.s.calls[0]["params"] == {"path": "\F", "api-version": "7.1"}
+    assert c.s.calls[0]["params"] == {"path": r"\F", "api-version": "7.1"}
 
 
 def test_write_409_raises_revision_conflict():

@@ -24,8 +24,8 @@ def register(mcp: MCPServer) -> None:
         """Plan the client CI build pipeline PHR-<CODE>, cloned from the repo template's CI pipeline (PRODUCTION). This tool changes nothing.
 
         Onboarding step 4 of 7 (order: repo -> groups -> permissions -> CI -> policies -> release -> access).
-        ``client`` is a code (RIL) or name (PHR-RIL); it must be in PHR_WRITE_TARGETS and
-        is never the repo template. Copied from the CI pipeline of the repo template (the
+        ``client`` is a code (RIL) or name (PHR-RIL); it is
+        never the repo template. Copied from the CI pipeline of the repo template (the
         PHR_REPO_TEMPLATE setting, e.g. PHR-ABC): YAML path, agent pool, triggers, tags and
         variables, renamed to the client, in the client's own build folder (named after the client), building the client repo.
         Never copied: ids, the template's repo, members and secret values (secret variables
@@ -34,7 +34,7 @@ def register(mcp: MCPServer) -> None:
         check out PHR-Pipelines. Steps that need the client repo or definition are
         ``pending`` until the repo plan is applied. Saves a plan and returns its id, the
         steps, the steps already done (``unchanged_steps``), warnings and the next step.
-        Only ``apply(plan_id, confirm)`` writes, after the user types the plan id.
+        Only ``apply(plan_id, confirm)`` writes, after the user types the plan id and the number of clients.
         """
         s = get_settings()
         return with_next(cap_lists(run_tool(lambda: plans.plan_ci_create(get_ado(s), s, client)[1])))

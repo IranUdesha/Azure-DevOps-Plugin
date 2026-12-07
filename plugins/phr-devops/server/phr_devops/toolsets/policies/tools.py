@@ -28,8 +28,8 @@ def register(mcp: MCPServer) -> None:
         """Plan the client repo's main-branch policies, copied from the repo template's (PRODUCTION). This tool changes nothing.
 
         Onboarding step 5 of 7 (order: repo -> groups -> permissions -> CI -> policies -> release -> access).
-        ``client`` is a code (RIL) or name (PHR-RIL); it must be in PHR_WRITE_TARGETS and
-        is never the repo template. Copied from the repo template (the PHR_REPO_TEMPLATE
+        ``client`` is a code (RIL) or name (PHR-RIL); it is
+        never the repo template. Copied from the repo template (the PHR_REPO_TEMPLATE
         setting, e.g. PHR-ABC): every branch policy on its main branch (reviewers, build
         validation, comment and work-item rules ...), remapped to the client repo, the
         client CI pipeline and the client's own groups; shared groups and users are kept
@@ -39,7 +39,7 @@ def register(mcp: MCPServer) -> None:
         never removed. Steps that need the client repo, CI pipeline or groups are
         ``pending`` until those plans are applied. Saves a plan and returns its id, the
         steps, warnings and the next step. Only ``apply(plan_id, confirm)`` writes, after
-        the user types the plan id.
+        the user types the plan id and the number of clients.
         """
         s = get_settings()
         return with_next(cap_lists(run_tool(lambda: plans.plan_policy_apply(get_ado(s), s, client)[1])))

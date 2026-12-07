@@ -202,7 +202,7 @@ class FakeAdo:
 @pytest.fixture
 def settings(tmp_path):
     return Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC",
-                    home=tmp_path / "home", write_targets=("PHR-ZZTEST",))
+                    home=tmp_path / "home")
 
 
 def apply(ado, settings, plan_id):
@@ -398,7 +398,8 @@ def test_new_template_policy_makes_plan_stale(settings):
     assert "template changed" in results[0]["detail"] and ado.writes == []
 
 
-def test_apply_with_dependency_still_missing_fails_without_writing(settings):
+def test_apply_with_dependency_still_missing_fails_without_writing(settings, monkeypatch):
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", lambda s: None)   # apply re-checks pending
     ado = FakeAdo()
     plan, _ = plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
     results = apply(ado, settings, plan.id)
@@ -444,14 +445,14 @@ def test_changed_settings_fail_closed(settings):
     ado.add_all()
     plan, _ = plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
     other = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-XYZ",
-                     home=settings.home, write_targets=("PHR-ZZTEST",))
+                     home=settings.home)
     results = apply(ado, other, plan.id)
     assert results[0]["status"] == "failed" and "different target" in results[0]["detail"]
     assert ado.writes == []
 
 
 # -------------------------------------------------------------------- guard
-@pytest.mark.parametrize("client, why", [("RIL", "not in PHR_WRITE_TARGETS"), ("ABC", "template")])
+@pytest.mark.parametrize("client, why", [("ABC", "template")])
 def test_plan_refuses_guarded_targets(settings, client, why):
     ado = FakeAdo()
     with pytest.raises(ValueError, match=why):
@@ -459,7 +460,7 @@ def test_plan_refuses_guarded_targets(settings, client, why):
     assert ado.writes == []
 
 
-@pytest.mark.parametrize("target", ["PHR-RIL", "PHR-ABC"])
+@pytest.mark.parametrize("target", ["PHR-ABC"])
 def test_registry_guard_refuses_at_apply(settings, tmp_path, target):
     ado = FakeAdo()
     ado.add_all()
@@ -469,7 +470,7 @@ def test_registry_guard_refuses_at_apply(settings, tmp_path, target):
         p = {**s.params, "target": target, "client": target, "repo_name": target}
         forged.append(Step(s.id, s.kind, target, s.summary, s.permission, p))
     loose = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC",
-                     home=settings.home, write_targets=("PHR-ZZTEST", "PHR-ABC"))
+                     home=settings.home)
     results = execute(new_plan("forged", forged), reg(loose), ado, apply=True,
                       audit_dir=tmp_path / "audit")
     assert results[0].status == "failed" and "write guard" in results[0].detail
@@ -693,3 +694,36 @@ def test_extras_exclude_enterprise_and_cross_repo_policies(settings):
     assert plan.steps == [] and res["warnings"].get("PHR-ZZTEST") is not None
     w = " | ".join(res["warnings"]["PHR-ZZTEST"])
     assert "997" not in w and "998" not in w
+
+
+def test_collect_policy_apply_states_and_unchanged(settings):
+    ado = FakeAdo()
+    s = plans.collect_policy_apply(ado, settings, "zztest", first_id=5)
+    assert [st.id for st in s.steps] == [str(5 + i) for i in range(5)]
+    assert set(s.states) == {st.id for st in s.steps}
+    assert all(v.startswith("pending: needs repo PHR-ZZTEST") for v in s.states.values())
+    ado.add_all()
+    s = plans.collect_policy_apply(ado, settings, "zztest", first_id=5)
+    assert [st.id for st in s.steps] == [str(5 + i) for i in range(len(s.steps))] and s.steps
+    assert set(s.states.values()) == {"would_change"}
+    execute(new_plan("t", s.steps), reg(settings), ado, apply=True, audit_dir=settings.audit_dir)
+    again = plans.collect_policy_apply(ado, settings, "zztest")
+    assert again.steps == [] and again.unchanged and again.states == {}
+
+
+def test_collect_policy_apply_raises_on_unplannable_policy(settings):
+    ado = FakeAdo()
+    ado.add_all()
+    ado.builds[20]["name"] = "PHR-ABC-Lint"
+    ado.identities["g-shared"]["providerDisplayName"] = r"[p]\PHR-ABC-UK Approvers"
+    with pytest.raises(ValueError, match=r"Required reviewers \(template policy 4\).*not the template's"):
+        plans.collect_policy_apply(ado, settings, "zztest")
+
+
+def test_collect_policy_apply_warns_about_skipped_template_policies(settings):
+    ado = FakeAdo()
+    ado.add_all()
+    s = plans.collect_policy_apply(ado, settings, "zztest")
+    w = " | ".join(s.warnings)
+    assert "not copied: deleted" in w and "not copied: enterprise-managed" in w
+    assert "not copied: inherited" in w and "Release Approvers" in w

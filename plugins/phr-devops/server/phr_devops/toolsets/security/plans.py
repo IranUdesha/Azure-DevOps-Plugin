@@ -60,13 +60,14 @@ from ...core.ado import (GRAPH_API_VERSION, READBACK_ATTEMPTS, AdoError, Revisio
 from ...core.guard import TARGET_PARAM, guard_not_template, guard_step, guard_target
 from ...core.naming import (client_code, client_name, is_template_token, mentions_template,
                            swap_template)
-from ...core.plans import Pending, Plan, PlanStore, Step, new_plan, pending_note
+from ...core.plans import Pending, Plan, PlanStore, Step, StepSet, new_plan, pending_note
 from ...core.redact import scrub
 from ...core.settings import Settings
 
 __all__ = ["KINDS", "GIT_NAMESPACE", "PERMISSION_BITS", "bit_names",
-           "plan_group_create", "steps_group_create",
-           "plan_permissions_apply", "steps_permissions_apply",
+           "plan_group_create", "steps_group_create", "collect_group_create",
+           "plan_permissions_apply", "steps_permissions_apply", "collect_permissions_apply",
+           "collect_from_info",
            "GroupEnsurer", "RepoPermissionsEnsurer", "registry"]
 
 KINDS: Tuple[str, ...] = ("ensure_group", "ensure_repo_permissions")
@@ -311,6 +312,26 @@ def _finish(settings: Settings, title: str, steps: List[Step], name: str, info: 
     return plan, result
 
 
+def collect_from_info(steps: List[Step], info: Dict[str, Any], first_id: int) -> StepSet:
+    """A ``StepSet`` from a ``_*_steps`` builder's result: steps whose plan-time state is
+    ``unchanged`` are left out (their detail in ``unchanged``), the rest are renumbered from
+    ``first_id`` and keep ``pending: ...`` / ``blocked: ...`` as their state, any other
+    state becoming ``would_change``. Used by this module and ``access``."""
+    extra = info.get("extra") or {}
+    out = StepSet([], [scrub(w) for w in info.get("warnings") or []],
+                  unchanged=[scrub(u) for u in info.get("unchanged") or []])
+    for s in steps:
+        state = str((extra.get(s.id) or {}).get("state") or "")
+        if not state:
+            raise ValueError(f"{s.target}: step {s.kind} has no plan-time state; refusing to guess")
+        if state == "unchanged":
+            continue
+        s.id = str(first_id + len(out.steps))
+        out.states[s.id] = state if state.startswith(("pending:", "blocked:")) else "would_change"
+        out.steps.append(s)
+    return out
+
+
 def _build(fn: Any, ado: Any, settings: Settings, name: str, first_id: int) -> Tuple[List[Step], Dict[str, Any]]:
     """Run a step builder; every failure becomes a ValueError with a scrubbed message
     (the same for ``plan_*`` and ``steps_*``)."""
@@ -376,6 +397,15 @@ def steps_group_create(ado: Any, settings: Settings, client: str, *, first_id: i
     name = client_name(client)
     _guard_or_value_error(settings, name)
     return _build(_group_steps, ado, settings, name, first_id)[0]
+
+
+def collect_group_create(ado: Any, settings: Settings, client: str, *, first_id: int = 1) -> StepSet:
+    """The ``ensure_group`` steps still to do for ``client`` (groups that exist are left out,
+    named in ``unchanged``), each ``would_change``, ids from ``first_id``. Reads only."""
+    name = client_name(client)
+    _guard_or_value_error(settings, name)
+    steps, info = _build(_group_steps, ado, settings, name, first_id)
+    return collect_from_info(steps, info, first_id)
 
 
 def plan_group_create(ado: Any, settings: Settings, client: str) -> Tuple[Plan, Dict[str, Any]]:
@@ -684,6 +714,16 @@ def steps_permissions_apply(ado: Any, settings: Settings, client: str, *, first_
     name = client_name(client)
     _guard_or_value_error(settings, name)
     return _build(_perm_steps, ado, settings, name, first_id)[0]
+
+
+def collect_permissions_apply(ado: Any, settings: Settings, client: str, *, first_id: int = 1) -> StepSet:
+    """The ``ensure_repo_permissions`` step when it still has something to do. State:
+    ``would_change``, ``pending: needs ...`` (groups or repo not created yet) or the
+    plan-time ``blocked: ...`` text; matching permissions are left out (``unchanged``)."""
+    name = client_name(client)
+    _guard_or_value_error(settings, name)
+    steps, info = _build(_perm_steps, ado, settings, name, first_id)
+    return collect_from_info(steps, info, first_id)
 
 
 def plan_permissions_apply(ado: Any, settings: Settings, client: str) -> Tuple[Plan, Dict[str, Any]]:

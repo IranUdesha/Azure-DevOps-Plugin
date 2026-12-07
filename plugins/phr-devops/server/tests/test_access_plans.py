@@ -5,7 +5,7 @@ import json
 import pytest
 
 from phr_devops.core.ado import AdoError
-from phr_devops.core.plans import execute
+from phr_devops.core.plans import execute, new_plan
 from phr_devops.core.settings import Settings
 from phr_devops.toolsets import registry as combined
 from phr_devops.toolsets.security import access
@@ -94,7 +94,7 @@ class FakeAdo(SecurityFakeAdo):
 @pytest.fixture
 def settings(tmp_path):
     return Settings(org="o", project="Proj", release_template="PHR-ABC", repo_template="PHR-ABC",
-                    home=tmp_path / "home", write_targets=("PHR-ZZTEST", "PHR-ABC"))
+                    home=tmp_path / "home")
 
 
 @pytest.fixture
@@ -171,7 +171,8 @@ def test_explicit_deny_is_never_overridden(ado, settings):
     assert ado.entry(RNS, REL_TOKEN, "PHR-ZZTEST Developers") == {"allow": 0, "deny": 16}
 
 
-def test_pending_until_ci_and_release_exist(settings):
+def test_pending_until_ci_and_release_exist(settings, monkeypatch):
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", lambda s: None)   # apply re-checks pending
     ado = FakeAdo(client=False)
     ado.add_client(ci=False, release=False)
     plan, res = access.plan_access_apply(ado, settings, "zztest")
@@ -235,11 +236,12 @@ def test_template_without_explicit_entries_warns_live_check(ado, settings):
     assert any("LIVE CHECK" in w and "CI pipeline" in w for w in res["warnings"]["PHR-ZZTEST"])
 
 
-def test_write_guard_refuses_non_target_and_template(ado, settings):
+def test_write_guard_refuses_template_targets(ado, settings):
     plan, _ = access.plan_access_apply(ado, settings, "zztest")
-    narrow = Settings(org="o", project="Proj", release_template="PHR-ABC", repo_template="PHR-ABC",
-                      home=settings.home, write_targets=("PHR-OTHER",))
-    assert "write guard" in run(plan, narrow, ado, apply=True)[0].detail
+    # the client is a template in the settings used at apply
+    as_template = Settings(org="o", project="Proj", release_template="PHR-ABC", repo_template="PHR-ZZTEST",
+                           home=settings.home)
+    assert "write guard" in run(plan, as_template, ado, apply=True)[0].detail
     for s in plan.steps:
         s.target = s.params["target"] = s.params["client"] = "PHR-ABC"
     assert "never a write target" in run(plan, settings, ado, apply=True)[0].detail
@@ -259,7 +261,7 @@ def test_release_resolving_to_the_template_is_refused(ado, settings):
 def test_plan_for_other_release_template_refused(ado, settings):
     plan, _ = access.plan_access_apply(ado, settings, "zztest")
     other = Settings(org="o", project="Proj", release_template="PHR-XYZ", repo_template="PHR-ABC",
-                     home=settings.home, write_targets=("PHR-ZZTEST",))
+                     home=settings.home)
     results = execute(plan, combined.build_registry(other), ado, apply=True, audit_dir=other.audit_dir,
                       continue_on_error=True)
     assert results[2].status == "failed" and "different target" in results[2].detail
@@ -316,3 +318,24 @@ def test_backslash_template_token_refuses(ado, settings):
     ado.ns_acls[BNS] = {f"{PID}\\PHR-ABC\\10": {ado.ace("PHR-ABC Developers"): {"allow": 1, "deny": 0}}}
     with pytest.raises(ValueError, match="token form is unknown"):
         access.plan_access_apply(ado, settings, "zztest")
+
+
+def test_collect_access_apply_states_and_unchanged(ado, settings):
+    s = access.collect_access_apply(ado, settings, "zztest", first_id=5)
+    assert [st.id for st in s.steps] == ["5", "6", "7"]
+    assert set(s.states) == {"5", "6", "7"}
+    assert all(v == "would_change" for v in s.states.values())
+    run(new_plan("t", s.steps), settings, ado, apply=True)
+    again = access.collect_access_apply(ado, settings, "zztest")
+    assert again.steps == [] and again.unchanged and again.states == {}
+
+
+def test_collect_access_apply_keeps_blocked_and_pending(ado, settings):
+    ado.ns_acls[RNS][REL_TOKEN] = {ado.ace("PHR-ZZTEST Developers"): {"allow": 0, "deny": 16}}
+    s = access.collect_access_apply(ado, settings, "zztest")
+    assert s.states["3"] == "blocked: PHR-ZZTEST Developers: ViewReleases explicitly denied"
+    assert s.states["1"] == "would_change"
+    pend = FakeAdo(client=False)
+    s = access.collect_access_apply(pend, settings, "zztest", first_id=2)
+    assert set(s.states) == {"2", "3", "4"}
+    assert all(v.startswith("pending: needs group PHR-ZZTEST Approvers") for v in s.states.values())

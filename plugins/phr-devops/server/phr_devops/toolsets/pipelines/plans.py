@@ -56,14 +56,14 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from ...core.ado import PIPELINE_PERMISSIONS_API_VERSION, AdoError, seg
 from ...core.guard import TARGET_PARAM, guard_not_template, guard_step, guard_target
 from ...core.naming import client_code, client_name, is_template_token, mentions_template, swap_template
-from ...core.plans import Pending, Plan, PlanStore, Step, new_plan, pending_note
+from ...core.plans import Pending, Plan, PlanStore, Step, StepSet, new_plan, pending_note
 from ...core.redact import scrub
 from ...core.settings import Settings
 from .service import PIPELINES_REPO, _authorized_for_pipelines_repo
 
 __all__ = ["KINDS", "FOLDER", "DEFINITION", "REPO_PERMISSION", "REQUIRED_PARAMS", "READ_ONLY_FIELDS",
            "FOLDERS_API_VERSION", "TEMPLATE_CHANGED", "render_hash", "steps_ci_create",
-           "plan_ci_create", "CiEnsurer", "registry"]
+           "collect_ci_create", "plan_ci_create", "CiEnsurer", "registry"]
 
 KINDS: Tuple[str, ...] = ("ensure_build_folder", "ensure_ci_definition", "ensure_pipelines_repo_permission")
 FOLDER, DEFINITION, REPO_PERMISSION = KINDS
@@ -469,6 +469,34 @@ def steps_ci_create(ado: Any, settings: Settings, client: str) -> List[Step]:
     "1".."3", whatever exists already (``check`` decides at run time). For Phase 6
     composition. Reads only; ValueError for the write guard or an unusable template."""
     return _build(ado, settings, client)[0]
+
+
+def collect_ci_create(ado: Any, settings: Settings, client: str, *, first_id: int = 1) -> StepSet:
+    """The CI steps still to do for ``client``, decided by ``CiEnsurer.check`` like
+    ``plan_ci_create``: done steps are left out (detail in ``unchanged``), a step whose
+    dependency is not there yet is kept as ``pending: needs ...`` (and carries the pending
+    note in its summary), the rest are ``would_change``. Ids start at ``first_id``."""
+    steps, r = _build(ado, settings, client)
+    ensurer = CiEnsurer(settings)
+    out = StepSet([], list(r.warnings))
+    for s in steps:
+        detail = ensurer.check(s, ado)
+        state = "would_change"
+        summary = s.summary
+        if isinstance(detail, Pending):
+            summary = _summary(s.summary + pending_note(detail))
+            state = str(detail) if str(detail).startswith("pending:") else f"pending: {detail}"
+        elif detail:
+            text = detail if isinstance(detail, str) else "unchanged"
+            out.unchanged.append(scrub(text))
+            if s.kind == DEFINITION and "differs from the template" in text:
+                out.warnings.append(text)
+            continue
+        sid = str(first_id + len(out.steps))
+        out.states[sid] = state
+        out.steps.append(Step(sid, s.kind, s.target, summary, s.permission, s.params))
+    out.warnings = [scrub(w) for w in out.warnings]
+    return out
 
 
 def plan_ci_create(ado: Any, settings: Settings, client: str) -> Tuple[Plan, Dict[str, Any]]:

@@ -24,8 +24,8 @@ def register(mcp: MCPServer) -> None:
         """Plan the client Git repository PHR-<CODE>, copied from the repo template (PRODUCTION). This tool changes nothing.
 
         Onboarding step 1 of 7 (order: repo -> groups -> permissions -> CI -> policies -> release -> access).
-        ``client`` is a code (RIL) or name (PHR-RIL); it must be in PHR_WRITE_TARGETS and
-        is never the repo template. Copied from the repo template (the PHR_REPO_TEMPLATE
+        ``client`` is a code (RIL) or name (PHR-RIL); it is
+        never the repo template. Copied from the repo template (the PHR_REPO_TEMPLATE
         setting, e.g. PHR-ABC): its default branch, as-is, in ONE fresh initial commit
         (no history). Nothing is rewritten: ``files_mentioning_template`` lists the files
         whose path or text mentions the template code, for the user to review. Files are
@@ -35,7 +35,7 @@ def register(mcp: MCPServer) -> None:
         create the repo if missing, then seed it only if it has no refs; a repo that
         already has commits is left alone (``unchanged``). Saves a plan and returns its
         id, one summary and state per step, warnings and the next step. Only
-        ``apply(plan_id, confirm)`` writes, after the user types the plan id.
+        ``apply(plan_id, confirm)`` writes, after the user types the plan id and the number of clients.
         """
         s = get_settings()
         return with_next(cap_lists(run_tool(lambda: plans.plan_repo_create(get_ado(s), s, client)[1])))

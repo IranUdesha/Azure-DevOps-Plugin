@@ -4,7 +4,7 @@ import json
 import pytest
 
 from phr_devops.core.ado import AdoError, RevisionConflict
-from phr_devops.core.plans import PlanStore, execute
+from phr_devops.core.plans import PlanStore, execute, new_plan
 from phr_devops.core.settings import Settings
 from phr_devops.toolsets import registry as combined
 from phr_devops.toolsets.security import plans
@@ -147,7 +147,7 @@ class FakeAdo:
 @pytest.fixture
 def settings(tmp_path):
     return Settings(org="o", project="Proj", release_template="PHR-ABC", repo_template="PHR-ABC",
-                    home=tmp_path / "home", write_targets=("PHR-ZZTEST", "PHR-ABC"))
+                    home=tmp_path / "home")
 
 
 @pytest.fixture
@@ -241,7 +241,7 @@ def test_group_409_found_on_reread_fails_not_changed(ado, settings):
     ado.add_group("PHR-ZZTEST Approvers", "Approvers for PHR-ZZTEST releases")
     plans._project_groups = hide_once
     try:
-        with pytest.raises(ValueError, match="already exists \(created concurrently"):
+        with pytest.raises(ValueError, match=r"already exists \(created concurrently"):
             ens.apply(step, ado)
     finally:
         plans._project_groups = real
@@ -285,7 +285,7 @@ def test_no_template_groups_gives_empty_plan(ado, settings):
 
 
 # --------------------------------------------------------------- write guard
-@pytest.mark.parametrize("client, why", [("ril", "not in PHR_WRITE_TARGETS"), ("PHR-ABC", "template")])
+@pytest.mark.parametrize("client, why", [("PHR-ABC", "template")])
 def test_plan_builders_refuse_guarded_targets(ado, settings, client, why):
     for builder in (plans.plan_group_create, plans.plan_permissions_apply,
                     plans.steps_group_create, plans.steps_permissions_apply):
@@ -296,9 +296,9 @@ def test_plan_builders_refuse_guarded_targets(ado, settings, client, why):
 
 def test_registry_guard_refuses_at_apply(ado, settings, tmp_path):
     plan, _ = plans.plan_group_create(ado, settings, "zztest")
-    narrow = Settings(org="o", project="Proj", release_template="PHR-ABC", repo_template="PHR-ABC",
-                      home=settings.home, write_targets=("PHR-OTHER",))
-    results = run(plan, narrow, ado, apply=True)
+    as_template = Settings(org="o", project="Proj", release_template="PHR-ABC", repo_template="PHR-ZZTEST",
+                           home=settings.home)   # the client is a template at apply
+    results = run(plan, as_template, ado, apply=True)
     assert results[0].status == "failed" and "write guard" in results[0].detail
     assert ado.writes == []
 
@@ -315,13 +315,14 @@ def test_registry_guard_refuses_template_target(ado, settings):
 def test_plan_for_other_settings_refused(ado, settings):
     plan, _ = plans.plan_group_create(ado, settings, "zztest")
     other = Settings(org="o", project="Proj", release_template="PHR-ABC", repo_template="PHR-XYZ",
-                     home=settings.home, write_targets=("PHR-ZZTEST",))
+                     home=settings.home)
     results = run(plan, other, ado, apply=True)
     assert results[0].status == "failed" and "different target" in results[0].detail
 
 
 # --------------------------------------------------------------- permissions
-def test_permissions_plan_pending_without_repo_and_groups(ado, settings):
+def test_permissions_plan_pending_without_repo_and_groups(ado, settings, monkeypatch):
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", lambda s: None)   # apply re-checks pending
     plan, res = plans.plan_permissions_apply(ado, settings, "zztest")
     assert ado.writes == []
     (step,) = plan.steps
@@ -593,7 +594,7 @@ def test_existing_repo_missing_groups_baseline_catches_shared_deny(ado, settings
     p = plans.steps_permissions_apply(ado, settings, "zztest", first_id=len(g) + 1)
     base = {b["group"]: b for b in p[0].params["client_baseline"]}
     assert base["PHR-ZZTEST Approvers"] == {"group": "PHR-ZZTEST Approvers", "absent": True}
-    assert base["[Proj]\Readers"] == {"group": "[Proj]\Readers", "absent": True}
+    assert base[r"[Proj]\Readers"] == {"group": r"[Proj]\Readers", "absent": True}
     ado.client_acl()["aces"][ado.ace("Readers")] = {"allow": 0, "deny": 2}   # hand-made deny
     from phr_devops.core.plans import new_plan
     results = run(new_plan("onboard", g + p), settings, ado, apply=True)
@@ -658,3 +659,36 @@ def test_permissions_read_back_still_stale_says_write_was_accepted(ado, settings
     assert statuses(results) == ["failed"]
     assert "was accepted, but after 5 reads" in results[0].detail
     assert "create a new permissions plan to confirm" in results[0].detail
+
+
+def test_collect_group_create_states_and_unchanged(ado, settings):
+    s = plans.collect_group_create(ado, settings, "zztest", first_id=5)
+    assert [st.id for st in s.steps] == [str(5 + i) for i in range(len(s.steps))] and s.steps
+    assert set(s.states) == {st.id for st in s.steps}
+    assert set(s.states.values()) == {"would_change"}
+    run(new_plan("t", s.steps), settings, ado, apply=True)
+    again = plans.collect_group_create(ado, settings, "zztest")
+    assert again.steps == [] and again.unchanged and again.states == {}
+
+
+def test_collect_permissions_apply_states_and_unchanged(ado, settings):
+    ado.add_repo("PHR-ZZTEST")
+    g = plans.collect_group_create(ado, settings, "zztest")
+    s = plans.collect_permissions_apply(ado, settings, "zztest", first_id=7)
+    assert [st.id for st in s.steps] == ["7"]
+    assert s.states["7"].startswith("pending: needs")        # the groups do not exist yet
+    run(new_plan("t", g.steps + s.steps), settings, ado, apply=True)
+    now = plans.collect_permissions_apply(ado, settings, "zztest")
+    assert now.steps == [] and now.unchanged and now.states == {}
+
+
+def test_collect_from_info_refuses_a_missing_state(ado, settings):
+    from phr_devops.core.plans import Step
+    step = Step(id="1", kind="ensure_group", target="PHR-ZZTEST", summary="x", permission="p", params={})
+    with pytest.raises(ValueError, match="no plan-time state"):
+        plans.collect_from_info([step], {"extra": {}}, 1)
+
+
+def test_collect_group_create_warnings_are_scrubbed_strings(ado, settings):
+    s = plans.collect_group_create(ado, settings, "zztest")
+    assert isinstance(s.warnings, list) and all(isinstance(w, str) for w in s.warnings)

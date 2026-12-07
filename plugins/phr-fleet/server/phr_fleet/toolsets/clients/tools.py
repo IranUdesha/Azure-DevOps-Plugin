@@ -26,9 +26,10 @@ def register(mcp: MCPServer) -> None:
 
         The preferred way to onboard a single client. Order: repo -> CI -> release -> groups -> permissions -> policies -> access.
         Everything is copied from the repo template and the release template; what the client
-        already has is left out and listed in ``unchanged``, so a half-onboarded client plans
-        only what is missing. Refused when the client already has a release definition (use
-        client_plan_change). ``client`` is a code (RIL) or name (PHR-RIL), never a template.
+        already has is left out and listed in ``unchanged``, so a client whose onboarding
+        stopped before the release plans only what is missing. Refused when the client already
+        has a release definition (use client_plan_change; if its onboarding stopped after the
+        release step, apply the same plan id again or plan the rest with the per-area tools). ``client`` is a code (RIL) or name (PHR-RIL), never a template.
         ``deployment_group`` (name or id) is REQUIRED. ``variables`` maps name to a non-secret
         value; ``secrets`` is a list of variable NAMES only (never values; created EMPTY and set
         in Azure DevOps); ``approvals`` maps a stage to {pre, post, mode}. Steps that need an

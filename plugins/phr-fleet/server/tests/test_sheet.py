@@ -225,6 +225,7 @@ def test_live_checks(tmp_path, settings):
         by.setdefault((e.tab, e.row), []).append(e.message)
     assert len(by[("Clients", 2)]) == 1 and "no release" in by[("Clients", 2)][0].lower()   # chg
     assert len(by[("Clients", 3)]) == 1 and "use action change" in by[("Clients", 3)][0]    # has
+    assert "group_plan_create" in by[("Clients", 3)][0]   # a stopped onboarding: per-area tools
     assert len(by[("Clients", 4)]) == 1 and "DG-NO" in by[("Clients", 4)][0]                # unknown DG
     assert len(by[("Clients", 6)]) == 1 and "template" in by[("Clients", 6)][0]             # abc
     assert len(by[("Approvals", 2)]) == 1 and "nobody@x.com" in by[("Approvals", 2)][0]

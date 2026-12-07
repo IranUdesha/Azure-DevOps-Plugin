@@ -81,17 +81,21 @@ def test_onboard_composes_all_stages_in_order(settings, monkeypatch):
     assert PlanStore(settings.plans_dir).load(result["plan_id"]).states == plan.states
 
 
-
 def test_onboard_order_puts_groups_after_release():
     assert cp.ONBOARD_ORDER == ("repo", "ci", "release", "groups", "permissions", "policies", "access")
 
 
-def test_replan_after_groups_failure_starts_at_groups(settings, monkeypatch):
-    _patch_parts(monkeypatch, present=("repo", "ci", "release"))
-    plan, result = cp.plan_client_onboard(FakeAdo(), settings, {"client": "ZZTEST", "deployment_group": "dg"})
-    assert [s.kind for s in plan.steps] == ["ensure_group", "ensure_repo_permissions",
-                                            "ensure_branch_policy", "ensure_project_access"]
-    assert [s["id"] for s in result["steps"]] == ["1", "2", "3", "4"]
+def test_onboard_refusal_after_release_names_the_way_out(settings, monkeypatch):
+    # New order (ADR-0022): the release exists before groups, so a failure in groups,
+    # permissions, policies or access leaves a client that onboarding refuses.
+    calls = _patch_parts(monkeypatch)
+    with pytest.raises(ValueError) as e:
+        cp.plan_client_onboard(FakeAdo({"name": CLIENT}), settings, {"client": "ZZTEST", "deployment_group": "dg"})
+    msg = " ".join(str(e.value).split())
+    assert "apply the same onboarding plan id again" in msg
+    assert "group_plan_create, permissions_plan_apply, policy_plan_apply and access_plan_apply, in that order" in msg
+    assert calls == []
+
 
 def test_onboard_refused_when_release_exists(settings, monkeypatch):
     calls = _patch_parts(monkeypatch)

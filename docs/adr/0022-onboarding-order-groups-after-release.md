@@ -45,8 +45,12 @@ The pipeline and project permissions are the fixed read-only standard of ADR-001
 
 ## Consequences
 
-- If groups, permissions, policies or access fail, the client already has its repo, CI and release. A new plan for the client plans only what is missing, starting at the groups. Every step is an idempotent `ensure_*`, so re-running is safe.
-- Before, a failed groups step left only the repo.
+- If groups, permissions, policies or access fail, the client already has its repo, CI and release. Before, a failed groups step left only the repo.
+- `client_plan_onboard` (and a batch `onboard` row) still refuses a client that has a release definition, because that is how an existing client is recognised (Phase 6). So the way to finish such a client is:
+  - apply the same plan or batch id again (every step is an idempotent `ensure_*`, so finished steps come back unchanged);
+  - or, if that plan is out of date, plan the rest with `group_plan_create`, `permissions_plan_apply`, `policy_plan_apply` and `access_plan_apply`, in that order.
+
+  The refusal message, the server README and the `client-onboard` skill say so. Letting onboarding accept a client that already has a release is a separate decision.
 - Branch policies are now created after the client's release pipeline, so the client repo has no branch policies until late in the plan. Onboarding is one plan, applied in one run, so this window is short.
 - The step numbers in the tool descriptions and the server README change. Plugin version 0.9.1.
 - The permissions are unchanged: what ADR-0018 and ADR-0019 give is still all the groups get.

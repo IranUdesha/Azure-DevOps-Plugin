@@ -25,6 +25,7 @@ from ...core.ado import AdoClient, AdoError
 from ...core.naming import client_name
 from ...core.redact import SECRET_NAME_STRICT, looks_secret_value, scrub
 from ...core.settings import Settings
+from ..clients.plans import STOPPED_ONBOARDING
 from ..release.client_config import APPROVAL_MODES
 
 MAX_BYTES = 5 * 1024 * 1024
@@ -361,7 +362,8 @@ def check_sheet_live(ado: AdoClient, settings: Settings, sheet: Sheet) -> List[S
         elif r.action == "change" and not rel:
             add("Clients", r.row, f"{r.client} has no release definition: use action onboard")
         elif r.action == "onboard" and rel:
-            add("Clients", r.row, f"{r.client} already has a release definition: use action change")
+            add("Clients", r.row, f"{r.client} already has a release definition: use action change. "
+                                   + STOPPED_ONBOARDING.replace("onboarding plan id", "batch id"))
 
         dg = r.deployment_group
         if dg and looks_secret_value(dg):   # read_sheet refuses it already; never looked up or echoed

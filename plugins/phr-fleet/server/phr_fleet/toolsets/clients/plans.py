@@ -23,11 +23,17 @@ from ..repos.plans import collect_repo_create
 from ..security.access import collect_access_apply
 from ..security.plans import collect_group_create, collect_permissions_apply
 
-__all__ = ["ONBOARD_ORDER", "CONFIRM_FORMAT", "collect_client_onboard", "collect_client_change",
+__all__ = ["ONBOARD_ORDER", "STOPPED_ONBOARDING", "CONFIRM_FORMAT", "collect_client_onboard", "collect_client_change",
            "build_client_plan",
            "plan_client_onboard", "plan_client_change"]
 
 ONBOARD_ORDER = ("repo", "ci", "release", "groups", "permissions", "policies", "access")
+# The release is created before the groups (ADR-0022), so an onboarding that stopped at
+# groups, permissions, policies or access leaves a client with a release: say how to finish it.
+STOPPED_ONBOARDING = ("If its onboarding stopped after the release step, apply the same onboarding plan id "
+                      "again (finished steps come back unchanged), or, if that plan is out of date, plan "
+                      "the rest with group_plan_create, permissions_plan_apply, policy_plan_apply and "
+                      "access_plan_apply, in that order")
 CONFIRM_FORMAT = "<plan id> 1"   # a format hint, never filled in: the user types the real text
 ROUTE = "local"
 ROUTE_REASON = "pipeline route arrives in Phase 7"
@@ -53,7 +59,7 @@ def collect_client_onboard(ado: Any, settings: Settings, inputs: Mapping[str, An
     name = _name(inputs)
     _guard(settings, name)
     if ado.find_release_definition(name):
-        raise ValueError(f"{name} already has a release definition: use client_plan_change")
+        raise ValueError(f"{name} already has a release definition: use client_plan_change. {STOPPED_ONBOARDING}")
     # The release inputs are validated first, so a bad value is refused before any other read.
     release = collect_release_create(ado, settings, inputs)
     collectors = {"repo": collect_repo_create, "groups": collect_group_create,

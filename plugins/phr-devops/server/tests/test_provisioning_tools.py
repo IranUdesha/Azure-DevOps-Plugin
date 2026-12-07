@@ -234,7 +234,7 @@ def test_instructions_list_tools_order_and_apply_rule():
             "policy_plan_apply -> release_plan_create -> access_plan_apply") in text
     assert "Every plan tool is safe" in text
     assert "apply is the only tool that changes PRODUCTION" in text
-    assert "typing the plan id" in text
+    assert '"<plan id> <n>"' in text and "typing it" in text
     assert "pending" in text and "earlier step" in text
     assert "EMPTY" in text and "members are never copied" in text
 

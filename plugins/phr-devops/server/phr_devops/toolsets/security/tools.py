@@ -35,7 +35,7 @@ def register(mcp: MCPServer) -> None:
         shared groups, and secret values. Groups that already exist are left as they are.
         Saves a plan and returns its id, one step per group with its state, warnings,
         notes and the next step. Only ``apply(plan_id, confirm)`` writes, after the user
-        types the plan id.
+        types the plan id and the number of clients.
         """
         s = get_settings()
         return with_next(cap_lists(run_tool(lambda: plans.plan_group_create(get_ado(s), s, client)[1])))
@@ -54,7 +54,7 @@ def register(mcp: MCPServer) -> None:
         and inheritance is only reported. Each entry shows its before and after. The
         step is ``pending`` until the repo and group plans are applied. Saves a plan and
         returns its id, the step, warnings, notes and the next step. Only
-        ``apply(plan_id, confirm)`` writes, after the user types the plan id.
+        ``apply(plan_id, confirm)`` writes, after the user types the plan id and the number of clients.
         """
         s = get_settings()
         return with_next(cap_lists(run_tool(lambda: plans.plan_permissions_apply(get_ado(s), s, client)[1])))
@@ -75,7 +75,7 @@ def register(mcp: MCPServer) -> None:
         members (groups stay EMPTY) and secret values. Steps are ``pending`` until the
         groups, CI and release plans are applied. Saves a plan and returns its id, one step
         per area with its state, warnings, notes and the next step. Only
-        ``apply(plan_id, confirm)`` writes, after the user types the plan id.
+        ``apply(plan_id, confirm)`` writes, after the user types the plan id and the number of clients.
         """
         s = get_settings()
         return with_next(cap_lists(run_tool(lambda: access.plan_access_apply(get_ado(s), s, client)[1])))

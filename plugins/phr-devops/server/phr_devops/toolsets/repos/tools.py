@@ -35,7 +35,7 @@ def register(mcp: MCPServer) -> None:
         create the repo if missing, then seed it only if it has no refs; a repo that
         already has commits is left alone (``unchanged``). Saves a plan and returns its
         id, one summary and state per step, warnings and the next step. Only
-        ``apply(plan_id, confirm)`` writes, after the user types the plan id.
+        ``apply(plan_id, confirm)`` writes, after the user types the plan id and the number of clients.
         """
         s = get_settings()
         return with_next(cap_lists(run_tool(lambda: plans.plan_repo_create(get_ado(s), s, client)[1])))

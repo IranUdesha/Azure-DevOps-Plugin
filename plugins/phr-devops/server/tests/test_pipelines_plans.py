@@ -385,7 +385,7 @@ def test_no_secret_values_in_plan_files_or_output(settings):
 
 
 # ---------------------------------------------------------------- fix round 1
-def _client_settings(settings, *targets):
+def _client_settings(settings):
     return Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC",
                     home=settings.home)
 
@@ -393,7 +393,7 @@ def _client_settings(settings, *targets):
 @pytest.mark.parametrize("code", ["ABC-UK", "ABCD"])
 def test_client_code_starting_with_the_template_code_plans_and_applies(settings, code):
     name = f"PHR-{code}"
-    s = _client_settings(settings, name)
+    s = _client_settings(settings)
     ado = FakeAdo(with_client_repo=False)
     ado.add_repo(name, f"repo-{code}")
     plan, _ = plans.plan_ci_create(ado, s, code)

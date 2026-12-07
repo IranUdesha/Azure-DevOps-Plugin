@@ -362,7 +362,7 @@ def test_bulk_sync_refuses_a_client_that_would_lose_a_secret_but_plans_the_rest(
     plan, res = plans.plan_sync(ado, s, ["zzb", "zztest"], False, False)
     assert plan.steps == []
     assert "allow_sync_loss" in res["step_errors"]["PHR-ZZTEST"][0] and "stage_pw" in res["step_errors"]["PHR-ZZTEST"][0]
-    assert "allow_sync_loss" in res["step_errors"]["PHR-ZZB"][0] and "9" in res["step_errors"]["PHR-ZZB"][0]
+    assert "allow_sync_loss" in res["step_errors"]["PHR-ZZB"][0] and "release variable group 9" in res["step_errors"]["PHR-ZZB"][0]
     assert SECRET_VALUE not in json.dumps(res)
 
     plan, res = plans.plan_sync(ado, s, ["zzb", "zztest"], False, False, allow_sync_loss=True)

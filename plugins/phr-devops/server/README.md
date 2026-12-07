@@ -13,7 +13,7 @@ Created by Iran Udesha, Senior DevOps Engineer.
 > **WARNING: the Claude Code permission prompt on `apply` is the human gate.**
 > - **Never allowlist the `apply` tool** (`mcp__plugin_phr-devops_phr-devops__apply`, or any wildcard that matches it, such as `mcp__plugin_phr-devops_phr-devops__*`) in any settings file.
 > - **Never run a session that writes in auto-accept or bypass permission modes** (`acceptEdits`/auto, `bypassPermissions`, `--dangerously-skip-permissions`).
-> - Claude reads the plan id from the plan tool's output, so `confirm` must carry something Claude cannot guess: the plan id and the number of clients the plan changes, as `<plan id> <n>`. Approve only by answering the permission prompt for `apply` yourself, after you read the plan, and type that text yourself; Claude must never fill it in on its own.
+> - Claude reads the plan id from the plan tool's output, so it cannot tell that you approved. `confirm` is `<plan id> <n>`: the count makes you check how many clients change. The gate is your own typing plus the permission prompt for `apply`: approve only by answering the permission prompt for `apply` yourself, after you read the plan, and type that text yourself; Claude must never fill it in on its own.
 
 ## MCP server
 
@@ -48,7 +48,7 @@ Created by Iran Udesha, Senior DevOps Engineer.
 
 1. Ask for a plan tool (`release_plan_*`, or a provisioning plan tool: see "Provisioning a new client"). It saves a plan in `~/.phr-devops/plans/` and returns the plan id and a one-line summary per step (names only, never values). It changes nothing.
 2. Review the plan in the plan tool's own result: its warnings, errors and per-step state are shown there. `plan_show` shows the saved steps (summary, changes, pending) but **not** the warnings, which are not saved in the plan file; to see them again, make the plan again.
-3. Call `apply` with `plan_id` and `confirm` set to what you typed: the plan id, a space, and the number of clients the plan changes (for example `20261207-093000-a1b2c3 2`). Claude must ask you first and must not apply a plan you did not approve. A wrong `confirm` stops the call before any file or Azure DevOps access.
+3. Call `apply` with `plan_id` and `confirm` set to what you typed: the plan id, a space, and the number of clients the plan changes (for example `20261207-093000-a1b2c3 2`). Claude must ask you first and must not apply a plan you did not approve. A wrong `confirm` stops the call after the plan file is read and before any Azure DevOps access.
 4. `apply` re-renders each step and refuses it as stale if the target or release template changed since the plan. A create then POSTs the new definition (there is nothing to back up, so no backup is made). A sync, update or rollback saves a backup of the current definition and then PUTs. A 409 revision conflict fails that step and is never forced. Pass `continue_on_error` to carry on after a failed step in a bulk run. Provisioning steps follow the same pattern; their checks are described under "Provisioning a new client".
 
 The result lists each step as `changed`, `unchanged`, `failed` or `skipped`, with the backup paths and the audit log folder. Re-running a finished plan changes nothing. See ADR-0015.
@@ -98,7 +98,7 @@ The template for steps 1–5 is `PHR_REPO_TEMPLATE` (plugin option `phr_repo_tem
 **Safety rules**
 - **Plans only.** The plan tools are read-only: they save a plan and change nothing.
 - **`apply` needs the typed plan id and client count** as `confirm`, `<plan id> <n>` (see "Plan and apply"), and the write guard checks the whole plan first.
-- **Templates are never writable.** Neither the release template nor the repo template can be a target, even if listed. Each step checks again, on the resolved repo, definition or folder name, right before it writes.
+- **Templates are never writable.** Neither the release template nor the repo template can be a target. Each step checks again, on the resolved repo, definition or folder name, right before it writes.
 - **Stale template refused.** Apply re-reads the template. If it changed since the plan (the branch tip, the CI definition's revision or rendering, a policy, a group or the template ACL), the step fails with "template changed: create a new plan".
 - **Client changed refused.** If the client changed since the plan, the step fails with "client changed: create a new plan" or "client permissions changed: create a new plan". Examples: a policy the plan would update was edited; a policy the plan would create now exists; a managed permission entry changed.
 - **Nothing is ever deleted.** No repo, branch, definition, group, member, policy or permission entry is removed. Two writes replace rather than merge:

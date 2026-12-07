@@ -391,7 +391,7 @@ def test_instructions_state_the_apply_rule():
     assert "apply is the only tool that changes PRODUCTION" in text
     assert "explicitly approves that plan id" in text
     assert "never accepted as values" in text
-    assert "confirm must come from the user typing the plan id" in text
+    assert '"<plan id> <n>"' in text and "never fill it in on your own" in text
     assert "no write tools" not in text
 
 

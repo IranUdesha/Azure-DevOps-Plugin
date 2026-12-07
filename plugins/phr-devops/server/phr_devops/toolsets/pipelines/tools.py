@@ -34,7 +34,7 @@ def register(mcp: MCPServer) -> None:
         check out PHR-Pipelines. Steps that need the client repo or definition are
         ``pending`` until the repo plan is applied. Saves a plan and returns its id, the
         steps, the steps already done (``unchanged_steps``), warnings and the next step.
-        Only ``apply(plan_id, confirm)`` writes, after the user types the plan id.
+        Only ``apply(plan_id, confirm)`` writes, after the user types the plan id and the number of clients.
         """
         s = get_settings()
         return with_next(cap_lists(run_tool(lambda: plans.plan_ci_create(get_ado(s), s, client)[1])))

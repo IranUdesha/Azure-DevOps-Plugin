@@ -398,7 +398,8 @@ def test_new_template_policy_makes_plan_stale(settings):
     assert "template changed" in results[0]["detail"] and ado.writes == []
 
 
-def test_apply_with_dependency_still_missing_fails_without_writing(settings):
+def test_apply_with_dependency_still_missing_fails_without_writing(settings, monkeypatch):
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", lambda s: None)   # apply re-checks pending
     ado = FakeAdo()
     plan, _ = plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
     results = apply(ado, settings, plan.id)

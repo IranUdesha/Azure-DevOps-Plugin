@@ -218,7 +218,8 @@ def test_applied_steps_planned_while_pending_do_not_say_pending(settings):
     assert all("pending" not in r.detail for r in results), [r.detail for r in results]
 
 
-def test_apply_with_repo_missing_fails_before_writing_the_definition(settings):
+def test_apply_with_repo_missing_fails_before_writing_the_definition(settings, monkeypatch):
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", lambda s: None)   # apply re-checks pending
     ado = FakeAdo(with_client_repo=False)
     plan, _ = plans.plan_ci_create(ado, settings, "PHR-ZZTEST")
     results = _apply(plan, settings, ado)

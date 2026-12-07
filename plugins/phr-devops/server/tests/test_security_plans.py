@@ -321,7 +321,8 @@ def test_plan_for_other_settings_refused(ado, settings):
 
 
 # --------------------------------------------------------------- permissions
-def test_permissions_plan_pending_without_repo_and_groups(ado, settings):
+def test_permissions_plan_pending_without_repo_and_groups(ado, settings, monkeypatch):
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", lambda s: None)   # apply re-checks pending
     plan, res = plans.plan_permissions_apply(ado, settings, "zztest")
     assert ado.writes == []
     (step,) = plan.steps

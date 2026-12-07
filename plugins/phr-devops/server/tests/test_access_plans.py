@@ -171,7 +171,8 @@ def test_explicit_deny_is_never_overridden(ado, settings):
     assert ado.entry(RNS, REL_TOKEN, "PHR-ZZTEST Developers") == {"allow": 0, "deny": 16}
 
 
-def test_pending_until_ci_and_release_exist(settings):
+def test_pending_until_ci_and_release_exist(settings, monkeypatch):
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", lambda s: None)   # apply re-checks pending
     ado = FakeAdo(client=False)
     ado.add_client(ci=False, release=False)
     plan, res = access.plan_access_apply(ado, settings, "zztest")

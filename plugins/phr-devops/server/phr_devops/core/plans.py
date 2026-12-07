@@ -15,17 +15,19 @@ import json
 import os
 import re
 import secrets
-from dataclasses import asdict, dataclass, field
+import threading
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Protocol, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Protocol, Sequence, Tuple
 
+from .ado import read_back
 from .redact import SECRET_NAME_STRICT, SECRET_NAME_WIDE, scrub
 
 __all__ = [
     "PLAN_ID_RE", "STATUSES", "Step", "Plan", "PlanStore", "Ensurer", "Pending",
     "StepResult", "new_plan", "new_plan_id", "validate_params", "mask_secret_keys", "execute",
-    "pending_note", "without_pending_note",
+    "pending_note", "without_pending_note", "StepSet", "compose", "affected_clients", "AUDIT_LOCK",
 ]
 
 PLAN_ID_RE = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")   # always used with fullmatch
@@ -103,21 +105,30 @@ class Plan:
     steps: List[Step]
     route: Optional[str] = None
     route_reason: Optional[str] = None
+    warnings: Dict[str, List[str]] = field(default_factory=dict)   # client -> warnings
+    states: Dict[str, str] = field(default_factory=dict)           # step id -> plan-time state
 
     def validate(self) -> None:
         for s in self.steps:
             validate_params(s.params, f"step {s.id} params")
 
     def to_dict(self) -> Dict[str, Any]:
-        return {"id": self.id, "title": self.title, "created": self.created,
-                "route": self.route, "route_reason": self.route_reason,
-                "steps": [s.to_dict() for s in self.steps]}
+        d: Dict[str, Any] = {"id": self.id, "title": self.title, "created": self.created,
+                             "route": self.route, "route_reason": self.route_reason,
+                             "steps": [s.to_dict() for s in self.steps]}
+        if self.warnings:
+            d["warnings"] = {c: list(w) for c, w in self.warnings.items()}
+        if self.states:
+            d["states"] = dict(self.states)
+        return d
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> "Plan":
         return cls(id=d["id"], title=d["title"], created=d["created"],
                    steps=[Step.from_dict(s) for s in d.get("steps") or []],
-                   route=d.get("route"), route_reason=d.get("route_reason"))
+                   route=d.get("route"), route_reason=d.get("route_reason"),
+                   warnings={c: list(w) for c, w in (d.get("warnings") or {}).items()},
+                   states=dict(d.get("states") or {}))
 
     def render_text(self) -> str:
         lines = [f"Plan {self.id}: {self.title}", f"Created: {self.created}"]
@@ -138,6 +149,43 @@ def new_plan(title: str, steps: List[Step], *, route: Optional[str] = None,
     return Plan(id=new_plan_id(now), title=title,
                 created=now.isoformat(timespec="seconds").replace("+00:00", "Z"),
                 steps=list(steps), route=route, route_reason=route_reason)
+
+
+@dataclass
+class StepSet:
+    """What one toolset's ``collect_*`` builder returns: its steps plus the plan-time
+    ``warnings``, per-step ``states`` (keyed by the step ids in ``steps``) and the
+    descriptions of things already right (``unchanged``)."""
+    steps: List[Step]
+    warnings: List[str] = field(default_factory=list)
+    states: Dict[str, str] = field(default_factory=dict)
+    unchanged: List[str] = field(default_factory=list)
+
+
+def compose(title: str, client: str, parts: Sequence[StepSet], *, route: str = "local",
+            route_reason: str = "pipeline route arrives in Phase 7") -> Plan:
+    """One plan from several StepSets: steps renumbered ``"1".."n"`` in order, each part's
+    ``states`` keys remapped to the new ids, every part's warnings filed under ``client``."""
+    steps: List[Step] = []
+    states: Dict[str, str] = {}
+    warnings: List[str] = []
+    for part in parts:
+        for step in part.steps:
+            new_id = str(len(steps) + 1)
+            if step.id in part.states:
+                states[new_id] = part.states[step.id]
+            steps.append(replace(step, id=new_id))
+        warnings.extend(part.warnings)
+    plan = new_plan(title, steps, route=route, route_reason=route_reason)
+    plan.states = states
+    if warnings:
+        plan.warnings = {client: warnings}
+    return plan
+
+
+def affected_clients(plan: Plan) -> List[str]:
+    """Sorted distinct step targets: the clients a plan touches."""
+    return sorted({s.target for s in plan.steps})
 
 
 class PlanStore:
@@ -245,6 +293,9 @@ class StepResult:
         return asdict(self)
 
 
+AUDIT_LOCK = threading.Lock()   # held around each audit line write (apply may run clients in parallel)
+
+
 def _audit_file(audit_dir: Path, now: Optional[datetime] = None) -> Path:
     return Path(audit_dir) / f"audit-{(now or _utc_now()):%Y%m%d}.jsonl"
 
@@ -254,9 +305,10 @@ def _audit(audit_dir: Path, plan: Plan, step: Step, status: str) -> None:
     line = {"time": now.isoformat(timespec="seconds").replace("+00:00", "Z"),
             "plan_id": plan.id, "step_id": step.id, "kind": step.kind,
             "target": step.target, "status": status}
-    Path(audit_dir).mkdir(parents=True, exist_ok=True)
-    with _audit_file(audit_dir, now).open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(line) + "\n")
+    with AUDIT_LOCK:
+        Path(audit_dir).mkdir(parents=True, exist_ok=True)
+        with _audit_file(audit_dir, now).open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line) + "\n")
 
 
 def execute(plan: Plan, registry: Mapping[str, Ensurer], ado: Any, *, apply: bool = False,
@@ -311,6 +363,9 @@ def _run_step(step: Step, registry: Mapping[str, Ensurer], ado: Any, apply: bool
         return StepResult(step.id, "failed", f"Unknown step kind {step.kind!r}")
     try:
         done = ensurer.check(step, ado)
+        if apply and _is_pending(done):
+            # An earlier step made the dependency; Azure DevOps may be slow to show it (spec 7.4).
+            done = read_back(lambda: ensurer.check(step, ado), lambda v: not _is_pending(v))
         if _is_pending(done):
             detail = scrub(str(done), cap=MAX_DETAIL_CHARS)
             if not apply:

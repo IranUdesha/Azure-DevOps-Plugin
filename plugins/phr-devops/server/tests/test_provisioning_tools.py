@@ -329,7 +329,8 @@ def test_group_plan_mcp_apply_end_to_end(group_env):
     assert again["counts"] == {"unchanged": 2} and len(ado.writes) == 2
 
 
-def test_permissions_plan_pending_then_applies_after_groups_and_repo(group_env):
+def test_permissions_plan_pending_then_applies_after_groups_and_repo(group_env, monkeypatch):
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", lambda s: None)   # apply re-checks pending
     ado, srv = group_env
     out = _data(_call(srv, "permissions_plan_apply", {"client": "zztest"}))
     assert out["steps"][0]["state"].startswith("pending") and "are pending" in out["next"]

@@ -644,7 +644,8 @@ def test_empty_push_response_fails_closed(ado, settings, monkeypatch):
     assert out[0]["status"] == "failed" and "seed content differs" in out[0]["detail"]
 
 
-def test_pending_at_apply_fails_and_does_not_push(ado, settings, tmp_path):
+def test_pending_at_apply_fails_and_does_not_push(ado, settings, tmp_path, monkeypatch):
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", lambda s: None)   # apply re-checks pending
     plan, _ = rp.plan_repo_create(ado, settings, "zztest")
     plan.steps = plan.steps[1:]        # seed without ensure_repo: the repo never appears
     res = execute(plan, combined.build_registry(settings), ado, apply=True, audit_dir=tmp_path / "audit")

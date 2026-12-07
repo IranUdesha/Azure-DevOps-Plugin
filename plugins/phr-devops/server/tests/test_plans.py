@@ -345,8 +345,9 @@ def _pending_plan():
 
 
 @pytest.mark.parametrize("value", ["pending: needs repo PHR-ZZTEST", "PENDING: x"])
-def test_pending_check_is_pending_in_dry_run_and_failed_at_apply(tmp_path, value):
+def test_pending_check_is_pending_in_dry_run_and_failed_at_apply(tmp_path, value, monkeypatch):
     from phr_devops.core.plans import Pending, execute
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", lambda s: None)
     applied = []
 
     class E:
@@ -389,3 +390,85 @@ def test_applied_step_detail_drops_the_plan_time_pending_note(tmp_path):
     assert dry[0].status == "would_change" and "[pending: needs repo PHR-ZZTEST]" in dry[0].detail
     res = execute(plan, {"k": E()}, None, apply=True, audit_dir=tmp_path)
     assert res[0].status == "changed" and res[0].detail == "create CI PHR-ZZTEST"
+
+
+# ------------------------------------------- Phase 6: metadata, StepSet, compose, re-check
+def test_plan_round_trips_warnings_and_states(tmp_path):
+    p = new_plan("t", [Step("1", "k", "PHR-ZZTEST", "s", "perm", {})])
+    p.warnings = {"PHR-ZZTEST": ["w1"]}
+    p.states = {"1": "would_change"}
+    PlanStore(tmp_path).save(p)
+    q = PlanStore(tmp_path).load(p.id)
+    assert q.warnings == {"PHR-ZZTEST": ["w1"]} and q.states == {"1": "would_change"}
+
+
+def test_old_plan_file_without_metadata_loads():
+    d = new_plan("t", [Step("1", "k", "PHR-ZZTEST", "s", "perm", {})]).to_dict()
+    assert "warnings" not in d and "states" not in d
+    q = Plan.from_dict(d)
+    assert q.warnings == {} and q.states == {}
+
+
+def test_compose_renumbers_and_remaps_states():
+    from phr_devops.core.plans import StepSet, compose
+    a = StepSet([Step("1", "k", "PHR-X", "a", "p", {}), Step("2", "k", "PHR-X", "b", "p", {})],
+                ["wa"], {"2": "pending: needs repo PHR-X"})
+    b = StepSet([Step("1", "k", "PHR-X", "c", "p", {})], [], {"1": "would_change"})
+    plan = compose("Onboard PHR-X", "PHR-X", [a, b])
+    assert [s.id for s in plan.steps] == ["1", "2", "3"] and [s.summary for s in plan.steps] == ["a", "b", "c"]
+    assert plan.states == {"2": "pending: needs repo PHR-X", "3": "would_change"}
+    assert plan.warnings == {"PHR-X": ["wa"]}
+    assert plan.route == "local" and plan.route_reason
+    assert [s.id for s in a.steps] == ["1", "2"]   # parts are not mutated
+
+
+def test_compose_without_warnings_has_none():
+    from phr_devops.core.plans import StepSet, compose
+    plan = compose("t", "PHR-X", [StepSet([Step("1", "k", "PHR-X", "a", "p", {})])])
+    assert plan.warnings == {} and plan.states == {}
+
+
+def test_affected_clients_counts_distinct_targets():
+    from phr_devops.core.plans import affected_clients
+    p = new_plan("t", [Step("1", "k", "PHR-B", "a", "p", {}), Step("2", "k", "PHR-A", "b", "p", {}),
+                       Step("3", "k", "PHR-A", "c", "p", {})])
+    assert affected_clients(p) == ["PHR-A", "PHR-B"]
+
+
+def test_audit_lock_exported():
+    import threading
+    from phr_devops.core.plans import AUDIT_LOCK
+    assert isinstance(AUDIT_LOCK, type(threading.Lock()))
+
+
+def test_apply_rechecks_pending_before_failing(tmp_path, monkeypatch):
+    from phr_devops.core.plans import Pending
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", lambda s: None)
+    calls = iter([Pending("needs group X"), Pending("needs group X"), False])
+
+    class E:
+        def check(self, step, ado):
+            return next(calls)
+
+        def apply(self, step, ado):
+            return {"ok": 1}
+
+    res = execute(_pending_plan(), {"k": E()}, None, apply=True, audit_dir=tmp_path)
+    assert res[0].status == "changed" and res[0].result == {"ok": 1}
+
+
+def test_dry_run_pending_does_not_wait(monkeypatch):
+    from phr_devops.core.plans import Pending
+
+    def boom(s):
+        raise AssertionError("dry run must not sleep")
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", boom)
+
+    class E:
+        def check(self, step, ado):
+            return Pending("needs group X")
+
+        def apply(self, step, ado):
+            raise AssertionError("no write")
+
+    assert execute(_pending_plan(), {"k": E()}, None)[0].status == "pending"

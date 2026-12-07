@@ -501,22 +501,29 @@ def _plural(n: int, word: str) -> str:
     return f"{n} {word}" if n == 1 else f"{n} {word}s"
 
 
-def _client_line(e: BatchEntry, plan: Plan) -> Tuple[str, bool]:
-    """One review line: steps, warnings, the plan id, the allow flags set, and every plan-time
-    ``blocked: ...`` / ``pending: ...`` step state; ``(line, blocked)``. Blocked lines start
-    with ``BLOCKED``."""
+def _client_line(e: BatchEntry, plan: Plan) -> Tuple[str, str, bool]:
+    """One review line: steps, warnings, the plan id, the allow flags set, and the plan-time
+    ``blocked: ...`` / ``pending: ...`` step states, blocked ones first; ``(full, short, blocked)``.
+    ``full`` (the review file) has every state; ``short`` (the MCP result) has every blocked state
+    and the first pending one in full, then the other pending step ids (an onboarding plan has many;
+    plan_show has them all). Blocked lines start with ``BLOCKED``."""
     warn = f", {_plural(len(e.warnings), 'warning')}" if e.warnings else ""
     steps = _plural(e.steps, "step") if e.steps else "unchanged"
     line = f"{e.client}: {e.action}, {steps}{warn}; plan {e.plan_id}"
     flags = [f for f in ("allow_stage_removal", "allow_sync_loss") if e.inputs.get(f)]
     if flags:
         line += "; " + ", ".join(flags)
-    states = [(sid, str(st)) for sid, st in plan.states.items()
-              if str(st).startswith(("blocked:", "pending:"))]
-    if states:
-        line += "; " + "; ".join(f"step {sid} {scrub(st)}" for sid, st in states)
-    blocked = any(st.startswith("blocked:") for _, st in states)
-    return ("BLOCKED " + line if blocked else line), blocked
+    states = [(sid, scrub(str(st))) for sid, st in plan.states.items()]
+    blocked = [f"step {sid} {st}" for sid, st in states if st.startswith("blocked:")]
+    pending = [(sid, f"step {sid} {st}") for sid, st in states if st.startswith("pending:")]
+    full = line + "".join(f"; {x}" for x in blocked + [t for _, t in pending])
+    short = line + "".join(f"; {x}" for x in blocked)
+    if pending:
+        short += f"; {pending[0][1]}"
+    if len(pending) > 1:
+        short += f"; {len(pending) - 1} more pending step(s): {', '.join(sid for sid, _ in pending[1:])}"
+    mark = "BLOCKED " if blocked else ""
+    return mark + full, mark + short, bool(blocked)
 
 
 def batch_show(settings: Settings, batch_id: str) -> Dict[str, Any]:
@@ -526,8 +533,8 @@ def batch_show(settings: Settings, batch_id: str) -> Dict[str, Any]:
     review file is complete)."""
     batch = BatchStore(settings.batches_dir).load(batch_id)
     groups: Dict[str, Dict[str, Any]] = {}
-    blocked_lines: List[str] = []
-    other_lines: List[str] = []
+    blocked_lines: List[Tuple[str, str]] = []
+    other_lines: List[Tuple[str, str]] = []
     blocked_clients: List[str] = []
     for e in batch.entries:
         plan = load_entry_plan(settings, e)
@@ -536,11 +543,13 @@ def batch_show(settings: Settings, batch_id: str) -> Dict[str, Any]:
             key = re.sub(re.escape(e.client), "<client>", text, flags=re.IGNORECASE)
             g = groups.setdefault(key, {"clients": set(), "text": text})
             g["clients"].add(e.client)
-        line, blocked = _client_line(e, plan)
-        (blocked_lines if blocked else other_lines).append(line)
+        full, short, blocked = _client_line(e, plan)
+        (blocked_lines if blocked else other_lines).append((full, short))
         if blocked:
             blocked_clients.append(e.client)
-    lines = blocked_lines + other_lines   # a client with a blocked step stands out: first
+    pairs = blocked_lines + other_lines   # a client with a blocked step stands out: first
+    lines = [full for full, _ in pairs]
+    short_lines = [short for _, short in pairs]
     group_lines = [f"{_plural(len(g['clients']), 'client')}: " +
                    (g["text"] if len(g["clients"]) == 1 else key) for key, g in
                    sorted(groups.items(), key=lambda kv: (-len(kv[1]["clients"]), kv[0]))]
@@ -569,7 +578,7 @@ def batch_show(settings: Settings, batch_id: str) -> Dict[str, Any]:
     tmp.write_text("\n".join(text) + "\n", encoding="utf-8")
     os.replace(tmp, review)
     return {"batch_id": batch.id, **header, "supersedes": batch.supersedes,
-            "groups": group_lines[:MAX_GROUPS], "client_lines": lines[:MAX_CLIENT_LINES],
+            "groups": group_lines[:MAX_GROUPS], "client_lines": short_lines[:MAX_CLIENT_LINES],
             "more": {"groups": max(0, len(group_lines) - MAX_GROUPS),
                      "clients": max(0, len(lines) - MAX_CLIENT_LINES),
                      "warnings": max(0, len(warned) - MAX_CLIENT_LINES)},

@@ -304,7 +304,7 @@ def test_show_names_plan_flags_and_blocked_or_pending_steps(settings, world, mon
     ccc = next(ln for ln in lines if "PHR-CCC" in ln)
     assert pid["PHR-CCC"] in ccc and "allow_" not in ccc and "pending" not in ccc
     review = (settings.batches_dir / f"{batch.id}-review.txt").read_text(encoding="utf-8")
-    assert "blocked 1" in review and all(ln in review for ln in lines)
+    assert "blocked 1" in review and all(ln in review for ln in lines)   # one pending state: same line
     assert review.index("BLOCKED PHR-BBB") < review.index("PHR-AAA: change")
 
 
@@ -314,3 +314,22 @@ def test_show_caps_the_warnings(settings, world, tmp_path):
                   home=settings.home, batch_max=200)
     batch, shown = bt.plan_batch_from_sheet(object(), s2, book(tmp_path / "big.xlsx", rows))
     assert len(shown["warnings"]) == 100 and shown["more"]["warnings"] == 20
+
+
+def test_show_puts_blocked_first_and_keeps_the_mcp_result_small(settings, world, monkeypatch, tmp_path):
+    def change(ado, s, inputs, *, sync, allow_stage_removal, allow_sync_loss):
+        name = inputs["client"]
+        steps = [Step(str(i), "ensure_x", name, f"x{i} {name}", "p", {"t": 1}) for i in range(1, 16)]
+        states = {str(i): f"pending: needs CI definition {name} (created by an earlier step)" for i in range(1, 15)}
+        states["15"] = f"blocked: an explicit Deny for {name} Readers" if name == "PHR-C099" else "would_change"
+        return [StepSet(steps, [], states)]
+    monkeypatch.setattr(bt, "collect_client_change", change)
+    rows = [_row(f"c{n:03d}", "change", "no") for n in range(100)]
+    batch, shown = bt.plan_batch_from_sheet(object(), settings, book(tmp_path / "big.xlsx", rows))
+    first = shown["client_lines"][0]
+    assert first.startswith("BLOCKED PHR-C099:")
+    assert first.index("blocked: an explicit Deny") < first.index("pending")       # blocked state first
+    assert "13 more pending step(s): 2, 3" in first and first.count("needs CI definition") == 1   # summarised
+    assert len(json.dumps(shown)) < 30_000
+    review = (settings.batches_dir / f"{batch.id}-review.txt").read_text(encoding="utf-8")
+    assert "step 1 pending: needs CI definition PHR-C000 (created by an earlier step)" in review   # complete

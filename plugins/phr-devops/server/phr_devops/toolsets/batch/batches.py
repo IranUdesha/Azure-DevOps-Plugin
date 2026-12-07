@@ -381,9 +381,11 @@ def _chain(store: BatchStore, batch_id: str) -> List[Batch]:
     return chain
 
 
-def _checked_backup(settings: Settings, client: str, raw: Any) -> Tuple[Path, Tuple[str, int]]:
+def _checked_backup(settings: Settings, client: str, raw: Any) -> Tuple[Path, Tuple[int, str]]:
     """A backup path from a result file, accepted only as a file directly in
-    ``backup_dir/<client>/`` with a ``core.backup`` name; its (time, revision) sort key."""
+    ``backup_dir/<client>/`` with a ``core.backup`` name; its sort key (revision, time). The
+    revision comes first, as a number: it only rises with each write of the definition, while
+    the local time in the name can step back (daylight saving, a clock fix)."""
     folder = (Path(settings.backup_dir) / client).resolve()
     p = Path(str(raw))
     if not p.is_absolute():
@@ -396,13 +398,13 @@ def _checked_backup(settings: Settings, client: str, raw: Any) -> Tuple[Path, Tu
         raise ValueError(f"{scrub(p.name, cap=80)} is not a backup file name")
     if not p.is_file():
         raise ValueError(f"backup file {p.name} not found")
-    return p, (m.group(1), int(m.group(2)))
+    return p, (int(m.group(2)), m.group(1))
 
 
 def _read_results(settings: Settings, chain: List[Batch]):
     """Every client's backups from the result files of the chain's batches, plus each
     client's statuses. Clients a result file names must be entries of its batch."""
-    found: Dict[str, List[Tuple[Tuple[str, int], int, Path]]] = {}
+    found: Dict[str, List[Tuple[Tuple[int, str], int, Path]]] = {}
     statuses: Dict[str, set] = {}
     refused: Dict[str, List[str]] = {}
     order = 0
@@ -436,8 +438,8 @@ def _read_results(settings: Settings, chain: List[Batch]):
 
 def plan_batch_rollback(ado: Any, settings: Settings, batch_id: str) -> Tuple[Batch, Dict[str, Any]]:
     """A batch restoring every release definition that ``batch_id``, or a batch it superseded,
-    changed: per client, from the OLDEST backup those batches' applies wrote (read from their
-    result files), i.e. the definition before the batch first touched it. A backup path
+    changed: per client, from the OLDEST backup (lowest revision) those batches' applies wrote
+    (read from their result files), i.e. the definition before the batch first touched it. A backup path
     outside ``backup_dir/<client>/`` or a missing backup refuses the whole rollback. It
     restores release definitions only; the notes list clients onboarded by the batch (their
     created resources are not deleted) and say secret values are not restored."""

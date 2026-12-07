@@ -15,7 +15,10 @@ Order, and nothing is written before step 3:
    preflight verified; its steps stop at its first failure; one client never stops another.
 5. One audit line per client (``kind: "batch_client"``, written as each client finishes, after
    its step lines) and one for the batch (``kind: "batch"``), then the result file
-   ``batches_dir/<id>-result-<UTC time>.json``. The lock is released in ``finally``.
+   ``batches_dir/<id>-result-<UTC time>.json``. The result file is written on EVERY exit, an
+   interrupt (Ctrl-C) or error included, once the workers have finished: clients that finished
+   keep their backups (``plan_batch_rollback`` reads them there), the rest are ``not_run``.
+   The lock is released in ``finally``, after that.
 
 Resume is applying the same batch id again with the same confirmation: every ensurer re-checks
 live state, so finished steps come back unchanged and only unfinished work runs.
@@ -268,14 +271,14 @@ def _client_record(batch_id: str, out: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def _run(settings: Settings, batch: Batch, plans: Mapping[str, Plan], ado_factory: Callable[[], Any],
-         workers: int, on_progress: Optional[Callable[[str, str], None]],
-         notes: List[str]) -> Dict[str, Dict[str, Any]]:
-    outcomes: Dict[str, Dict[str, Any]] = {}
-
-    def finish(out: Dict[str, Any]) -> None:   # main thread only
+         workers: int, on_progress: Optional[Callable[[str, str], None]], notes: List[str],
+         outcomes: Dict[str, Dict[str, Any]]) -> None:
+    """Run the clients, filling ``outcomes`` (client -> outcome) as each finishes. Even when
+    interrupted, every client that finished is in ``outcomes`` once this returns or raises."""
+    def finish(out: Dict[str, Any], progress: bool = True) -> None:   # main thread only
         outcomes[out["client"]] = out
         _audit_line(settings, _client_record(batch.id, out), notes)
-        if on_progress is not None:
+        if progress and on_progress is not None:
             try:
                 on_progress(out["client"], out["status"])
             except Exception:   # progress output is cosmetic; it never stops the batch
@@ -287,17 +290,27 @@ def _run(settings: Settings, batch: Batch, plans: Mapping[str, Plan], ado_factor
                     "detail": "no steps"})
     runnable = [e for e in batch.entries if e.steps]
     if not runnable:
-        return outcomes
+        return
     pool = ThreadPoolExecutor(max_workers=min(workers, len(runnable)), thread_name_prefix="phr-batch")
+    futures: Dict[Any, BatchEntry] = {}
     try:
-        futures = {pool.submit(_run_client, settings, e, plans[e.client], ado_factory): e for e in runnable}
+        for e in runnable:
+            futures[pool.submit(_run_client, settings, e, plans[e.client], ado_factory)] = e
         for fut in as_completed(futures):
             finish(fut.result())
     finally:
         # On an interrupt, clients not started yet never start; running ones finish (threads
         # cannot be stopped mid-step); applying the batch again resumes the rest.
-        _wait_for_workers(pool)
-    return outcomes
+        try:
+            _wait_for_workers(pool)
+        finally:
+            # Clients that finished but were not recorded before the interrupt (their backup and
+            # write are done) are recorded now, so the result file keeps their backups for a
+            # rollback. No progress call here: it must not raise over the interrupt.
+            for fut, e in futures.items():
+                if (e.client not in outcomes and fut.done() and not fut.cancelled()
+                        and fut.exception() is None):
+                    finish(fut.result(), progress=False)
 
 
 def _wait_for_workers(pool: ThreadPoolExecutor) -> None:
@@ -339,7 +352,8 @@ def apply_batch(settings: Settings, batch_id: str, confirm: str, *, ado_factory:
     finishes. Returns ``{batch_id, totals: {done, unchanged, failed, not_run}, clients:
     [{client, plan_id, status, failed_step?, detail?, backups}], result_file, notes, ok}``,
     clients in batch order. PermissionError (confirm) and ValueError (preflight, workers,
-    lock) mean nothing was applied."""
+    lock) mean nothing was applied. An interrupt or error during the run is raised again after
+    the workers have finished and the result file is written."""
     batch = BatchStore(settings.batches_dir).load(batch_id)
     check_confirm(batch_id, confirm, batch.count)
     plans = _verify(settings, batch)
@@ -347,26 +361,45 @@ def apply_batch(settings: Settings, batch_id: str, confirm: str, *, ado_factory:
     if not isinstance(n, int) or isinstance(n, bool) or not 1 <= n <= MAX_APPLY_WORKERS:
         raise ValueError(f"workers must be 1-{MAX_APPLY_WORKERS}, not {n!r}; nothing was applied")
     lock, mine, notes = _take_lock(settings, batch_id)
+    outcomes: Dict[str, Dict[str, Any]] = {}
     try:
         started = _now()
-        outcomes = _run(settings, batch, plans, ado_factory, n, on_progress, notes)
-        clients = [outcomes.get(e.client) or {"client": e.client, "plan_id": e.plan_id, "status": "not_run",
-                                              "backups": [], "detail": "did not run"} for e in batch.entries]
-        totals = {s: sum(c["status"] == s for c in clients) for s in CLIENT_STATUSES}
-        finished = _now()
-        path = _result_path(settings, batch_id, finished)
-        _audit_line(settings, {"kind": "batch", "batch_id": batch_id, "totals": totals,
-                               "result_file": path.name}, notes)
-        record = {"batch_id": batch_id, "started": _stamp(started), "finished": _stamp(finished),
-                  "workers": n, "totals": totals, "clients": clients, "notes": notes,
-                  "ok": totals["failed"] == 0 and totals["not_run"] == 0}
         try:
-            _write_json(path, record)
-            result_file: Optional[str] = str(path)
-        except OSError as e:
-            notes.append(f"result file not written ({type(e).__name__}); the audit log has every step")
-            result_file = None
-        return {"batch_id": batch_id, "totals": totals, "clients": clients, "result_file": result_file,
-                "notes": notes, "ok": record["ok"]}
+            _run(settings, batch, plans, ado_factory, n, on_progress, notes, outcomes)
+        except BaseException:
+            # Interrupted (Ctrl-C) or failed, after the workers finished: still write the result
+            # file from what ran (a rollback reads the backups from it), never masking the error.
+            notes.append("the run was interrupted: clients without an outcome are not_run; apply the "
+                         "same batch id again to resume")
+            try:
+                _finish_run(settings, batch, n, started, outcomes, notes)
+            except Exception:
+                pass
+            raise
+        return _finish_run(settings, batch, n, started, outcomes, notes)
     finally:
         _release_lock(lock, mine)
+
+
+def _finish_run(settings: Settings, batch: Batch, workers: int, started: datetime,
+                outcomes: Mapping[str, Dict[str, Any]], notes: List[str]) -> Dict[str, Any]:
+    """The batch audit line and the result file (clients with no outcome are not_run)."""
+    batch_id = batch.id
+    clients = [outcomes.get(e.client) or {"client": e.client, "plan_id": e.plan_id, "status": "not_run",
+                                          "backups": [], "detail": "did not run"} for e in batch.entries]
+    totals = {s: sum(c["status"] == s for c in clients) for s in CLIENT_STATUSES}
+    finished = _now()
+    path = _result_path(settings, batch_id, finished)
+    _audit_line(settings, {"kind": "batch", "batch_id": batch_id, "totals": totals,
+                           "result_file": path.name}, notes)
+    record = {"batch_id": batch_id, "started": _stamp(started), "finished": _stamp(finished),
+              "workers": workers, "totals": totals, "clients": clients, "notes": notes,
+              "ok": totals["failed"] == 0 and totals["not_run"] == 0}
+    try:
+        _write_json(path, record)
+        result_file: Optional[str] = str(path)
+    except OSError as e:
+        notes.append(f"result file not written ({type(e).__name__}); the audit log has every step")
+        result_file = None
+    return {"batch_id": batch_id, "totals": totals, "clients": clients, "result_file": result_file,
+            "notes": notes, "ok": record["ok"]}

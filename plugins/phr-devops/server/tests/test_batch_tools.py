@@ -4,6 +4,7 @@ Fakes and tmp_path only: no network. The end-to-end tests use the stateful relea
 of test_release_plans and the real ``apply_batch`` (one worker: that fake is not thread-safe).
 """
 import json
+from concurrent.futures import wait
 
 import anyio
 import pytest
@@ -294,6 +295,50 @@ def test_rollback_uses_the_oldest_backup_across_result_files(ado, settings):
     [e] = rb.entries
     assert e.inputs["backup_file"] == str(older.resolve())
     assert str(real) != e.inputs["backup_file"]
+
+
+def test_rollback_orders_backups_by_revision_not_local_time(ado, settings):
+    """Local time can step back (DST, clock fix): the revision decides, compared as a number."""
+    batch, _ = _sync_batch_applied(ado, settings, ("zztest",))
+    for f in settings.batches_dir.glob(f"{batch.id}-result-*.json"):
+        f.unlink()                                   # only the two backups below are in play
+    rev9 = _backup(settings, ado, "PHR-ZZTEST", "20200101-000002", 9)    # the later clock time
+    rev10 = _backup(settings, ado, "PHR-ZZTEST", "20200101-000001", 10)
+    _result_file(settings, batch.id, "29990101-000000", [{"client": "PHR-ZZTEST", "status": "done",
+                                                          "backups": [str(rev10), str(rev9)]}])
+    rb, _ = bt.plan_batch_rollback(ado, settings, batch.id)
+    assert rb.entries[0].inputs["backup_file"] == str(rev9.resolve())
+
+
+def test_interrupted_apply_still_records_backups_for_rollback(ado, settings, monkeypatch):
+    """Ctrl-C after the running clients wrote their backup and PUT, before the main thread
+    recorded them: the result file still lists their backups, so a resume (unchanged, no
+    backups) does not hide them from the rollback."""
+    for c in ("zztest", "zzb"):
+        created(ado, settings, c)
+    before = {n: tasks_of(ado, n) for n in ("PHR-ZZTEST", "PHR-ZZB")}
+    ado.add_template_task()
+    batch, _ = plans.plan_sync(ado, settings, ["zztest", "zzb"])
+    real = bapply.as_completed
+
+    def interrupted(fs):
+        wait(list(fs))                               # every client did its backup and PUT
+        raise KeyboardInterrupt
+        yield
+    monkeypatch.setattr(bapply, "as_completed", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        apply_all(settings, ado, batch)
+    monkeypatch.setattr(bapply, "as_completed", real)
+    first = {n: backup.list_backups(settings.backup_dir, n) for n in before}
+    assert all(len(b) == 1 for b in first.values())
+
+    resumed = apply_all(settings, ado, batch)
+    assert resumed["totals"]["unchanged"] == 2 and all(c["backups"] == [] for c in resumed["clients"])
+    rb, _ = bt.plan_batch_rollback(ado, settings, batch.id)
+    assert {e.client: e.inputs["backup_file"] for e in rb.entries} == {
+        n: str(b[0].resolve()) for n, b in first.items()}
+    assert apply_all(settings, ado, rb)["ok"]
+    assert {n: tasks_of(ado, n) for n in before} == before
 
 
 def test_rollback_follows_superseded_batches(ado, settings):

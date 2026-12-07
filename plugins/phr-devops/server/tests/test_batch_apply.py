@@ -626,3 +626,58 @@ def test_cli_apply_batch_refusals(env_settings, live, monkeypatch, capsys):
     assert cli.main(["apply", batch.id, "--confirm", f"{batch.id} 1"]) == 2
     assert "ADO_PAT" in capsys.readouterr().err
     assert live.applied == []
+
+
+class Gate(threading.Event):
+    """A client gate that also says when its client has reached it (started its step 1)."""
+
+    def __init__(self):
+        super().__init__()
+        self.started = threading.Event()
+
+    def wait(self, timeout=None):
+        self.started.set()
+        return super().wait(timeout)
+
+
+def test_interrupt_writes_a_result_file_with_what_finished(settings, live, monkeypatch):
+    """Ctrl-C while PHR-AAA runs and PHR-BBB still waits for the one worker: PHR-AAA finishes
+    (backup + write) and is recorded with its backup; PHR-BBB never starts and is not_run."""
+    batch = make_batch(settings, [two_steps("PHR-AAA", backed_up=True), two_steps("PHR-BBB")])
+    gate = live.gates["PHR-AAA"] = Gate()
+
+    def interrupted(fs):
+        assert gate.started.wait(timeout=30)
+        bbb = next(f for f in fs if fs[f].client == "PHR-BBB")
+        bbb.add_done_callback(lambda f: gate.set())   # cancelling PHR-BBB lets PHR-AAA go on
+        raise KeyboardInterrupt
+        yield                                          # a generator, like as_completed
+    monkeypatch.setattr(bapply, "as_completed", interrupted)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            bapply.apply_batch(settings, batch.id, confirm(batch), ado_factory=Factory(), workers=1)
+    finally:
+        gate.set()
+    [path] = settings.batches_dir.glob(f"{batch.id}-result-*.json")
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    clients = {c["client"]: c for c in saved["clients"]}
+    assert clients["PHR-AAA"]["status"] == "done" and clients["PHR-AAA"]["backups"] == ["/backups/PHR-AAA-1.json"]
+    assert clients["PHR-BBB"]["status"] == "not_run" and ("PHR-BBB", "1") not in live.applied
+    assert saved["totals"] == {"done": 1, "unchanged": 0, "failed": 0, "not_run": 1} and saved["ok"] is False
+    assert any("interrupted" in n for n in saved["notes"])
+    assert not (settings.batches_dir / f"{batch.id}.lock").exists()
+
+
+def test_interrupt_is_raised_even_when_the_result_file_cannot_be_written(settings, live, monkeypatch):
+    batch = make_batch(settings, [two_steps("PHR-AAA")])
+
+    def stop(client, status):
+        raise KeyboardInterrupt
+
+    def no_disk(path, data):
+        raise OSError("disk full")
+    monkeypatch.setattr(bapply, "_write_json", no_disk)
+    with pytest.raises(KeyboardInterrupt):
+        bapply.apply_batch(settings, batch.id, confirm(batch), ado_factory=Factory(), workers=1,
+                           on_progress=stop)
+    assert not (settings.batches_dir / f"{batch.id}.lock").exists()

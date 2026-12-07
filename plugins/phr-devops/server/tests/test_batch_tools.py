@@ -717,3 +717,20 @@ def test_rollback_batch_and_its_plans_hold_no_secret_value(ado, settings):
     for e in rb.entries:
         assert SECRET_VALUE not in (settings.plans_dir / f"{e.plan_id}.json").read_text(encoding="utf-8")
     assert SECRET_VALUE not in (settings.batches_dir / f"{rb.id}-review.txt").read_text(encoding="utf-8")
+
+
+# ------------------------------------------------------------------ final review I-5 over MCP
+def test_mcp_batch_refusal_lists_every_client(mcp, monkeypatch, tmp_path):
+    refused = {f"PHR-C{i:02d}": [f"PHR-C{i:02d}: has no release definition: use action onboard"] for i in range(12)}
+    err = bt._refuse_clients(refused, {c: n for n, c in enumerate(refused, 2)})
+    sheet = tmp_path / "s.xlsx"
+    sheet.write_bytes(b"x")
+    monkeypatch.setattr(batch_tools.batches, "plan_batch_from_sheet", lambda *a: (_ for _ in ()).throw(err))
+    monkeypatch.setattr(batch_tools.batches, "plan_batch_rollback", lambda *a: (_ for _ in ()).throw(err))
+    monkeypatch.setattr(plans, "plan_sync", lambda *a, **k: (_ for _ in ()).throw(err))
+    for tool, args in (("batch_plan_from_sheet", {"path": str(sheet)}),
+                       ("batch_plan_rollback", {"batch_id": BAD_ID}),
+                       ("release_plan_sync", {"clients": ["zzb"]})):
+        with pytest.raises(ToolError) as ei:
+            _call(mcp, tool, args)
+        assert "Clients row 13: PHR-C11" in str(ei.value), tool

@@ -7,9 +7,11 @@ DevOps. Only the core ``apply`` tool writes, after the user types ``"<batch id> 
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any, Callable, Dict
 
-from ...mcp_support import READ_ONLY, MCPServer, cap_lists, get_ado, get_settings, run_tool, with_batch_next
+from ...core.redact import scrub
+from ...mcp_support import (READ_ONLY, MCPServer, ToolError, cap_lists, get_ado, get_settings, run_tool,
+                            with_batch_next)
 from . import batches
 from .sheet import write_template
 
@@ -21,7 +23,19 @@ SYNC_ALL_NEXT = ("Each batch is reviewed and approved on its own, the first (sma
                  "release_plan_sync.")
 
 
+MAX_ERROR_CHARS = 4000   # a batch refusal lists every client (and sheet row): not cut at run_tool's 500
 MAX_REFUSED = 50   # refused clients shown by batch_plan_sync_all; ``refused_more`` counts the rest
+
+
+def whole_refusal(fn: Callable[[], Any]) -> Callable[[], Any]:
+    """``fn`` with a ValueError (a batch refusal: every client or sheet row that cannot be planned)
+    raised as a ToolError of up to MAX_ERROR_CHARS, so run_tool does not cut it to 500."""
+    def call() -> Any:
+        try:
+            return fn()
+        except ValueError as e:
+            raise ToolError(scrub(str(e), cap=MAX_ERROR_CHARS)) from None
+    return call
 
 
 def _full_path(path: str) -> Path:
@@ -66,7 +80,7 @@ def register(mcp: MCPServer) -> None:
             if not p.is_file():
                 raise ValueError(f"sheet {p.name} not found")
             return batches.plan_batch_from_sheet(get_ado(s), s, p)[1]
-        return with_batch_next(cap_lists(run_tool(plan)))
+        return with_batch_next(cap_lists(run_tool(whole_refusal(plan))))
 
     @mcp.tool(annotations=READ_ONLY)
     def batch_show(batch_id: str) -> Dict[str, Any]:
@@ -128,4 +142,5 @@ def register(mcp: MCPServer) -> None:
         "<batch id> <count>"; never fill that in yourself.
         """
         s = get_settings()
-        return with_batch_next(cap_lists(run_tool(lambda: batches.plan_batch_rollback(get_ado(s), s, batch_id)[1])))
+        return with_batch_next(cap_lists(run_tool(whole_refusal(
+            lambda: batches.plan_batch_rollback(get_ado(s), s, batch_id)[1]))))

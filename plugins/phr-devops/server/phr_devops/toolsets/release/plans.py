@@ -4,7 +4,12 @@ This is the only code path that writes release definitions. Every target is
 PRODUCTION, so:
 
 * Plan builders (``plan_create``/``plan_sync``/``plan_update``/``plan_rollback``)
-  only read Azure DevOps and save a plan under ``settings.plans_dir``.
+  only read Azure DevOps and save a plan under ``settings.plans_dir``. The collectors
+  (``collect_release_create``/``collect_release_change``) read only and return a
+  ``core.plans.StepSet`` for a larger composed plan (Phase 6).
+* A create step may be planned before the client CI definition exists (an earlier step
+  of the same plan creates it): it is ``pending`` then, its hash (``create_hash``)
+  leaves out the CI reference, and apply resolves the CI by name.
 * A plan stores the inputs, the revisions it was rendered from and a hash of the
   rendered body (``body_hash``), never the body itself and never a secret value.
 * ``apply_plan_id`` runs the saved plan through ``core.plans.execute`` with
@@ -30,16 +35,18 @@ from ...core.ado import AdoError
 from ...core.diff import normalize
 from ...core.guard import TARGET_PARAM, guard_step, guard_target
 from ...core.naming import client_name
-from ...core.plans import Plan, PlanStore, Step, new_plan
+from ...core.plans import Pending, Plan, PlanStore, Step, StepSet, new_plan, pending_note
 from ...core.redact import looks_secret_value, mask_definition, scrub
 from ...core.settings import Settings
 from . import service
 from .client_config import make_client_config
+from .losses import sync_losses
 from .transform import Plan as RenderPlan
 
 __all__ = ["KINDS", "PERMISSION", "ROUTE", "ROUTE_REASON", "MAX_SUMMARY", "REQUIRED_PARAMS",
-           "EXISTS_DETAIL", "body_hash", "describe_changes", "plan_create", "plan_sync",
-           "plan_update", "plan_rollback", "ReleaseEnsurer", "registry", "apply_plan_id"]
+           "EXISTS_DETAIL", "CHANGE_KEYS", "body_hash", "create_hash", "describe_changes", "plan_create",
+           "plan_sync", "plan_update", "plan_rollback", "collect_release_create", "collect_release_change",
+           "ReleaseEnsurer", "registry", "apply_plan_id"]
 
 KINDS = ("ensure_release_created", "ensure_release_synced",
          "ensure_release_updated", "ensure_release_restored")
@@ -53,6 +60,8 @@ EXISTS_DETAIL = "exists; not created by this apply"
 CLIENT_RE = re.compile(r"^PHR-")
 INPUT_KEYS = frozenset({"client", "ci_definition", "path", "deployment_group", "trigger_branch",
                         "variables", "secrets", "approvals", "variable_groups"})
+# What ``collect_release_change`` may set on an existing client (its CI and path stay).
+CHANGE_KEYS = ("variables", "secrets", "approvals", "deployment_group", "trigger_branch", "variable_groups")
 _TARGET_KEYS = ("org", "project", "release_template")
 REL_REV = "release_template_revision"
 # Every step carries the client it writes as ``target`` (== ``client`` == ``Step.target``),
@@ -63,7 +72,7 @@ NO_DEPLOYMENT_GROUP = ("{name}: create needs an explicit deployment_group (a nam
                        "nothing was planned")
 # Stale-check keys every step of a kind must carry; a missing one fails the step (closed).
 REQUIRED_PARAMS: Dict[str, Tuple[str, ...]] = {
-    CREATE: (*_ID_KEYS, *_TARGET_KEYS, "inputs", REL_REV, "body_hash"),
+    CREATE: (*_ID_KEYS, *_TARGET_KEYS, "inputs", REL_REV, "body_hash", "ci_pending"),
     SYNC: (*_ID_KEYS, *_TARGET_KEYS, "inputs", "target_revision", REL_REV, "body_hash"),
     UPDATE: (*_ID_KEYS, *_TARGET_KEYS, "inputs", "target_revision", "body_hash"),
     RESTORE: (*_ID_KEYS, *_TARGET_KEYS, "backup_file", "backup_sha256", "target_revision", "body_hash"),
@@ -123,6 +132,31 @@ def body_hash(body: Mapping[str, Any]) -> str:
     such as ``revision`` are ignored."""
     data = json.dumps(_canon_approvals(mask_definition(dict(body))), sort_keys=True)
     return hashlib.sha256(data.encode("utf-8")).hexdigest()
+
+
+# Every place a rendered artifact names its CI build definition (``transform.set_primary_artifact``).
+_CI_REFERENCE = ("definition", "project", "artifactSourceDefinitionUrl")
+
+
+def create_hash(body: Mapping[str, Any]) -> str:
+    """``body_hash`` of a create body without the CI reference of its artifacts
+    (``sourceId`` and ``definitionReference`` definition, project and source URL): a create
+    planned before its CI definition exists hashes the same as the render at apply,
+    while any other difference (template, inputs) still changes the hash."""
+    d = json.loads(json.dumps(dict(body)))
+    for a in d.get("artifacts") or []:
+        if not isinstance(a, dict):
+            continue
+        a.pop("sourceId", None)
+        ref = a.get("definitionReference")
+        if isinstance(ref, dict):
+            for k in _CI_REFERENCE:
+                ref.pop(k, None)
+    return body_hash(d)
+
+
+def _ci_pending(ci_definition: str) -> Pending:
+    return Pending(f"needs CI definition {ci_definition} (created by an earlier step)")
 
 
 def _file_sha256(path: Path) -> str:
@@ -328,11 +362,14 @@ class _Rendered:
 
     @property
     def hash(self) -> str:
-        return body_hash(self.plan.body)
+        return create_hash(self.plan.body) if self.plan.mode == "create" else body_hash(self.plan.body)
 
 
-def _render(ado: Any, settings: Settings, kind: str, params: Mapping[str, Any]) -> _Rendered:
-    """Render one step from live Azure DevOps. Used at plan time and again at apply."""
+def _render(ado: Any, settings: Settings, kind: str, params: Mapping[str, Any],
+            ci_optional: bool = False) -> _Rendered:
+    """Render one step from live Azure DevOps. Used at plan time and again at apply.
+    ``ci_optional`` (create, plan time only): a missing client CI definition is not an
+    error. Apply never sets it, so a body without its CI is never written."""
     name = params["client"]
     if kind == RESTORE:
         path = _backup_path(settings, name, params.get("backup_file"))
@@ -349,7 +386,7 @@ def _render(ado: Any, settings: Settings, kind: str, params: Mapping[str, Any]) 
             if cfg.deployment_group is None:
                 raise ValueError(NO_DEPLOYMENT_GROUP.format(name=name))
             release_tpl = _load_release_template(ado, settings)
-            sp = service.plan_create(ado, settings, cfg)
+            sp = service.plan_create(ado, settings, cfg, ci_optional=ci_optional)
             r = _Rendered(sp, release_template_revision=release_tpl.get("revision"))
         elif kind == SYNC:
             release_tpl = _load_release_template(ado, settings)
@@ -401,6 +438,14 @@ def _sync_inputs(target: Mapping[str, Any], name: str) -> Tuple[Dict[str, Any], 
     return out, warnings
 
 
+def _sync_warnings(r: _Rendered, own: Mapping[str, Any], extra: List[str]) -> List[str]:
+    """The render's warnings, without "will be converted to a SECRET" for the names the
+    client already holds as secrets (``own``: its ``_sync_inputs``), plus ``extra``."""
+    already = set(own.get("secrets") or [])
+    return [x for x in r.plan.warnings
+            if not any(x == f"variable '{k}' will be converted to a SECRET" for k in already)] + extra
+
+
 def _step(n: int, kind: str, name: str, summary: str, params: Dict[str, Any]) -> Step:
     return Step(id=str(n), kind=kind, target=name, summary=summary, permission=PERMISSION, params=params)
 
@@ -450,7 +495,7 @@ def plan_create(ado: Any, settings: Settings, inputs: Mapping[str, Any]) -> Tupl
     params: Dict[str, Any] = {**_base_params(settings, name), "inputs": clean}
     r = _render(ado, settings, CREATE, params)
     _raise_errors(name, r.plan.errors)
-    params.update(release_template_revision=r.release_template_revision, body_hash=r.hash)
+    params.update(release_template_revision=r.release_template_revision, body_hash=r.hash, ci_pending=False)
     step = _step(1, CREATE, name, _create_summary(name, settings.release_template, r.plan.body), params)
     return _finish(settings, "create", [step], {name: r.plan.warnings}, [], {})
 
@@ -515,11 +560,9 @@ def plan_sync(ado: Any, settings: Settings, clients: Optional[List[str]], all_cl
             if r.plan.errors:
                 step_errors[key] = list(r.plan.errors)
                 continue
-            already = set(sync_inputs.get("secrets") or [])
-            w = [x for x in r.plan.warnings
-                 if not any(x == f"variable '{k}' will be converted to a SECRET" for k in already)]
-            if w + extra:
-                warnings[name] = w + extra
+            w = _sync_warnings(r, sync_inputs, extra)
+            if w:
+                warnings[name] = w
             if not r.changes:
                 unchanged.append(name)
                 continue
@@ -552,6 +595,122 @@ def plan_rollback(ado: Any, settings: Settings, client: str,
     return _finish(settings, "rollback", [step], {name: r.plan.warnings}, [], {})
 
 
+# ---------------------------------------------------------------- collectors
+def collect_release_create(ado: Any, settings: Settings, inputs: Mapping[str, Any], *,
+                           first_id: int = 1) -> StepSet:
+    """The create step for a new client, as a ``StepSet`` for a composed plan (Phase 6).
+    Same inputs as ``plan_create``; ``deployment_group`` is required. The client CI
+    definition may not exist yet (an earlier step creates it): the step is then
+    ``pending: needs CI definition ...`` and apply resolves the CI by name. Reads only;
+    ValueError for invalid inputs, the write guard, an existing release definition or any
+    render error."""
+    clean = _clean_inputs(inputs)
+    cfg = _config(clean)
+    name = cfg.name
+    _guard_or_value_error(settings, name)
+    params: Dict[str, Any] = {**_base_params(settings, name), "inputs": clean}
+    try:
+        r = _render(ado, settings, CREATE, params, ci_optional=True)
+        _raise_errors(name, r.plan.errors)
+        ci = service.find_ci(ado, cfg.ci_definition)
+    except AdoError as e:
+        raise ValueError(f"{name}: {scrub(str(e))}") from None
+    params.update(release_template_revision=r.release_template_revision, body_hash=r.hash,
+                  ci_pending=ci is None)
+    summary = _create_summary(name, settings.release_template, r.plan.body)
+    state = "would_change"
+    if ci is None:
+        pending = _ci_pending(cfg.ci_definition)
+        summary = _summary(summary + pending_note(pending))
+        state = f"pending: {pending}"
+    step = _step(first_id, CREATE, name, summary, params)
+    return StepSet([step], [scrub(w) for w in r.plan.warnings], {step.id: state})
+
+
+def _overlay(base: Mapping[str, Any], given: Mapping[str, Any]) -> Dict[str, Any]:
+    """``base`` (the client's own sync inputs) with the given values set: variables merged
+    by name, secret names added, the other ``CHANGE_KEYS`` replaced."""
+    out = dict(base)
+    for k in CHANGE_KEYS:
+        if k not in given:
+            continue
+        if k == "variables":
+            out[k] = {**(base.get(k) or {}), **given[k]}
+        elif k == "secrets":
+            out[k] = sorted(set(base.get(k) or []) | set(given[k]))
+        else:
+            out[k] = given[k]
+    return out
+
+
+def _sync_step_params(ado: Any, settings: Settings, name: str, given: Mapping[str, Any],
+                      allow_stage_removal: bool) -> Tuple[Dict[str, Any], Dict[str, Any], List[str]]:
+    """SYNC params for ``name`` (the client's own CI, branch and secrets, then ``given``),
+    the client's own sync inputs and the warnings ``_sync_inputs`` adds. ValueError when
+    there is no definition."""
+    live = ado.find_release_definition(name)
+    if not live:
+        raise ValueError(f"release definition {name!r} does not exist; onboard the client first")
+    if live.get("name") != name:
+        raise ValueError(_non_canonical(live.get("name"), name))
+    base, extra = _sync_inputs(live, name)
+    if "trigger_branch" in given:
+        extra = []                          # the given branch replaces the release template's
+    params = {**_base_params(settings, name), "inputs": _overlay(base, given),
+              "allow_stage_removal": bool(allow_stage_removal)}
+    return params, base, extra
+
+
+def collect_release_change(ado: Any, settings: Settings, inputs: Mapping[str, Any], *, sync: bool,
+                           allow_stage_removal: bool = False, allow_sync_loss: bool = False,
+                           first_id: int = 1) -> StepSet:
+    """One release step for an existing client, as a ``StepSet`` (Phase 6): one PUT.
+
+    ``sync=True``: sync with the release template, keeping the client's CI, trigger branch
+    and secrets, then set the given values (``CHANGE_KEYS``). What the sync would drop is
+    checked (``losses.sync_losses``): a stage secret variable or a release variable group
+    is refused unless ``allow_sync_loss``; then, like every other loss, it is a warning.
+    ``sync=False``: a plain value update, as ``plan_update``. Nothing to change: no step and
+    the client in ``unchanged``. Reads only; ValueError on any refusal."""
+    clean = _clean_inputs(inputs)
+    fixed = sorted(set(clean) - {"client", *CHANGE_KEYS})
+    if fixed:
+        raise ValueError(f"{fixed} cannot be changed on an existing client (allowed: {list(CHANGE_KEYS)}); "
+                         "it keeps its CI definition and path")
+    name = _config(clean).name
+    _guard_or_value_error(settings, name)
+    given = {k: v for k, v in clean.items() if k != "client"}
+    try:
+        if sync:
+            kind, mode = SYNC, "sync"
+            params, own, extra = _sync_step_params(ado, settings, name, given, allow_stage_removal)
+        else:
+            kind, mode, own, extra = UPDATE, "update", {}, []
+            params = {**_base_params(settings, name), "inputs": clean}
+        r = _render(ado, settings, kind, params)
+    except AdoError as e:
+        raise ValueError(f"{name}: {scrub(str(e))}") from None
+    _raise_errors(name, r.plan.errors)
+    warnings = _sync_warnings(r, own, extra) if sync else list(r.plan.warnings)
+    if sync:
+        refused, warned = sync_losses(r.plan.current or {}, r.plan.body)
+        if refused and not allow_sync_loss:
+            raise ValueError(f"{name}: the sync would drop what cannot be restored: {'; '.join(refused)}. "
+                             "Set allow_sync_loss to accept these losses")
+        warnings += refused + warned
+    out = StepSet([], [scrub(w) for w in warnings])
+    if not r.changes:
+        out.unchanged.append(name)
+        return out
+    params.update(target_revision=r.target_revision, body_hash=r.hash, changes=r.changes)
+    if sync:
+        params[REL_REV] = r.release_template_revision
+    step = _step(first_id, kind, name, _changes_summary(mode, name, r.changes), params)
+    out.steps.append(step)
+    out.states[step.id] = "would_change"
+    return out
+
+
 # ------------------------------------------------------------------ ensurers
 class ReleaseEnsurer:
     """``core.plans.Ensurer`` for every kind in KINDS."""
@@ -580,10 +739,14 @@ class ReleaseEnsurer:
 
     def check(self, step: Step, ado: Any):
         """True when nothing is left to change (for create, EXISTS_DETAIL, which is
-        truthy: the definition exists and this apply does not create it). Reads only."""
+        truthy: the definition exists and this apply does not create it). A create whose
+        client CI definition does not exist yet is ``Pending``. Reads only."""
         self._verify_step(step)
         if step.kind == CREATE:
-            return EXISTS_DETAIL if ado.find_release_definition(step.target) is not None else False
+            if ado.find_release_definition(step.target) is not None:
+                return EXISTS_DETAIL
+            ci = _config(step.params["inputs"]).ci_definition
+            return _ci_pending(ci) if service.find_ci(ado, ci) is None else False
         r = _render(ado, self.settings, step.kind, step.params)
         _raise_errors(step.target, r.plan.errors)
         return not r.changes

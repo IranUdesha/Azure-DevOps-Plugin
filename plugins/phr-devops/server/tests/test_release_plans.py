@@ -13,6 +13,7 @@ from phr_devops.toolsets.release import plans
 FIXTURE = Path(__file__).parent / "fixtures" / "PHR-ABC.json"
 SECRET_VALUE = "Sup3r-S3cret-Value-42"
 PERMISSION = "Release Management: Edit release pipeline"
+PROJECT_ID = "cca706a2-6c9d-4d09-ba3b-63aa85ce4972"
 
 
 class FakeAdo:
@@ -27,6 +28,9 @@ class FakeAdo:
         self.next_sub = 5000
         self.backup_dir = None          # set by tests that check backup-before-PUT
         self.backups_at_put = []
+        self.build_defs = None          # None: every CI name exists; a dict (name -> id) once a test opts in
+        self.org_api = "https://dev.azure.com/test-org/_apis"
+        self.project = "Test Project"
 
     def _key(self, name):
         return next((k for k in self.defs if k.lower() == name.lower()), None)
@@ -62,7 +66,17 @@ class FakeAdo:
         return [{"id": d.get("id"), "name": d["name"], "path": d.get("path")} for d in self.defs.values()]
 
     def get_build_definition(self, name):
-        return {"id": 600 + len(name), "name": name, "project": {"id": "cca706a2-6c9d-4d09-ba3b-63aa85ce4972"}}
+        if self.build_defs is None:
+            return {"id": 600 + len(name), "name": name, "project": {"id": PROJECT_ID}}
+        k = next((k for k in self.build_defs if k.lower() == name.lower()), None)
+        if k is None:
+            raise AdoError(404, f"Expected exactly one CI build definition named {name!r}, found 0")
+        return {"id": self.build_defs[k], "name": k, "project": {"id": PROJECT_ID}}
+
+    def get_json(self, url, params=None):
+        if url.startswith(f"{self.org_api}/projects/"):
+            return {"id": PROJECT_ID, "name": self.project}
+        raise AdoError(404, f"unexpected GET {url}")
 
     def get_deployment_group(self, name):
         return {"id": 470}
@@ -96,6 +110,11 @@ class FakeAdo:
         return json.loads(json.dumps(body))
 
     # test helpers -------------------------------------------------------
+    def add_build_definition(self, name, id):
+        """An earlier step (or someone) creates a CI build definition."""
+        self.build_defs = dict(self.build_defs or {})
+        self.build_defs[name] = id
+
     def bump(self, name, **changes):
         """Someone else edits the definition in Azure DevOps."""
         d = self.defs[self._key(name)]
@@ -179,7 +198,8 @@ def test_plan_create_saves_plan_and_changes_nothing(ado, settings):
     assert (step.id, step.kind, step.target, step.permission) == (
         "1", "ensure_release_created", "PHR-ZZTEST", PERMISSION)
     assert set(step.params) == {"client", "target", "org", "project", "release_template", "inputs",
-                                "release_template_revision", "body_hash"}
+                                "release_template_revision", "body_hash", "ci_pending"}
+    assert step.params["ci_pending"] is False
     assert (step.params["org"], step.params["project"], step.params["release_template"]) == (
         "test-org", "Test Project", "PHR-ABC")
     assert step.params["release_template_revision"] == 140
@@ -858,3 +878,226 @@ def test_plan_with_old_template_keys_fails_closed(ado, settings, kind):
     assert out[0]["status"] == "failed"
     assert "release_template" in out[0]["detail"] and "create a new plan" in out[0]["detail"]
     assert (len(ado.posts), len(ado.puts)) == (posts, puts)
+
+
+# ------------------------------------- Phase 6: create without the CI; release collectors
+def _run(ado, settings, steps, apply=False):
+    from phr_devops.core.plans import execute, new_plan
+    from phr_devops.toolsets.registry import build_registry
+    return execute(new_plan("t", steps), build_registry(settings), ado, apply=apply,
+                   audit_dir=settings.audit_dir)
+
+
+def _primary(body):
+    return next(a for a in body["artifacts"] if a.get("isPrimary"))
+
+
+def test_create_plans_without_ci_and_applies_once_ci_exists(ado, settings):
+    ado.build_defs = {}                                      # no CI definition PHR-ZZTEST yet
+    s = plans.collect_release_create(ado, settings, inputs(deployment_group=7))
+    [step] = s.steps
+    assert step.id == "1" and step.kind == "ensure_release_created" and step.target == "PHR-ZZTEST"
+    assert s.states["1"].startswith("pending: needs CI definition PHR-ZZTEST")
+    assert "[pending: needs CI definition PHR-ZZTEST" in step.summary
+    assert step.params["ci_pending"] is True and not ado.posts
+    assert [r.status for r in _run(ado, settings, s.steps)] == ["pending"]
+    ado.add_build_definition("PHR-ZZTEST", id=42)
+    res = _run(ado, settings, s.steps, apply=True)
+    assert res[0].status == "changed", res[0].detail
+    assert "[pending" not in res[0].detail
+    art = _primary(ado.posts[-1])
+    assert art["definitionReference"]["definition"] == {"id": "42", "name": "PHR-ZZTEST"}
+    assert art["sourceId"] == f"{PROJECT_ID}:42"
+    assert "definitionId=42" in art["definitionReference"]["artifactSourceDefinitionUrl"]["id"]
+
+
+def test_create_with_existing_ci_would_change(ado, settings):
+    s = plans.collect_release_create(ado, settings, inputs(), first_id=6)
+    [step] = s.steps
+    assert step.id == "6" and s.states == {"6": "would_change"}
+    assert step.params["ci_pending"] is False and "[pending" not in step.summary
+    assert any("EMPTY" in w for w in s.warnings) and s.unchanged == []
+    res = _run(ado, settings, s.steps, apply=True)
+    assert res[0].status == "changed" and len(ado.posts) == 1
+
+
+def test_create_still_pending_at_apply_fails_without_post(ado, settings, monkeypatch):
+    monkeypatch.setattr("phr_devops.core.ado.time.sleep", lambda s: None)
+    ado.build_defs = {}
+    s = plans.collect_release_create(ado, settings, inputs())
+    res = _run(ado, settings, s.steps, apply=True)
+    assert res[0].status == "failed" and "dependency missing" in res[0].detail
+    assert "needs CI definition PHR-ZZTEST" in res[0].detail and not ado.posts
+
+
+def test_create_pending_still_refuses_a_changed_render(ado, settings):
+    ado.build_defs = {}
+    s = plans.collect_release_create(ado, settings, inputs())
+    ado.add_build_definition("PHR-ZZTEST", id=42)
+    ado.defs["PHR-ABC"]["variables"]["port"]["value"] = "1234"   # template edited, same revision
+    s.steps[0].params["inputs"]["variables"]["port"] = 4999          # or the inputs differ at apply
+    res = _run(ado, settings, s.steps, apply=True)
+    assert res[0].status == "failed" and "rendered definition differs" in res[0].detail
+    assert not ado.posts
+
+
+def test_collect_create_refusals(ado, settings):
+    with pytest.raises(ValueError, match="deployment_group"):
+        plans.collect_release_create(ado, settings, inputs(deployment_group=None))
+    with pytest.raises(ValueError, match="PHR_WRITE_TARGETS"):
+        plans.collect_release_create(ado, settings, inputs("xyz"))
+    created(ado, settings)
+    with pytest.raises(ValueError, match="already exists"):
+        plans.collect_release_create(ado, settings, inputs())
+
+
+def test_plan_create_still_needs_the_ci(ado, settings):
+    ado.build_defs = {}
+    with pytest.raises(AdoError, match="PHR-ZZTEST"):
+        plans.plan_create(ado, settings, inputs())
+
+
+def test_create_hash_ignores_ci_reference_only():
+    body = json.loads(FIXTURE.read_text(encoding="utf-8-sig"))
+    other = json.loads(json.dumps(body))
+    art = _primary(other)
+    art["sourceId"] = f"{PROJECT_ID}:42"
+    art["definitionReference"]["definition"] = {"id": "42", "name": "PHR-ZZTEST"}
+    art["definitionReference"]["project"] = {"id": "p2", "name": "elsewhere"}
+    url = art["definitionReference"]["artifactSourceDefinitionUrl"]
+    url["id"] = url["id"].replace("definitionId=530", "definitionId=42")
+    assert plans.create_hash(body) == plans.create_hash(other)
+    assert plans.body_hash(body) != plans.body_hash(other)
+    task = other["environments"][0]["deployPhases"][0]["workflowTasks"][0]
+    task["inputs"] = {**(task.get("inputs") or {}), "extra": "changed"}
+    assert plans.create_hash(body) != plans.create_hash(other)
+
+
+def test_create_step_stores_create_hash(ado, settings):
+    plan, _res = plans.plan_create(ado, settings, inputs())
+    p = plan.steps[0].params
+    from phr_devops.toolsets.release import service
+    from phr_devops.toolsets.release.plans import _config
+    body = service.plan_create(ado, settings, _config(p["inputs"])).body
+    assert p["body_hash"] == plans.create_hash(body) != plans.body_hash(body)
+
+
+def test_old_create_step_without_ci_pending_is_refused(ado, settings):
+    _plan, res = plans.plan_create(ado, settings, inputs())
+    _rewrite(settings, res["plan_id"], lambda p: p.pop("ci_pending"))
+    out = plans.apply_plan_id(ado, settings, res["plan_id"])
+    assert out[0]["status"] == "failed"
+    assert "ci_pending" in out[0]["detail"] and "create a new plan" in out[0]["detail"]
+    assert not ado.posts
+
+
+def _with_stage_secret(ado):
+    db = ado.defs["PHR-ZZTEST"]["environments"][0]
+    db["variables"] = {"stage_pw": {"value": SECRET_VALUE, "isSecret": True},
+                       "site_port": {"value": "8443"}}
+
+
+def test_change_sync_refused_without_allow_sync_loss(ado, settings):
+    created(ado, settings)
+    _with_stage_secret(ado)
+    with pytest.raises(ValueError, match="allow_sync_loss") as e:
+        plans.collect_release_change(ado, settings, {"client": "zztest"}, sync=True)
+    assert "stage_pw" in str(e.value) and SECRET_VALUE not in str(e.value)
+    s = plans.collect_release_change(ado, settings, {"client": "zztest"}, sync=True, allow_sync_loss=True)
+    [step] = s.steps
+    assert step.kind == "ensure_release_synced" and s.states == {"1": "would_change"}
+    joined = " | ".join(s.warnings)
+    assert "secret variable 'stage_pw' would be dropped" in joined and "'site_port'" in joined
+    assert SECRET_VALUE not in joined and "8443" not in joined
+
+
+def test_change_sync_refuses_a_release_variable_group(ado, settings):
+    created(ado, settings)
+    ado.defs["PHR-ZZTEST"]["variableGroups"] = [9]
+    with pytest.raises(ValueError, match="allow_sync_loss") as e:
+        plans.collect_release_change(ado, settings, {"client": "zztest"}, sync=True)
+    assert "9" in str(e.value)
+
+
+def test_change_sync_only_warns_about_plain_losses(ado, settings):
+    created(ado, settings)
+    ado.defs["PHR-ZZTEST"]["environments"][0]["variables"] = {"site_port": {"value": "8443"}}
+    s = plans.collect_release_change(ado, settings, {"client": "zztest"}, sync=True)
+    assert len(s.steps) == 1 and any("'site_port'" in w for w in s.warnings)
+
+
+def test_change_sync_with_values_is_one_put(ado, settings):
+    created(ado, settings)
+    ado.add_template_task()
+    s = plans.collect_release_change(ado, settings, {"client": "zztest", "variables": {"port": "4099"},
+                                                      "secrets": ["extra_pw"]}, sync=True, first_id=3)
+    [step] = s.steps
+    assert step.id == "3" and step.kind == "ensure_release_synced" and s.states == {"3": "would_change"}
+    p = step.params
+    assert p["inputs"]["ci_definition"] == "PHR-ZZTEST" and p["inputs"]["trigger_branch"] == "main"
+    assert set(p["inputs"]["secrets"]) == {"db_user_pw", "dab_db_user_pw", "api_key", "extra_pw"}
+    assert p["inputs"]["variables"] == {"port": "4099"}
+    assert "stage Deploy DB: task New template step added" in p["changes"]
+    assert not any("converted to a SECRET" in w and "db_user_pw" in w for w in s.warnings)
+    ado.backup_dir = settings.backup_dir
+    res = _run(ado, settings, s.steps, apply=True)
+    assert res[0].status == "changed", res[0].detail
+    assert len(ado.puts) == 1 and len(ado.backups_at_put[0]) == 1          # backed up before the one PUT
+    live = ado.find_release_definition("PHR-ZZTEST")
+    assert live["variables"]["port"]["value"] == "4099"
+    assert live["variables"]["extra_pw"]["isSecret"] is True
+    assert "New template step" in plans._tasks(live["environments"][0])
+    again = plans.collect_release_change(ado, settings, {"client": "zztest", "variables": {"port": "4099"}},
+                                         sync=True)
+    assert again.steps == [] and again.unchanged == ["PHR-ZZTEST"]
+
+
+def test_change_without_sync_is_update(ado, settings):
+    created(ado, settings)
+    ado.add_template_task()
+    s = plans.collect_release_change(ado, settings, {"client": "zztest", "variables": {"port": "4099"}},
+                                     sync=False)
+    [step] = s.steps
+    assert step.kind == "ensure_release_updated" and s.states == {"1": "would_change"}
+    assert step.params["changes"] == ["variable port changed"]
+    res = _run(ado, settings, s.steps, apply=True)
+    assert res[0].status == "changed" and len(ado.puts) == 1
+    live = ado.find_release_definition("PHR-ZZTEST")
+    assert live["variables"]["port"]["value"] == "4099"
+    assert "New template step" not in plans._tasks(live["environments"][0])
+
+
+def test_change_with_nothing_to_change_is_unchanged(ado, settings):
+    created(ado, settings)
+    for sync in (True, False):
+        s = plans.collect_release_change(ado, settings, {"client": "zztest"}, sync=sync)
+        assert s.steps == [] and s.states == {} and s.unchanged == ["PHR-ZZTEST"]
+
+
+def test_change_refusals(ado, settings):
+    with pytest.raises(ValueError, match="does not exist"):
+        plans.collect_release_change(ado, settings, {"client": "zztest"}, sync=True)
+    with pytest.raises(ValueError, match="does not exist"):
+        plans.collect_release_change(ado, settings, {"client": "zztest"}, sync=False)
+    with pytest.raises(ValueError, match="PHR_WRITE_TARGETS"):
+        plans.collect_release_change(ado, settings, {"client": "xyz"}, sync=True)
+    created(ado, settings)
+    for key, value in (("ci_definition", "OTHER-CI"), ("path", "\\elsewhere")):
+        with pytest.raises(ValueError, match=key):
+            plans.collect_release_change(ado, settings, {"client": "zztest", key: value}, sync=True)
+    with pytest.raises(ValueError, match="secrets"):
+        plans.collect_release_change(ado, settings, {"client": "zztest",
+                                                     "variables": {"Alert_Path": "-password hunter2"}},
+                                     sync=True)
+    ado.defs["PHR-ZZTEST"]["environments"].append({"name": "Client only", "variables": {}})
+    with pytest.raises(ValueError, match="allow-stage-removal|REMOVED"):
+        plans.collect_release_change(ado, settings, {"client": "zztest"}, sync=True)
+    s = plans.collect_release_change(ado, settings, {"client": "zztest"}, sync=True, allow_stage_removal=True)
+    assert len(s.steps) == 1 and s.steps[0].params["allow_stage_removal"] is True
+
+
+def test_change_sync_still_warns_when_a_given_secret_converts_a_variable(ado, settings):
+    created(ado, settings)
+    s = plans.collect_release_change(ado, settings, {"client": "zztest", "secrets": ["site_name"]}, sync=True)
+    assert "variable 'site_name' will be converted to a SECRET" in s.warnings
+    assert not any("'db_user_pw' will be converted" in w for w in s.warnings)

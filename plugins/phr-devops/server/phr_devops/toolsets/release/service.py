@@ -6,19 +6,42 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
 from ...core import backup
-from ...core.ado import AdoClient, AdoError
+from ...core.ado import AdoClient, AdoError, seg
 from ...core.settings import Settings
 from .client_config import ClientConfig
 from .transform import Context, Plan, render, strip_readonly
 
 
-def build_context(ado: AdoClient, settings: Settings, cfg: ClientConfig, need_ci: bool) -> Context:
+def find_ci(ado: AdoClient, name: str) -> Optional[Dict[str, Any]]:
+    """The CI build definition ``name``, or None when Azure DevOps answers 404 (not
+    exactly one definition by that name). Any other error propagates."""
+    try:
+        return ado.get_build_definition(name)
+    except AdoError as e:
+        if e.status == 404:
+            return None
+        raise
+
+
+def build_context(ado: AdoClient, settings: Settings, cfg: ClientConfig, need_ci: bool,
+                  ci_optional: bool = False) -> Context:
+    """Resolve everything ``render`` needs. With ``ci_optional`` a missing CI definition
+    is not an error: ``ci_definition_id`` stays None, ``ci_pending`` is True and the
+    project id comes from the project itself (the CI is resolved by name at apply)."""
     ctx = Context(release_template_name=settings.release_template)
     if need_ci:
-        bd = ado.get_build_definition(cfg.ci_definition)
-        ctx.project_id = bd["project"]["id"]
-        ctx.ci_definition_id = int(bd["id"])
-        ctx.ci_definition_name = bd["name"]
+        bd = find_ci(ado, cfg.ci_definition) if ci_optional else ado.get_build_definition(cfg.ci_definition)
+        if bd is None:
+            project_id = ado.get_json(f"{ado.org_api}/projects/{seg(ado.project)}").get("id")
+            if not project_id:
+                raise AdoError(404, f"project {ado.project!r} not found")
+            ctx.project_id = project_id
+            ctx.ci_definition_name = cfg.ci_definition
+            ctx.ci_pending = True
+        else:
+            ctx.project_id = bd["project"]["id"]
+            ctx.ci_definition_id = int(bd["id"])
+            ctx.ci_definition_name = bd["name"]
     dg = cfg.deployment_group
     if isinstance(dg, int) or (isinstance(dg, str) and dg.isdigit()):
         ctx.deployment_group_id = int(dg)
@@ -38,12 +61,13 @@ def _release_template(ado: AdoClient, settings: Settings) -> Dict[str, Any]:
     return t
 
 
-def plan_create(ado: AdoClient, settings: Settings, cfg: ClientConfig) -> Plan:
+def plan_create(ado: AdoClient, settings: Settings, cfg: ClientConfig, ci_optional: bool = False) -> Plan:
+    """Render the create body. ``ci_optional``: see ``build_context``."""
     if ado.find_release_definition(cfg.name):
         p = Plan("create", cfg.name, {})
         p.errors.append(f"release definition {cfg.name!r} already exists; use 'sync' or 'update'")
         return p
-    ctx = build_context(ado, settings, cfg, need_ci=True)
+    ctx = build_context(ado, settings, cfg, need_ci=True, ci_optional=ci_optional)
     return render(_release_template(ado, settings), cfg, ctx, "create")
 
 

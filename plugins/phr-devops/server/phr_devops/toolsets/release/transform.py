@@ -30,6 +30,7 @@ class Context:
     project_id: Optional[str] = None
     ci_definition_id: Optional[int] = None
     ci_definition_name: Optional[str] = None
+    ci_pending: bool = False          # the CI does not exist yet (an earlier plan step creates it)
     deployment_group_id: Optional[int] = None
     approver_ids: Dict[str, str] = field(default_factory=dict)        # email -> identity id
 

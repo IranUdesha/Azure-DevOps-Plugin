@@ -53,6 +53,8 @@ Created by Iran Udesha, Senior DevOps Engineer.
 
 The result lists each step as `changed`, `unchanged`, `failed` or `skipped`, with the backup paths and the audit log folder. Re-running a finished plan changes nothing. See ADR-0015.
 
+A release create plan saved by an earlier version is refused at apply with "create a new plan": create steps now record whether the client CI definition existed at plan time (`ci_pending`) and hash the rendered body without its CI reference, so a create planned before its CI pipeline exists is applied once an earlier step has created it.
+
 ### Write guard (`PHR_WRITE_TARGETS`)
 
 `PHR_WRITE_TARGETS` is an optional comma-separated list of client names that may be written, for example `PHR-ZZTEST,PHR-ABCD`. It defaults to `PHR-ZZTEST`. The release template (`PHR_RELEASE_TEMPLATE`) and the repo template (`PHR_REPO_TEMPLATE`) are never writable. Planning refuses a target that is not listed. Every step names its client in `params.target`; the MCP `apply` tool and the CLI `apply` both refuse the whole plan, before any step runs, if any step's target is refused, and each step is guarded again right before it writes (ADR-0018). A plan saved by an earlier version, without `target`, is refused: create a new plan. With `release_plan_sync` and `all_clients`, clients that are not listed appear under `step_errors`.

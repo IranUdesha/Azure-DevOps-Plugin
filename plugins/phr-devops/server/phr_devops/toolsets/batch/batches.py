@@ -28,7 +28,7 @@ from ...core.plans import PLAN_ID_RE, Plan, PlanStore, StepSet, new_plan_id
 from ...core.redact import scrub
 from ...core.settings import Settings
 from ..clients.plans import build_client_plan, collect_client_change, collect_client_onboard
-from ..release.plans import CLIENT_RE, _load_release_template, collect_release_rollback
+from ..release.plans import CLIENT_RE, _load_release_template, _non_canonical, collect_release_rollback
 from .sheet import ClientRow, SheetError, check_sheet_live, read_sheet
 
 __all__ = ["BATCH_ID_RE", "CONFIRM_FORMAT", "BatchEntry", "Batch", "BatchStore", "SheetError",
@@ -340,7 +340,7 @@ def plan_batch_sync(ado: Any, settings: Settings, clients: List[str], *, allow_s
 
 def plan_batch_sync_all(ado: Any, settings: Settings, *, first_batch_size: int = 0,
                         allow_stage_removal: bool = False, allow_sync_loss: bool = False) -> Dict[str, Any]:
-    """Sync the release template onto EVERY client: each ``PHR-*`` release definition except
+    """Sync the release template onto EVERY client: each ``PHR-*`` release definition (any case) except
     the templates, in name order, split into batches of ``first_batch_size`` (if over 0, a
     small first look) and then of ``settings.batch_max``. Each batch is planned and saved on
     its own, all or nothing: a batch holding a refused client is not saved, and all its
@@ -352,8 +352,10 @@ def plan_batch_sync_all(ado: Any, settings: Settings, *, first_batch_size: int =
         raise ValueError(f"first_batch_size {first_batch_size} is over PHR_BATCH_MAX ({settings.batch_max}), "
                          "the most clients one batch may hold")
     _load_release_template(ado, settings)
+    # Case-insensitive: a lowercase ``phr-x`` definition is listed (and refused as non-canonical
+    # below), never skipped silently.
     names = sorted({d["name"] for d in ado.list_release_definitions()
-                    if CLIENT_RE.match(d.get("name") or "") and not settings.is_template(d["name"])})
+                    if CLIENT_RE.match((d.get("name") or "").upper()) and not settings.is_template(d["name"])})
     if not names:
         raise ValueError("no client release definitions (PHR-*) found; nothing to sync")
     first = min(first_batch_size, len(names))
@@ -366,9 +368,14 @@ def plan_batch_sync_all(ado: Any, settings: Settings, *, first_batch_size: int =
         bad: Dict[str, List[str]] = {}
         for raw in chunk:
             try:
-                stored.append(_sync_stored(client_name(raw), allow_stage_removal, allow_sync_loss))
+                name = client_name(raw)
             except ValueError as e:
                 bad[raw] = [scrub(str(e))]
+                continue
+            if raw != name:   # e.g. phr-x or PHR-ZzTest: a sync would rename it
+                bad[name] = [scrub(f"{name}: {_non_canonical(raw, name)}")]
+                continue
+            stored.append(_sync_stored(name, allow_stage_removal, allow_sync_loss))
         planned, more = _collect_each(ado, settings, stored)
         bad.update(more)
         if bad:
@@ -465,16 +472,21 @@ def plan_batch_rollback(ado: Any, settings: Settings, batch_id: str) -> Tuple[Ba
     found, statuses, refused = _read_results(settings, chain)
     if refused:
         raise _refuse_clients(refused)
+    onboarded = sorted({e.client for b in chain for e in b.entries if e.action == "onboard"
+                        and statuses.get(e.client, set()) & {"done", "failed"}})
     if not found:
-        raise ValueError(f"batch {batch_id}: nothing to roll back: no apply of it (or of a batch it superseded) "
-                         "wrote a release definition backup")
+        why = (f"batch {batch_id}: nothing to roll back: no apply of it (or of a batch it superseded) "
+               "wrote a release definition backup")
+        if onboarded:
+            why += (f". {_named(onboarded)} were onboarded by this batch: the repo, groups, CI pipeline, branch "
+                    "policies and release pipeline created for them are not deleted (no-delete rule). Decide in "
+                    "Azure DevOps whether to remove them")
+        raise ValueError(why)
     stored = [{"client": c, "action": "rollback", "backup_file": str(min(found[c])[2])} for c in sorted(found)]
     planned, refused = _collect_each(ado, settings, stored)
     if refused:
         raise _refuse_clients(refused)
     notes = [SECRETS_NOT_RESTORED]
-    onboarded = sorted({e.client for b in chain for e in b.entries if e.action == "onboard"
-                        and statuses.get(e.client, set()) & {"done", "failed"}})
     if onboarded:
         notes.append(f"Only release definitions are restored. {_named(onboarded)} were onboarded by this batch: "
                      "the repo, groups, CI pipeline, branch policies and release pipeline created for them are "

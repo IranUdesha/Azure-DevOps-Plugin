@@ -664,3 +664,39 @@ def test_mcp_batch_review_lists_are_capped(mcp, monkeypatch):
         out = _data(_call(mcp, tool, args))
         assert len(out["changing"]) == 200 and len(out["warnings"]["PHR-C1"]) == 200, tool
         assert out["truncated"] == {"changing": 300, "warnings.PHR-C1": 300}, tool
+
+
+# ------------------------------------------------------------------ final review M-5, M-6, M-7
+def test_mcp_sync_all_refused_is_capped(mcp, monkeypatch):
+    refused = {f"PHR-C{i:03d}": [f"reason {i}"] for i in range(70)}
+    monkeypatch.setattr(batch_tools.batches, "plan_batch_sync_all", lambda *a, **k: {
+        "batches": [], "refused": dict(refused), "clients": 70, "confirm_format": "<batch id> <count>"})
+    out = _data(_call(mcp, "batch_plan_sync_all", {}))
+    assert list(out["refused"]) == [f"PHR-C{i:03d}" for i in range(50)]
+    assert out["refused_more"] == 20
+
+
+def test_rollback_of_an_onboard_only_batch_names_the_onboarded_clients(ado, settings):
+    batch, _ = _sync_batch_applied(ado, settings, ("zztest",))
+    record = json.loads((settings.batches_dir / f"{batch.id}.json").read_text(encoding="utf-8"))
+    record["entries"] = [dict(record["entries"][0], client=c, action="onboard") for c in ("PHR-NEWA", "PHR-NEWB")]
+    (settings.batches_dir / f"{batch.id}.json").write_text(json.dumps(record), encoding="utf-8")
+    for p in settings.batches_dir.glob(f"{batch.id}-result-*.json"):
+        p.unlink()
+    _result_file(settings, batch.id, "29990101-000000", [{"client": "PHR-NEWA", "status": "done", "backups": []},
+                                                         {"client": "PHR-NEWB", "status": "failed", "backups": []}])
+    with pytest.raises(ValueError) as ei:
+        bt.plan_batch_rollback(ado, settings, batch.id)
+    msg = str(ei.value)
+    assert "nothing to roll back" in msg and "PHR-NEWA" in msg and "PHR-NEWB" in msg and "not deleted" in msg
+    for word in ("repo", "groups", "CI", "policies", "release"):
+        assert word in msg, word
+
+
+def test_sync_all_lists_a_lowercase_definition_as_non_canonical(world, tmp_path):
+    s = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC",
+                 home=tmp_path / "h", batch_max=3)
+    out = bt.plan_batch_sync_all(ListAdo(["PHR-C1", "phr-low", "PHR-C2"]), s)
+    assert "PHR-LOW" in out["refused"] and "rename" in out["refused"]["PHR-LOW"][0].lower()
+    assert "phr-low" in out["refused"]["PHR-LOW"][0]
+    assert out["batches"] == [] and out["clients"] == 3

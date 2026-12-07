@@ -21,6 +21,9 @@ SYNC_ALL_NEXT = ("Each batch is reviewed and approved on its own, the first (sma
                  "release_plan_sync.")
 
 
+MAX_REFUSED = 50   # refused clients shown by batch_plan_sync_all; ``refused_more`` counts the rest
+
+
 def _full_path(path: str) -> Path:
     p = Path(str(path)).expanduser()
     if not p.is_absolute():
@@ -99,7 +102,8 @@ def register(mcp: MCPServer) -> None:
         Every PHR-* release definition except the templates, in name order, split into batches
         of at most PHR_BATCH_MAX; ``first_batch_size`` (e.g. 2) makes a small first batch to
         look at first. A batch holding a refused client (e.g. a sync loss not allowed) is not
-        saved; its clients are listed under ``refused``. Returns every saved batch id with its
+        saved; its clients are listed under ``refused`` (the first 50; ``refused_more`` counts
+        the rest; the CLI sync-all lists them all). Returns every saved batch id with its
         count. Each batch is approved on its own: show it with batch_show and ask the user to
         type "<batch id> <count>"; never fill that in yourself.
         """
@@ -107,7 +111,11 @@ def register(mcp: MCPServer) -> None:
         out = run_tool(lambda: batches.plan_batch_sync_all(
             get_ado(s), s, first_batch_size=first_batch_size, allow_stage_removal=allow_stage_removal,
             allow_sync_loss=allow_sync_loss))
-        return {**out, "next": SYNC_ALL_NEXT}
+        refused = list((out.get("refused") or {}).items())
+        out["refused"] = dict(refused[:MAX_REFUSED])
+        if len(refused) > MAX_REFUSED:
+            out["refused_more"] = len(refused) - MAX_REFUSED
+        return {**cap_lists(out), "next": SYNC_ALL_NEXT}
 
     @mcp.tool(annotations=READ_ONLY)
     def batch_plan_rollback(batch_id: str) -> Dict[str, Any]:

@@ -1,7 +1,8 @@
 """MCP tool wrappers for the core toolset (thin layer over service functions).
 
 ``apply`` is the only MCP tool that changes PRODUCTION Azure DevOps. It runs a saved
-plan made by a ``*_plan_*`` tool, and only after the user approved that plan id.
+plan made by a ``*_plan_*`` tool, or a saved batch (``toolsets.batch.apply``), and only
+after the user approved that plan or batch id.
 """
 from __future__ import annotations
 
@@ -11,7 +12,11 @@ from typing import Any, Dict, List
 from ...core.guard import CONFIRM_MESSAGE, check_confirm, guard_plan
 from ...core.plans import PlanStore, affected_clients, mask_secret_keys
 from ...core.redact import scrub
-from ...mcp_support import READ_ONLY, WRITE, MCPServer, ToolError, cap_lists, get_ado, get_settings, run_tool
+from ...core.settings import ConfigError
+from ...mcp_support import (PAT_MISSING_MESSAGE, READ_ONLY, WRITE, MCPServer, ToolError, cap_lists, get_ado,
+                            get_settings, run_tool)
+from ..batch.apply import apply_batch
+from ..batch.batches import BATCH_ID_RE, BatchStore
 from ..release import plans as release_plans
 from . import service
 
@@ -57,7 +62,31 @@ def _preflight(settings, plan_id: str, confirm: str):
     return plan
 
 
+def _apply_batch(settings, batch_id: str, confirm: str, continue_on_error: bool) -> Dict[str, Any]:
+    """A batch over MCP: at most ``mcp_batch_max`` clients (else the CLI command to run), the
+    PAT checked once up front, then ``apply_batch`` with one Azure DevOps client per client task."""
+    if continue_on_error:
+        raise ValueError("continue_on_error is not used for a batch: each client stops at its first "
+                         "failed step and the other clients go on; nothing was applied")
+    batch = BatchStore(settings.batches_dir).load(batch_id)
+    n = batch.count
+    if n > settings.mcp_batch_max:
+        raise ToolError(f"Batch {batch_id} changes {n} clients, more than PHR_MCP_BATCH_MAX "
+                        f"({settings.mcp_batch_max}) allows from Claude Code; nothing was applied. "
+                        f"The user runs it on the command line instead: "
+                        f'phr-devops apply {batch_id} --confirm "{batch_id} {n}"')
+    try:
+        settings.pat()
+    except ConfigError:
+        raise ToolError(PAT_MISSING_MESSAGE) from None
+    out = apply_batch(settings, batch_id, confirm, ado_factory=lambda: get_ado(settings))
+    out["audit_dir"] = str(settings.audit_dir)
+    return cap_lists(out)
+
+
 def _apply(settings, plan_id: str, confirm: str, continue_on_error: bool) -> Dict[str, Any]:
+    if isinstance(plan_id, str) and BATCH_ID_RE.fullmatch(plan_id):
+        return _apply_batch(settings, plan_id, confirm, continue_on_error)
     plan = _preflight(settings, plan_id, confirm)   # before any Azure DevOps client exists
     ado = get_ado(settings)
     by_id = {st.id: st for st in plan.steps}
@@ -134,7 +163,7 @@ def register(mcp: MCPServer) -> None:
 
     @mcp.tool(annotations=WRITE)
     def apply(plan_id: str, confirm: str, continue_on_error: bool = False) -> Dict[str, Any]:
-        """APPLY a saved plan: this CHANGES PRODUCTION Azure DevOps.
+        """APPLY a saved plan or batch: this CHANGES PRODUCTION Azure DevOps.
 
         Only call it after the user explicitly approved this exact plan id in the
         conversation; never on your own initiative and never for a plan the user has
@@ -151,6 +180,14 @@ def register(mcp: MCPServer) -> None:
         ``continue_on_error``. Returns each step's status (changed, unchanged, failed,
         skipped) and detail, and the backup paths. Secrets are never accepted as values
         or shown.
+
+        ``plan_id`` may also be a batch id (``B...``): ``confirm`` is then "<batch id> <count>",
+        the batch id and the number of clients it changes, typed by the user. Clients run in
+        parallel, each stopping at its first failed step; the others go on. Returns each
+        client's status (done, unchanged, failed, not_run), totals and a result file. Applying
+        the same batch again resumes it. A batch of more than PHR_MCP_BATCH_MAX clients is
+        refused here: the user runs the returned ``phr-devops apply`` command on the command
+        line instead.
         """
         s = get_settings()
         return run_tool(lambda: _apply(s, plan_id, confirm, continue_on_error))

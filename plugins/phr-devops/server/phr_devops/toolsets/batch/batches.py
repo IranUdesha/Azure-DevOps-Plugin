@@ -19,14 +19,14 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from ...core.naming import client_name
-from ...core.plans import Plan, PlanStore, StepSet, new_plan_id
+from ...core.plans import PLAN_ID_RE, Plan, PlanStore, StepSet, new_plan_id
 from ...core.redact import scrub
 from ...core.settings import Settings
 from ..clients.plans import build_client_plan, collect_client_change, collect_client_onboard
 from .sheet import ClientRow, SheetError, check_sheet_live, read_sheet
 
 __all__ = ["BATCH_ID_RE", "CONFIRM_FORMAT", "BatchEntry", "Batch", "BatchStore", "SheetError",
-           "plan_batch_from_sheet", "batch_show", "plan_batch_replace"]
+           "load_entry_plan", "plan_batch_from_sheet", "batch_show", "plan_batch_replace"]
 
 BATCH_ID_RE = re.compile(r"B\d{8}-\d{6}-[0-9a-f]{6}")   # always used with fullmatch
 CONFIRM_FORMAT = "<batch id> <count>"   # a format hint, never filled in: the user types the real text
@@ -111,6 +111,22 @@ class BatchStore:
         if batch.id != batch_id:
             raise ValueError(f"Batch file {path.name} holds batch id {batch.id!r}, not {batch_id!r}")
         return batch
+
+
+def load_entry_plan(settings: Settings, entry: BatchEntry) -> Plan:
+    """The entry's saved plan, parsed from the very bytes whose SHA-256 matched the record
+    (no second read that could differ). ValueError when the file is missing, changed since
+    the batch was planned, or holds another plan id."""
+    if not isinstance(entry.plan_id, str) or PLAN_ID_RE.fullmatch(entry.plan_id) is None:
+        raise ValueError(f"{entry.client}: invalid plan id {entry.plan_id!r} in the batch record")
+    path = settings.plans_dir / f"{entry.plan_id}.json"
+    raw = path.read_bytes() if path.is_file() else b""
+    if hashlib.sha256(raw).hexdigest() != entry.plan_sha256:
+        raise ValueError(f"Plan {entry.plan_id} of {entry.client} is missing or changed since the batch was planned")
+    plan = Plan.from_dict(json.loads(raw.decode("utf-8")))
+    if plan.id != entry.plan_id:
+        raise ValueError(f"Plan file {path.name} holds plan id {plan.id!r}, not {entry.plan_id!r}")
+    return plan
 
 
 # ------------------------------------------------------------------ planning
@@ -222,15 +238,10 @@ def _plural(n: int, word: str) -> str:
 def batch_show(settings: Settings, batch_id: str) -> Dict[str, Any]:
     """The review view of a saved batch; the full text goes to ``<id>-review.txt``."""
     batch = BatchStore(settings.batches_dir).load(batch_id)
-    plans = PlanStore(settings.plans_dir)
     groups: Dict[str, Dict[str, Any]] = {}
     lines: List[str] = []
     for e in batch.entries:
-        raw = (settings.plans_dir / f"{e.plan_id}.json").read_bytes() if (
-            settings.plans_dir / f"{e.plan_id}.json").is_file() else b""
-        if hashlib.sha256(raw).hexdigest() != e.plan_sha256:
-            raise ValueError(f"Plan {e.plan_id} of {e.client} is missing or changed since the batch was planned")
-        plan = plans.load(e.plan_id)
+        plan = load_entry_plan(settings, e)
         for s in plan.steps:
             text = scrub(s.summary)
             key = re.sub(re.escape(e.client), "<client>", text, flags=re.IGNORECASE)

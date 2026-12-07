@@ -38,7 +38,7 @@ from __future__ import annotations
 from typing import Any, Dict, List, Mapping
 
 from ..core.guard import guard_step
-from ..core.plans import PlanStore, Step, execute
+from ..core.plans import Plan, PlanStore, Step, execute
 from ..core.settings import Settings
 from .pipelines import plans as pipelines_plans
 from .policies import plans as policies_plans
@@ -47,7 +47,7 @@ from .repos import plans as repos_plans
 from .security import access as security_access
 from .security import plans as security_plans
 
-__all__ = ["TOOLSET_PLANS", "GuardedEnsurer", "build_registry", "apply_plan_id"]
+__all__ = ["TOOLSET_PLANS", "GuardedEnsurer", "build_registry", "apply_plan", "apply_plan_id"]
 
 # Apply order is the plan's step order; this tuple only lists who owns which kinds.
 TOOLSET_PLANS = (release_plans, repos_plans, security_plans, pipelines_plans, policies_plans,
@@ -87,11 +87,18 @@ def build_registry(settings: Settings, modules: Any = None) -> Dict[str, Guarded
     return merged
 
 
+def apply_plan(ado: Any, settings: Settings, plan: Plan, *,
+               continue_on_error: bool = False) -> List[Dict[str, Any]]:
+    """APPLY an already loaded plan to PRODUCTION Azure DevOps (audited), with a registry
+    of its own (a batch applies clients in parallel). Returns ``StepResult.to_dict()`` per step."""
+    results = execute(plan, build_registry(settings), ado, apply=True,
+                      continue_on_error=continue_on_error, audit_dir=settings.audit_dir)
+    return [r.to_dict() for r in results]
+
+
 def apply_plan_id(ado: Any, settings: Settings, plan_id: str, *,
                   continue_on_error: bool = False) -> List[Dict[str, Any]]:
     """Load a saved plan and APPLY it to PRODUCTION Azure DevOps (audited).
     Returns ``StepResult.to_dict()`` per step."""
     plan = PlanStore(settings.plans_dir).load(plan_id)
-    results = execute(plan, build_registry(settings), ado, apply=True,
-                      continue_on_error=continue_on_error, audit_dir=settings.audit_dir)
-    return [r.to_dict() for r in results]
+    return apply_plan(ado, settings, plan, continue_on_error=continue_on_error)

@@ -28,6 +28,7 @@ __all__ = [
     "PLAN_ID_RE", "STATUSES", "Step", "Plan", "PlanStore", "Ensurer", "Pending",
     "StepResult", "new_plan", "new_plan_id", "validate_params", "mask_secret_keys", "execute",
     "pending_note", "without_pending_note", "StepSet", "compose", "affected_clients", "AUDIT_LOCK",
+    "audit_event",
 ]
 
 PLAN_ID_RE = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")   # always used with fullmatch
@@ -300,15 +301,21 @@ def _audit_file(audit_dir: Path, now: Optional[datetime] = None) -> Path:
     return Path(audit_dir) / f"audit-{(now or _utc_now()):%Y%m%d}.jsonl"
 
 
-def _audit(audit_dir: Path, plan: Plan, step: Step, status: str) -> None:
+def audit_event(audit_dir: Path, record: Mapping[str, Any]) -> None:
+    """Append one JSON line (``time`` first, then ``record``) to the daily audit file, under
+    AUDIT_LOCK so lines written by parallel clients never interleave. ``record`` holds
+    metadata only (ids, names, statuses), never param values or secrets. OSError propagates."""
     now = _utc_now()
-    line = {"time": now.isoformat(timespec="seconds").replace("+00:00", "Z"),
-            "plan_id": plan.id, "step_id": step.id, "kind": step.kind,
-            "target": step.target, "status": status}
+    line = {"time": now.isoformat(timespec="seconds").replace("+00:00", "Z"), **record}
     with AUDIT_LOCK:
         Path(audit_dir).mkdir(parents=True, exist_ok=True)
         with _audit_file(audit_dir, now).open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(line) + "\n")
+
+
+def _audit(audit_dir: Path, plan: Plan, step: Step, status: str) -> None:
+    audit_event(audit_dir, {"plan_id": plan.id, "step_id": step.id, "kind": step.kind,
+                            "target": step.target, "status": status})
 
 
 def execute(plan: Plan, registry: Mapping[str, Ensurer], ado: Any, *, apply: bool = False,

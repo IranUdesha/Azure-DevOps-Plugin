@@ -3,9 +3,11 @@
 Read-only: list, show, export, plans, plan-show. plan-rollback saves a plan and changes
 nothing. Other plans (release, repo, groups, permissions, CI, policies) are made in
 Claude Code with the *_plan_* tools; `plans`, `plan-show` and `apply` handle every kind.
-Only `apply <plan id>` writes to Azure DevOps. It needs the plan id and the number of
-clients the plan changes, typed as "<id> <n>" (prompted, or given with --confirm); a plan
-with any target the write guard refuses (a template) is not applied at all.
+Only `apply <plan id>` and `apply <batch id>` write to Azure DevOps. Each needs the plan
+or batch id and the number of clients it changes, typed as "<id> <n>" (prompted, or given
+with --confirm); a plan with any target the write guard refuses (a template) is not applied
+at all. A batch applies its clients in parallel, prints each client as it finishes, and is
+resumed by applying the same batch id again.
 Exit codes: 0 ok, 1 step failed/skipped or aborted, 2 config error.
 
 Environment variables (no built-in defaults for the first four):
@@ -32,6 +34,8 @@ from .core.guard import check_confirm, expected_confirm, guard_plan
 from .core.plans import PlanStore, affected_clients, mask_secret_keys
 from .core.redact import scrub
 from .core.settings import ConfigError, Settings
+from .toolsets.batch.apply import apply_batch
+from .toolsets.batch.batches import BATCH_ID_RE, BatchStore
 from .toolsets.release import plans
 
 
@@ -150,7 +154,70 @@ def cmd_plan_rollback(args, settings):
     return 0
 
 
+MAX_PROMPT_CLIENTS = 20
+
+
+def _apply_batch(args, settings) -> int:
+    """``apply <batch id>``: confirm, then every client in parallel with one line per client."""
+    if args.continue_on_error:
+        print("error: --continue-on-error is not used for a batch: each client stops at its first "
+              "failed step and the other clients go on; nothing was applied", file=sys.stderr)
+        return 1
+    try:
+        batch = BatchStore(settings.batches_dir).load(args.id)
+    except ValueError as e:
+        print(f"error: {scrub(str(e), cap=500)}", file=sys.stderr)
+        return 1
+    settings.pat()   # a missing PAT is a config error (exit 2) before anything runs
+    answer = args.confirm
+    if answer is None:
+        changing = [e.client for e in batch.entries if e.steps]
+        shown = ", ".join(changing[:MAX_PROMPT_CLIENTS])
+        if len(changing) > MAX_PROMPT_CLIENTS:
+            shown += f" and {len(changing) - MAX_PROMPT_CLIENTS} more"
+        try:
+            answer = input(f"\nBatch {batch.id} changes {batch.count} client(s) in PRODUCTION Azure DevOps: "
+                           f"{shown}.\nType the batch id and the number of clients, like "
+                           f'"{expected_confirm(batch.id, batch.count)}", to apply: ')
+        except EOFError:
+            print("Aborted.")
+            return 1
+    total, seen = len(batch.entries), []
+
+    def progress(client: str, status: str) -> None:   # called from this thread as clients finish
+        seen.append(client)
+        print(f"[{len(seen)}/{total}] {client}: {status}", flush=True)
+    try:
+        out = apply_batch(settings, batch.id, answer, ado_factory=lambda: _client(settings),
+                          on_progress=progress)
+    except PermissionError as e:
+        print(f"error: {e}; nothing was applied", file=sys.stderr)
+        print("Aborted.")
+        return 1
+    except ValueError as e:
+        print(f"error: {scrub(str(e), cap=500)}", file=sys.stderr)
+        return 1
+    for c in out["clients"]:
+        if c["status"] in ("failed", "not_run"):
+            where = f" at step {c['failed_step']}" if c.get("failed_step") else ""
+            print(f"  {c['client']}: {c['status']}{where} - {scrub(str(c.get('detail') or ''), cap=500)}")
+        for b in c["backups"]:
+            print(f"  {c['client']} backup: {b}")
+    for note in out["notes"]:
+        print(f"note: {scrub(note, cap=500)}")
+    t = out["totals"]
+    print(f"\nTotals: done {t['done']}, unchanged {t['unchanged']}, failed {t['failed']}, "
+          f"not run {t['not_run']}")
+    if out["result_file"]:
+        print(f"Result file: {out['result_file']}")
+    if not out["ok"]:
+        print(f"Fix what failed, then resume with: phr-devops apply {batch.id}")
+    return 0 if out["ok"] else 1
+
+
 def cmd_apply(args, settings):
+    if BATCH_ID_RE.fullmatch(args.id):
+        return _apply_batch(args, settings)
     try:
         plan = _store(settings).load(args.id)
     except ValueError as e:
@@ -223,11 +290,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--backup", help="backup file (default: latest)")
     p.set_defaults(func=cmd_plan_rollback)
 
-    p = sub.add_parser("apply", help="apply a saved plan (writes to PRODUCTION)")
-    p.add_argument("id")
+    p = sub.add_parser("apply", help="apply a saved plan or batch (writes to PRODUCTION)")
+    p.add_argument("id", help="a plan id, or a batch id (B...)")
     p.add_argument("--confirm", metavar='"<id> <n>"',
-                   help="the plan id and the number of clients it changes, instead of the prompt (CI use)")
-    p.add_argument("--continue-on-error", action="store_true")
+                   help="the plan or batch id and the number of clients it changes, instead of the prompt (CI use)")
+    p.add_argument("--continue-on-error", action="store_true", help="plans only: run the steps after a failed one")
     p.set_defaults(func=cmd_apply)
     return ap
 

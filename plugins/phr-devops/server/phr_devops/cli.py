@@ -180,7 +180,11 @@ def _batch_cmd(fn) -> int:
 
 
 def cmd_batch_plan(args, settings):
-    return _batch_cmd(lambda: batches.plan_batch_from_sheet(_client(settings), settings, Path(args.sheet)))
+    sheet = Path(args.sheet)
+    if not sheet.is_file():
+        print(f"error: sheet {sheet} not found", file=sys.stderr)
+        return 1
+    return _batch_cmd(lambda: batches.plan_batch_from_sheet(_client(settings), settings, sheet))
 
 
 def cmd_batch_show(args, settings):
@@ -220,7 +224,7 @@ def cmd_sync_all(args, settings):
 def cmd_sheet_template(args, settings):
     try:
         path = write_template(Path(args.path))
-    except (ValueError, FileExistsError) as e:
+    except (ValueError, OSError) as e:   # FileExistsError: never written over an existing file
         print(f"error: {e}", file=sys.stderr)
         return 1
     print(f"written {path}")

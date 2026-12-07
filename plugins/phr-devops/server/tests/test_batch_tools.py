@@ -532,3 +532,12 @@ def test_cli_sheet_template_and_batch_plan(cli_env, settings, tmp_path, capsys, 
                         lambda ado, s, p: (_ for _ in ()).throw(ValueError("The sheet has errors; no batch was saved")))
     assert cli.main(["batch-plan", str(target)]) == 1
     assert "no batch was saved" in capsys.readouterr().err
+
+
+def test_cli_batch_plan_missing_sheet_is_an_error_not_a_traceback(cli_env, tmp_path, capsys):
+    assert cli.main(["batch-plan", str(tmp_path / "missing.xlsx")]) == 1
+    assert "not found" in capsys.readouterr().err
+    blocker = tmp_path / "a-file"
+    blocker.write_text("x", encoding="utf-8")
+    assert cli.main(["sheet-template", str(blocker / "t.xlsx")]) == 1     # its folder is a file: OSError
+    assert "error:" in capsys.readouterr().err

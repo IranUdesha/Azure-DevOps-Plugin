@@ -42,7 +42,7 @@ def register(mcp: MCPServer) -> None:
         def write() -> Dict[str, Any]:
             try:
                 out = write_template(_full_path(path))
-            except FileExistsError as e:
+            except OSError as e:   # e.g. FileExistsError: never written over an existing file
                 raise ValueError(str(e)) from None
             return {"path": str(out), "next": "The user fills in the sheet, then run batch_plan_from_sheet(path)."}
         return run_tool(write)

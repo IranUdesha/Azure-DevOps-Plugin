@@ -33,7 +33,9 @@ INSTRUCTIONS = (
     "Plan tools: release_plan_create, release_plan_sync, release_plan_update, "
     "release_plan_rollback, repo_plan_create, group_plan_create, permissions_plan_apply, "
     "ci_plan_create, policy_plan_apply and access_plan_apply. Every plan tool is safe: it only reads and saves a "
-    "plan. To onboard a client, plan and apply in this order, one plan at a time: "
+    "plan. To onboard or change ONE client, prefer client_plan_onboard (a new client, everything in one plan) "
+    "or client_plan_change (an existing client's release); both are safe plan tools. The step-by-step way: "
+    "plan and apply in this order, one plan at a time: "
     "repo_plan_create -> group_plan_create -> permissions_plan_apply -> ci_plan_create -> "
     "policy_plan_apply -> release_plan_create -> access_plan_apply. The repo, CI pipeline, branch policies, groups "
     "and permissions are copied from the repo template; groups are created EMPTY (members are "
@@ -57,6 +59,7 @@ TOOLSET_MODULES: List[str] = [
     "phr_devops.toolsets.policies.tools",
     "phr_devops.toolsets.security.tools",
     "phr_devops.toolsets.onboarding.tools",
+    "phr_devops.toolsets.clients.tools",
 ]
 
 

@@ -31,6 +31,7 @@ EXPECTED_TOOLS: list[str] = [
     "release_plan_create", "release_plan_sync", "release_plan_update", "release_plan_rollback",
     "repo_plan_create", "group_plan_create", "permissions_plan_apply", "ci_plan_create",
     "policy_plan_apply", "access_plan_apply",
+    "client_plan_onboard", "client_plan_change",
     "plan_show", "apply",
 ]
 WRITE_TOOLS = {"apply"}
@@ -85,7 +86,7 @@ def test_server_starts_without_pat_and_lists_tools(tmp_path):
 def test_toolset_modules_all_register():
     srv = server.build_server()
     assert srv.name == "phr-devops"
-    assert len(server.TOOLSET_MODULES) == 7
+    assert len(server.TOOLSET_MODULES) == 8
 
 
 # ------------------------------------------------------------- mcp_support
@@ -235,7 +236,7 @@ def test_run_tool_maps_shape_errors(exc):
 
 def test_all_tools_but_apply_annotated_read_only():
     tools = anyio.run(server.build_server().list_tools)
-    assert len(EXPECTED_TOOLS) == 22
+    assert len(EXPECTED_TOOLS) == 24
     assert {t.name for t in tools} == set(EXPECTED_TOOLS)
     for t in tools:
         assert t.annotations is not None, t.name

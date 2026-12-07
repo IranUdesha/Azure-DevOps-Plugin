@@ -359,7 +359,7 @@ Runtime data lives in `~/.phr-devops/` (or `PHR_DEVOPS_HOME`), never inside the 
 
 ## PAT scopes
 
-> **Signed off by the Senior DevOps Engineer on 2026-12-04.** Verified against the Azure DevOps REST API 7.1 docs on 2026-12-04. **Revised on 2026-12-05** to the minimum for today's tools, including the provisioning tools (ADR-0017, ADR-0018); not yet re-signed.
+> **Signed off by the Senior DevOps Engineer on 2026-12-04.** Verified against the Azure DevOps REST API 7.1 docs on 2026-12-04. **Revised on 2026-12-05** to the minimum for today's tools, including the provisioning tools (ADR-0017, ADR-0018); Variable Groups (Read) added on 2026-12-07 for the batch sheet's `VariableGroups` tab; not yet re-signed.
 
 Use an organization-scoped PAT (organization `PeoplesHR`) with an expiry as short as practical; the organization's policy sets the maximum. Choose **Custom defined** scopes. Names are as the Azure DevOps token page shows them.
 
@@ -374,6 +374,7 @@ Use an organization-scoped PAT (organization `PeoplesHR`) with an expiry as shor
 | Identity (Read) | `vso.identity` | approver e-mails to identities; identities behind ACEs and policy reviewers |
 | Project and Team (Read) | `vso.project` | project lookups (`group_show`, `whoami`, the provisioning plans) |
 | Deployment Group (Read & manage) | `vso.machinegroup_manage` | deployment group lookups. Microsoft documents no read-only scope: high privilege. |
+| Variable Groups (Read) | `vso.variablegroups_read` | `batch_plan_from_sheet`: reading each variable group id of the sheet's `VariableGroups` tab; the `check_connection` probe |
 
 `permissions_plan_apply` and `access_plan_apply` read permissions (ACL Query, and Security Namespaces for `access_plan_apply`), and Microsoft documents no scope for that call. It may need **Security (Manage)** even to plan, so a developer PAT may get a 403 there. The live check on PHR-ZZTEST answers this.
 
@@ -545,6 +546,7 @@ Run by the DevOps Engineer after Phase 6 is merged, with a PAT that has the admi
    - creating the release without its CI at plan time (the release create step resolves the CI at apply);
    - the Graph delay between creating a group and the permissions step in one plan;
    - the sync-loss lists, compared with the Azure DevOps UI;
-   - the apply duration at 4 workers.
+   - the apply duration at 4 workers;
+   - a sheet with a `VariableGroups` row, planned with a PAT that has Variable Groups (Read) (`vso.variablegroups_read`), and once without it: `check_connection` should name the missing scope, and the sheet check should report the group id as not readable.
 
 Then a first real round of one or two real clients.

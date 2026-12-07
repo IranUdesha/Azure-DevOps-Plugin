@@ -41,6 +41,7 @@ URLS = {
     "identity": f"{VSSPS}/identities",
     "project": f"{ORG_API}/projects/{PROJECT}",
     "deployment_groups": f"{CORE}/distributedtask/deploymentgroups",
+    "variable_groups": f"{CORE}/distributedtask/variablegroups",
 }
 PERM_URL = f"{ORG_API}/security/permissionevaluationbatch"
 
@@ -55,6 +56,7 @@ def _ok_responses():
         URLS["identity"]: {"count": 1, "value": [{"id": USER_ID, "providerDisplayName": "Dev Example"}]},
         URLS["project"]: {"id": PROJECT_ID, "name": PROJECT, "state": "wellFormed"},
         URLS["deployment_groups"]: {"count": 0, "value": []},
+        URLS["variable_groups"]: {"count": 0, "value": []},
     }
 
 
@@ -98,7 +100,8 @@ def test_all_ok():
     assert out["user"] == {"status": "ok", "id": USER_ID, "name": "Dev Example",
                            "account": "dev@example.com"}
     scopes = out["scopes"]
-    for key in ("code", "build", "release", "graph", "identity", "project", "deployment_groups"):
+    for key in ("code", "build", "release", "graph", "identity", "project", "deployment_groups",
+                "variable_groups"):
         assert scopes[key]["status"] == "ok", key
     pe = scopes["permission_evaluation"]
     assert pe["status"] == "ok" and pe["create_repository"] is True
@@ -121,6 +124,7 @@ def test_only_one_post_with_exact_body_rest_are_gets():
     assert gets[URLS["build"]] == {"$top": 1}
     assert gets[URLS["release"]] == {"$top": 1}
     assert gets[URLS["deployment_groups"]] == {"$top": 1}
+    assert gets[URLS["variable_groups"]] == {"$top": 1}
     # Graph REST is preview-only at 7.1 (learn.microsoft.com); plain 7.1 would 400.
     assert gets[URLS["graph"]] == {"api-version": "7.1-preview.1"}
     assert service.GRAPH_API_VERSION == "7.1-preview.1"
@@ -252,6 +256,7 @@ SCOPE_NAMES = {
     "code": "Code (Read)", "build": "Build (Read)", "release": "Release (Read)",
     "graph": "Graph (Read)", "identity": "Identity (Read)",
     "project": "Project and Team (Read)", "deployment_groups": "Deployment Group (Read & manage)",
+    "variable_groups": "Variable Groups (Read)",
 }
 
 
@@ -398,3 +403,19 @@ def test_whoami_and_check_connection_show_the_write_targets_notice(monkeypatch):
     monkeypatch.setattr(tools, "get_ado", lambda s=None: (_ for _ in ()).throw(ToolError(PAT_MISSING_MESSAGE)))
     failed = _call(_server(), "check_connection")
     assert failed["status"] == "FAILED" and failed["notices"] == [WRITE_TARGETS_NOTICE]
+
+
+# --------------------------------------------------------- final review I-2: Variable Groups (Read)
+def test_variable_groups_probe_names_its_scope():
+    resp = _ok_responses()
+    resp[URLS["variable_groups"]] = AdoError(403, "x", URLS["variable_groups"])
+    out = service.check_connection(FakeAdo(resp), SETTINGS)
+    vg = out["probes"]["variable_groups"]
+    assert out["status"] == "FAILED" and vg["scope"] == "Variable Groups (Read)"
+    assert "Add Variable Groups (Read) to the PAT" in vg["fix"]
+
+
+def test_scope_hint_for_variable_groups():
+    from phr_devops.core.ado import scope_hint
+    assert scope_hint("GET", f"{CORE}/distributedtask/variablegroups/7") == (
+        "reading variable groups", "Variable Groups (Read)")

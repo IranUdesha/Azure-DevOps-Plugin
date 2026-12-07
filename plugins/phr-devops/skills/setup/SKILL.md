@@ -42,6 +42,7 @@ There is no write allowlist. `PHR_WRITE_TARGETS` is no longer used (ADR-0020): i
    | Identity | Read | approver e-mails to identities (`release_plan_*` with approvals); identities behind repo permissions and policy reviewers |
    | Project and Team | Read | project lookups (`group_show`, `whoami`, `check_connection`, the provisioning plans) |
    | Deployment Group | Read & manage | **Privileged:** deployment group lookups by name (`release_plan_*`) and the `check_connection` probe. Microsoft documents no read-only scope for them. |
+   | Variable Groups | Read | the batch sheet's `VariableGroups` tab (each group id is read by `batch_plan_from_sheet`) and the `check_connection` probe |
 
    `permissions_plan_apply` reads repo permissions, and Microsoft documents no scope for that. It may need Security (Manage) even to plan; until the live check answers this, a developer PAT may get a 403 there.
 

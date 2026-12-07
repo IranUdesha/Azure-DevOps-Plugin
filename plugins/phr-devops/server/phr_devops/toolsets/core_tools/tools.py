@@ -140,7 +140,7 @@ def register(mcp: MCPServer) -> None:
 
         Returns the org, project, release template and repo template names, the authenticated user, and one
         result per scope probe (code, build, release, graph, identity, project,
-        deployment_groups, permission_evaluation): ok, missing (401/203/403), error or
+        deployment_groups, variable_groups, permission_evaluation): ok, missing (401/203/403), error or
         skipped. permission_evaluation also reports create_repository (true/false),
         i.e. whether the caller may create repositories in the project. ``notices`` (when
         present) says a setting is no longer used, e.g. PHR_WRITE_TARGETS. Changes nothing.
@@ -154,7 +154,8 @@ def register(mcp: MCPServer) -> None:
 
         Use it for setup, PAT rotation and any 401/403 or connection problem. Returns
         status OK or FAILED, the org, project and user display name, one result per
-        probe (code, build, release, graph, identity, project, deployment_groups) and,
+        probe (code, build, release, graph, identity, project, deployment_groups,
+        variable_groups) and,
         for each probe that is not ok, the PAT scope it needs (as named on the Azure
         DevOps token page) and a one-line fix. ``problems`` lists what to fix. A missing
         setting or PAT is reported as FAILED rather than as an error. ``notices`` (when

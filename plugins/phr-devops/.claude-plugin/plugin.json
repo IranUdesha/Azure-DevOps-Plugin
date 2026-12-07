@@ -59,7 +59,7 @@
     "ado_pat": {
       "type": "string",
       "title": "Azure DevOps personal access token (PAT)",
-      "description": "In Azure DevOps: User settings → Personal access tokens → New Token. Organization: PeoplesHR. Scopes: Custom defined → Code (Read), Build (Read), Release (Read), Project and Team (Read), Identity (Read), Graph (Read), Deployment Group (Read & manage); add the admin-only write scopes listed in /phr-devops:setup only if you apply changes. Copy the token immediately: it is shown only once. Run /phr-devops:setup for help.",
+      "description": "In Azure DevOps: User settings → Personal access tokens → New Token. Organization: PeoplesHR. Scopes: Custom defined → Code (Read), Build (Read), Release (Read), Project and Team (Read), Identity (Read), Graph (Read), Deployment Group (Read & manage), Variable Groups (Read); add the admin-only write scopes listed in /phr-devops:setup only if you apply changes. Copy the token immediately: it is shown only once. Run /phr-devops:setup for help.",
       "required": true,
       "sensitive": true
     }

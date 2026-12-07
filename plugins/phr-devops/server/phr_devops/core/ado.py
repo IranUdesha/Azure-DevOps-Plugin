@@ -34,6 +34,7 @@ SCOPE_GRAPH_READ = "Graph (Read)"
 SCOPE_IDENTITY_READ = "Identity (Read)"
 SCOPE_PROJECT_READ = "Project and Team (Read)"
 SCOPE_DEPLOYMENT_GROUP = "Deployment Group (Read & manage)"
+SCOPE_VARIABLE_GROUPS_READ = "Variable Groups (Read)"   # vso.variablegroups_read
 
 UNAUTHORIZED_MESSAGE = ("PAT invalid or expired – create a new one and re-enter it "
                         "(see /phr-devops:setup)")
@@ -247,6 +248,8 @@ def scope_hint(method: str, url: str) -> Optional[tuple]:
         return "reading pipeline permissions", SCOPE_BUILD_READ
     if "/distributedtask/deploymentgroups" in u:
         return "reading deployment groups", SCOPE_DEPLOYMENT_GROUP
+    if "/distributedtask/variablegroups" in u and not write:
+        return "reading variable groups", SCOPE_VARIABLE_GROUPS_READ
     if host.startswith("vssps."):
         if "/_apis/identities" in u:
             return "reading identities", SCOPE_IDENTITY_READ

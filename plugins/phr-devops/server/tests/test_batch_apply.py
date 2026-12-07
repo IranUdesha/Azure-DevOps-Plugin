@@ -681,3 +681,52 @@ def test_interrupt_is_raised_even_when_the_result_file_cannot_be_written(setting
         bapply.apply_batch(settings, batch.id, confirm(batch), ado_factory=Factory(), workers=1,
                            on_progress=stop)
     assert not (settings.batches_dir / f"{batch.id}.lock").exists()
+
+
+# ------------------------------------------------------------------ final review M-2, M-3
+def test_interrupt_carries_the_result_file(settings, live):
+    batch = make_batch(settings, [two_steps("PHR-AAA")])
+
+    def stop(client, status):
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt) as ei:
+        bapply.apply_batch(settings, batch.id, confirm(batch), ado_factory=Factory(), workers=1,
+                           on_progress=stop)
+    [path] = settings.batches_dir.glob(f"{batch.id}-result-*.json")
+    assert ei.value.result_file == str(path)
+
+
+def test_cli_ctrl_c_prints_result_file_and_resume_command(env_settings, live, monkeypatch, capsys):
+    batch = make_batch(env_settings, [two_steps(c) for c in FIVE[:2]])
+    real = cli.apply_batch
+
+    def interrupting(*a, **k):
+        def stop(client, status):
+            raise KeyboardInterrupt
+        k["on_progress"] = stop
+        return real(*a, **k)
+    monkeypatch.setattr(cli, "apply_batch", interrupting)
+    assert cli.main(["apply", batch.id, "--confirm", f"{batch.id} 2"]) == 130
+    captured = capsys.readouterr()
+    text = captured.out + captured.err
+    [path] = env_settings.batches_dir.glob(f"{batch.id}-result-*.json")
+    assert str(path) in text and f"Resume with: phr-devops apply {batch.id}" in text
+    assert "--confirm" not in text
+
+
+def test_live_lock_refusal_names_the_lock_file(env_settings, live, monkeypatch, capsys):
+    batch = make_batch(env_settings, [two_steps("PHR-AAA")])
+    lock = _write_lock(env_settings, batch, 4242, _ago(1))
+    monkeypatch.setattr(bapply, "pid_running", lambda pid: True)
+    with pytest.raises(bapply.BatchLocked) as ei:
+        bapply.apply_batch(env_settings, batch.id, confirm(batch), ado_factory=Factory())
+    assert str(ei.value) == f"batch {batch.id} is already being applied" and ei.value.path == lock
+    assert cli.main(["apply", batch.id, "--confirm", f"{batch.id} 1"]) == 1
+    err = capsys.readouterr().err
+    assert f"batch {batch.id} is already being applied" in err and str(lock) in err
+    assert "delete it only if no apply is running" in err
+    monkeypatch.setattr(core_tools, "get_ado", lambda s=None: object())
+    with pytest.raises(ToolError) as ei:
+        core_tools._apply(env_settings, batch.id, f"{batch.id} 1", False)
+    assert str(lock) in str(ei.value) and "only if no apply is running" in str(ei.value)
+    assert live.applied == [] and lock.exists()

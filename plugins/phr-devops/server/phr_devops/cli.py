@@ -37,7 +37,7 @@ from .core.plans import PlanStore, affected_clients, mask_secret_keys
 from .core.redact import scrub
 from .core.settings import ConfigError, Settings
 from .toolsets.batch import batches
-from .toolsets.batch.apply import apply_batch
+from .toolsets.batch.apply import BatchLocked, apply_batch
 from .toolsets.batch.batches import BATCH_ID_RE, BatchStore
 from .toolsets.batch.sheet import write_template
 from .toolsets.release import plans
@@ -279,6 +279,15 @@ def _apply_batch(args, settings) -> int:
     try:
         out = apply_batch(settings, batch.id, answer, ado_factory=lambda: _client(settings),
                           on_progress=progress)
+    except KeyboardInterrupt as e:   # Ctrl-C: the workers finished, the result file was written
+        print("\nInterrupted: clients that had not started did not run.", file=sys.stderr)
+        if getattr(e, "result_file", None):
+            print(f"Result file: {e.result_file}", file=sys.stderr)
+        print(f"Resume with: phr-devops apply {batch.id}", file=sys.stderr)
+        return 130
+    except BatchLocked as e:
+        print(f"error: {e}; lock file {e.path}: delete it only if no apply is running", file=sys.stderr)
+        return 1
     except PermissionError as e:
         print(f"error: {e}; nothing was applied", file=sys.stderr)
         print("Aborted.")

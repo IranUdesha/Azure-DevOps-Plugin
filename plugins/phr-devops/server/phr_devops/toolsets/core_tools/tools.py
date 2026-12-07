@@ -15,7 +15,7 @@ from ...core.redact import scrub
 from ...core.settings import ConfigError
 from ...mcp_support import (PAT_MISSING_MESSAGE, READ_ONLY, WRITE, MCPServer, ToolError, cap_lists, get_ado,
                             get_settings, run_tool)
-from ..batch.apply import apply_batch
+from ..batch.apply import BatchLocked, apply_batch
 from ..batch.batches import BATCH_ID_RE, BatchStore
 from ..release import plans as release_plans
 from . import service
@@ -90,7 +90,11 @@ def _apply_batch(settings, batch_id: str, confirm: str, continue_on_error: bool)
         settings.pat()
     except ConfigError:
         raise ToolError(PAT_MISSING_MESSAGE) from None
-    out = apply_batch(settings, batch_id, confirm, ado_factory=lambda: get_ado(settings))
+    try:
+        out = apply_batch(settings, batch_id, confirm, ado_factory=lambda: get_ado(settings))
+    except BatchLocked as e:
+        raise ToolError(f"{e}; nothing was applied. Lock file {e.path}: the user may delete it only if no "
+                        "apply is running (another Claude Code session or terminal).") from None
     out["audit_dir"] = str(settings.audit_dir)
     return cap_lists(out)
 

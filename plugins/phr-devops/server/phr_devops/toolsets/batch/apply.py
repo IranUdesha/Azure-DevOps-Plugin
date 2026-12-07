@@ -39,7 +39,7 @@ from ...core.settings import MAX_APPLY_WORKERS, Settings
 from .. import registry as combined
 from .batches import Batch, BatchEntry, BatchStore, load_entry_plan
 
-__all__ = ["LOCK_MAX_AGE", "CLIENT_STATUSES", "preflight_batch", "apply_batch", "pid_running"]
+__all__ = ["LOCK_MAX_AGE", "CLIENT_STATUSES", "BatchLocked", "preflight_batch", "apply_batch", "pid_running"]
 
 LOCK_MAX_AGE = timedelta(hours=6)
 CLIENT_STATUSES = ("done", "unchanged", "failed", "not_run")
@@ -104,6 +104,15 @@ def preflight_batch(settings: Settings, batch_id: str) -> Batch:
 
 
 # ------------------------------------------------------------------ lock
+class BatchLocked(ValueError):
+    """Another apply of the batch holds its lock (message: ``batch <id> is already being
+    applied``); ``path`` is the lock file, for the CLI and MCP messages."""
+
+    def __init__(self, batch_id: str, path: Path):
+        super().__init__(f"batch {batch_id} is already being applied")
+        self.path = path
+
+
 def _pid_running_windows(pid: int) -> bool:
     import ctypes
     from ctypes import wintypes
@@ -204,7 +213,7 @@ def _take_lock(settings: Settings, batch_id: str) -> Tuple[Path, Dict[str, Any],
             path.unlink(missing_ok=True)
             raise
         return path, mine, notes
-    raise ValueError(f"batch {batch_id} is already being applied")
+    raise BatchLocked(batch_id, path)
 
 
 def _release_lock(path: Path, mine: Mapping[str, Any]) -> None:
@@ -366,13 +375,19 @@ def apply_batch(settings: Settings, batch_id: str, confirm: str, *, ado_factory:
         started = _now()
         try:
             _run(settings, batch, plans, ado_factory, n, on_progress, notes, outcomes)
-        except BaseException:
+        except BaseException as exc:
             # Interrupted (Ctrl-C) or failed, after the workers finished: still write the result
             # file from what ran (a rollback reads the backups from it), never masking the error.
+            # The exception carries ``result_file`` (None if not written) for the CLI message.
             notes.append("the run was interrupted: clients without an outcome are not_run; apply the "
                          "same batch id again to resume")
+            result_file = None
             try:
-                _finish_run(settings, batch, n, started, outcomes, notes)
+                result_file = _finish_run(settings, batch, n, started, outcomes, notes)["result_file"]
+            except Exception:
+                pass
+            try:
+                exc.result_file = result_file   # type: ignore[attr-defined]
             except Exception:
                 pass
             raise

@@ -35,6 +35,27 @@
       "required": true,
       "default": "PHR-ABC"
     },
+    "batch_max": {
+      "type": "string",
+      "title": "Most clients in one batch",
+      "description": "Largest number of clients one bulk-onboarding batch may hold. Leave the default (100) unless told otherwise.",
+      "required": false,
+      "default": "100"
+    },
+    "apply_workers": {
+      "type": "string",
+      "title": "Clients applied at once",
+      "description": "How many clients a batch applies in parallel, 1 to 8. Leave the default (4) unless told otherwise.",
+      "required": false,
+      "default": "4"
+    },
+    "mcp_batch_max": {
+      "type": "string",
+      "title": "Most clients in one batch run from Claude Code",
+      "description": "Largest batch Claude Code may apply itself; bigger batches are run with the phr-devops command line. Default 20.",
+      "required": false,
+      "default": "20"
+    },
     "ado_pat": {
       "type": "string",
       "title": "Azure DevOps personal access token (PAT)",

@@ -8,12 +8,12 @@ The CLI lists, shows, and applies or rolls back saved plans. The organization, p
 
 Created by Iran Udesha, Senior DevOps Engineer.
 
-> **Every target is PRODUCTION Azure DevOps.** Planning changes nothing. Only `apply` writes, after you confirm a saved plan, and only to targets in `PHR_WRITE_TARGETS` (default `PHR-ZZTEST`).
+> **Every target is PRODUCTION Azure DevOps.** Planning changes nothing. Only `apply` writes, after you confirm a saved plan by typing its id and the number of clients it changes. The two templates are never written.
 
 > **WARNING: the Claude Code permission prompt on `apply` is the human gate.**
 > - **Never allowlist the `apply` tool** (`mcp__plugin_phr-devops_phr-devops__apply`, or any wildcard that matches it, such as `mcp__plugin_phr-devops_phr-devops__*`) in any settings file.
 > - **Never run a session that writes in auto-accept or bypass permission modes** (`acceptEdits`/auto, `bypassPermissions`, `--dangerously-skip-permissions`).
-> - Claude reads the plan id from the plan tool's output, so `confirm=plan_id` alone does not prove that you approved. Approve only by answering the permission prompt for `apply` yourself, after you read the plan, and type the plan id yourself; Claude must never fill it in on its own.
+> - Claude reads the plan id from the plan tool's output, so `confirm` must carry something Claude cannot guess: the plan id and the number of clients the plan changes, as `<plan id> <n>`. Approve only by answering the permission prompt for `apply` yourself, after you read the plan, and type that text yourself; Claude must never fill it in on its own.
 
 ## MCP server
 
@@ -48,16 +48,16 @@ Created by Iran Udesha, Senior DevOps Engineer.
 
 1. Ask for a plan tool (`release_plan_*`, or a provisioning plan tool: see "Provisioning a new client"). It saves a plan in `~/.phr-devops/plans/` and returns the plan id and a one-line summary per step (names only, never values). It changes nothing.
 2. Review the plan in the plan tool's own result: its warnings, errors and per-step state are shown there. `plan_show` shows the saved steps (summary, changes, pending) but **not** the warnings, which are not saved in the plan file; to see them again, make the plan again.
-3. Call `apply` with `plan_id` and `confirm` set to the same plan id. Claude must ask you first and must not apply a plan you did not approve. A wrong `confirm` stops the call before any file or Azure DevOps access.
+3. Call `apply` with `plan_id` and `confirm` set to what you typed: the plan id, a space, and the number of clients the plan changes (for example `20261207-093000-a1b2c3 2`). Claude must ask you first and must not apply a plan you did not approve. A wrong `confirm` stops the call before any file or Azure DevOps access.
 4. `apply` re-renders each step and refuses it as stale if the target or release template changed since the plan. A create then POSTs the new definition (there is nothing to back up, so no backup is made). A sync, update or rollback saves a backup of the current definition and then PUTs. A 409 revision conflict fails that step and is never forced. Pass `continue_on_error` to carry on after a failed step in a bulk run. Provisioning steps follow the same pattern; their checks are described under "Provisioning a new client".
 
 The result lists each step as `changed`, `unchanged`, `failed` or `skipped`, with the backup paths and the audit log folder. Re-running a finished plan changes nothing. See ADR-0015.
 
 A release create plan saved by an earlier version is refused at apply with "create a new plan": create steps now record whether the client CI definition existed at plan time (`ci_pending`) and hash the rendered body without its CI reference, so a create planned before its CI pipeline exists is applied once an earlier step has created it.
 
-### Write guard (`PHR_WRITE_TARGETS`)
+### Write rule (ADR-0020)
 
-`PHR_WRITE_TARGETS` is an optional comma-separated list of client names that may be written, for example `PHR-ZZTEST,PHR-ABCD`. It defaults to `PHR-ZZTEST`. The release template (`PHR_RELEASE_TEMPLATE`) and the repo template (`PHR_REPO_TEMPLATE`) are never writable. Planning refuses a target that is not listed. Every step names its client in `params.target`; the MCP `apply` tool and the CLI `apply` both refuse the whole plan, before any step runs, if any step's target is refused, and each step is guarded again right before it writes (ADR-0018). A plan saved by an earlier version, without `target`, is refused: create a new plan. With `release_plan_sync` and `all_clients`, clients that are not listed appear under `step_errors`.
+Any client may be written except the release template (`PHR_RELEASE_TEMPLATE`) and the repo template (`PHR_REPO_TEMPLATE`), which are never writable. There is no allowlist: `PHR_WRITE_TARGETS` is no longer used, and when it is still set it is ignored with a one-line notice. Instead, every apply needs `confirm` to be the plan id followed by the number of distinct clients the plan changes (`<plan id> <n>`); a wrong id or count applies nothing. Run a new kind of change on one or two clients first. Every step names its client in `params.target`; the MCP `apply` tool and the CLI `apply` both refuse the whole plan, before any step runs, if any step's target is a template, and each step is guarded again right before it writes (ADR-0018). A plan saved by an earlier version, without `target`, is refused: create a new plan. With `release_plan_sync`, a client whose sync would drop a stage secret variable or a release variable group appears under `step_errors` unless `allow_sync_loss` is set.
 
 Tools return compact summaries because Claude Code limits MCP output to 25,000 tokens by default (`MAX_MCP_OUTPUT_TOKENS`). The `full` flag on the show tools returns the whole JSON, with secrets masked.
 
@@ -97,8 +97,7 @@ The template for steps 1–5 is `PHR_REPO_TEMPLATE` (plugin option `phr_repo_tem
 
 **Safety rules**
 - **Plans only.** The plan tools are read-only: they save a plan and change nothing.
-- **`apply` needs the typed plan id** as `confirm` (see "Plan and apply"), and the write guard checks the whole plan first.
-- **`PHR_WRITE_TARGETS` guard.** Only listed clients may be written (default `PHR-ZZTEST`).
+- **`apply` needs the typed plan id and client count** as `confirm`, `<plan id> <n>` (see "Plan and apply"), and the write guard checks the whole plan first.
 - **Templates are never writable.** Neither the release template nor the repo template can be a target, even if listed. Each step checks again, on the resolved repo, definition or folder name, right before it writes.
 - **Stale template refused.** Apply re-reads the template. If it changed since the plan (the branch tip, the CI definition's revision or rendering, a policy, a group or the template ACL), the step fails with "template changed: create a new plan".
 - **Client changed refused.** If the client changed since the plan, the step fails with "client changed: create a new plan" or "client permissions changed: create a new plan". Examples: a policy the plan would update was edited; a policy the plan would create now exists; a managed permission entry changed.
@@ -186,7 +185,7 @@ If the repo is on OneDrive, or the uv cache is on another drive than the repo, u
 
 The Azure DevOps target has **no built-in defaults in the code** (ADR-0014). Where the values come from (ADR-0017):
 
-- **MCP server (Claude Code):** the plugin options. `.mcp.json` passes them to the server as environment variables: `ado_org_url` → `ADO_ORG`, `ado_project` → `ADO_PROJECT`, `phr_release_template` → `PHR_RELEASE_TEMPLATE`, `phr_repo_template` → `PHR_REPO_TEMPLATE`, `ado_pat` → `ADO_PAT`. The defaults are in `plugin.json` and shown in the enable dialog. Your own `ADO_*`, `PHR_RELEASE_TEMPLATE` and `PHR_REPO_TEMPLATE` environment variables are not read by the MCP server. `PHR_DEVOPS_HOME` and `PHR_WRITE_TARGETS` still come from your environment.
+- **MCP server (Claude Code):** the plugin options. `.mcp.json` passes them to the server as environment variables: `ado_org_url` → `ADO_ORG`, `ado_project` → `ADO_PROJECT`, `phr_release_template` → `PHR_RELEASE_TEMPLATE`, `phr_repo_template` → `PHR_REPO_TEMPLATE`, `ado_pat` → `ADO_PAT`. The defaults are in `plugin.json` and shown in the enable dialog. Your own `ADO_*`, `PHR_RELEASE_TEMPLATE` and `PHR_REPO_TEMPLATE` environment variables are not read by the MCP server. The batch options `batch_max`, `apply_workers` and `mcp_batch_max` become `PHR_BATCH_MAX`, `PHR_APPLY_WORKERS` and `PHR_MCP_BATCH_MAX`. `PHR_DEVOPS_HOME` still comes from your environment.
 - **CLI (and the `PHR-Onboarding` pipeline):** the environment variables below.
 
 A value that is empty, blank or an unexpanded `${...}` counts as unset. A missing value is reported by name: the CLI exits with code 2, and each MCP tool returns the error (the server itself still starts). `ADO_ORG` accepts a name (`PeoplesHR`) or URL (`https://dev.azure.com/PeoplesHR`, `https://PeoplesHR.visualstudio.com`).
@@ -199,7 +198,11 @@ A value that is empty, blank or an unexpanded `${...}` counts as unset. A missin
 | `PHR_REPO_TEMPLATE` | yes | `PHR-ABC` | Template repository: new client repos, CI, branch policies, groups and permissions are copied from it (later `PHR-TEMPLATE`, ADR-0018). Never written. |
 | `ADO_PAT` | for any Azure DevOps call | your PAT | Azure DevOps personal access token. The only source of the PAT. |
 | `PHR_DEVOPS_HOME` | no (default `~/.phr-devops`) | | Runtime data folder (backups, plans, audit). |
-| `PHR_WRITE_TARGETS` | no (default `PHR-ZZTEST`) | `PHR-ZZTEST` | Comma-separated clients that `apply` may write (ADR-0015). |
+| `PHR_BATCH_MAX` | no (default `100`) | | Most clients one batch may hold (ADR-0020). |
+| `PHR_APPLY_WORKERS` | no (default `4`, 1 to 8) | | Clients a batch applies at once. |
+| `PHR_MCP_BATCH_MAX` | no (default `20`) | | Most clients a batch run from the MCP server may hold. |
+
+`PHR_WRITE_TARGETS` was removed (ADR-0020); a value still set is ignored with a notice.
 
 For the CLI, set the non-secret variables persistently, for your user (PowerShell):
 
@@ -243,9 +246,9 @@ Run as `uv run --frozen phr-devops <command>` from `plugins/phr-devops/server`.
 | `plans` | Lists saved plans, newest first. |
 | `plan-show ID` | Shows a saved plan (input values are not shown). |
 | `plan-rollback CLIENT [--backup FILE]` | Plans a restore from a backup (default: the latest). Changes nothing. |
-| `apply ID [--yes] [--continue-on-error]` | Applies a saved plan to PRODUCTION. |
+| `apply ID [--confirm "ID N"] [--continue-on-error]` | Applies a saved plan to PRODUCTION. |
 
-Create, update and sync plans are made with the MCP tools; the CLI applies them. `apply` prints the plan and asks you to type the plan id; `--yes` skips that (for CI). It exits 0 when every step is `changed` or `unchanged`, and 1 when any step fails or is skipped. Like the MCP `apply`, the CLI refuses the whole plan (exit 1, nothing applied) if any step's target is refused by the write guard (ADR-0018). Without `--continue-on-error` the steps after a failed one are `skipped`; with it they run. A 409 revision conflict fails that step and is never forced.
+Create, update and sync plans are made with the MCP tools; the CLI applies them. `apply` prints the plan and asks you to type the plan id and the number of clients it changes (`<plan id> <n>`); `--confirm "<plan id> <n>"` gives that text instead (for CI). It exits 0 when every step is `changed` or `unchanged`, and 1 when any step fails or is skipped. Like the MCP `apply`, the CLI refuses the whole plan (exit 1, nothing applied) if any step's target is refused by the write guard (ADR-0018). Without `--continue-on-error` the steps after a failed one are `skipped`; with it they run. A 409 revision conflict fails that step and is never forced.
 
 Example flow, starting with the test client `PHR-ZZTEST`:
 
@@ -256,7 +259,7 @@ uv run --frozen phr-devops show PHR-ABC
 #   (saves a plan, changes nothing; refused without deployment_group)
 uv run --frozen phr-devops plans
 uv run --frozen phr-devops plan-show <plan id>
-uv run --frozen phr-devops apply <plan id>        # type the plan id to confirm
+uv run --frozen phr-devops apply <plan id>        # type the plan id and the client count to confirm
 uv run --frozen phr-devops show PHR-ZZTEST
 uv run --frozen phr-devops plan-rollback PHR-ZZTEST
 ```
@@ -369,8 +372,8 @@ tests/                      pytest; fixtures hold no real secrets
 
 ## Safety rules
 
-- **Production target:** planning changes nothing; only `apply` writes, after the plan id is typed back.
-- **Write guard:** only clients in `PHR_WRITE_TARGETS` (default `PHR-ZZTEST`) can be written; the release template and the repo template never.
+- **Production target:** planning changes nothing; only `apply` writes, after the plan id and the number of clients are typed back.
+- **Write guard:** the release template and the repo template are never written.
 - **Stale plans:** apply re-renders and refuses a step if the target or release template revision changed, or a required value is missing. Provisioning steps refuse when the repo template or the client changed since the plan (see "Provisioning a new client").
 - **Backups:** the full definition JSON is saved before every PUT. `plan-rollback` plans a restore with the current revision.
 - **Conflicts:** a 409 revision conflict (someone edited the pipeline after the plan) fails that item. It is never forced.
@@ -390,7 +393,7 @@ tests/                      pytest; fixtures hold no real secrets
 
 ## Live check on PHR-ZZTEST
 
-The code is tested against fakes only. Some REST behaviour is not documented by Microsoft, so the first real run on `PHR-ZZTEST` is also the check of those details. Run it with a PAT that has the admin-only apply scopes, and with `PHR_WRITE_TARGETS` left at `PHR-ZZTEST`. Never edit the templates (`PHR-ABC`) as part of the test. `PHR-ZZTEST` does not exist yet: it is created from scratch.
+The code is tested against fakes only. Some REST behaviour is not documented by Microsoft, so the first real run on `PHR-ZZTEST` is also the check of those details. Run it with a PAT that has the admin-only apply scopes, and apply to `PHR-ZZTEST` only (type its client count, 1). Never edit the templates (`PHR-ABC`) as part of the test. `PHR-ZZTEST` does not exist yet: it is created from scratch.
 
 Some plans refuse with a message asking for a change to the template, for example stale permission entries for deleted identities, a group name the tool cannot classify, or a reviewer that cannot be resolved. Such a change is a template edit: only the DevOps Engineer makes it, deliberately and outside the test, and then the plan is made again. Never work around a refusal by editing the plan file.
 

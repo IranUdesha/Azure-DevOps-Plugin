@@ -520,9 +520,12 @@ def plan_update(ado: Any, settings: Settings, inputs: Mapping[str, Any]) -> Tupl
 
 
 def plan_sync(ado: Any, settings: Settings, clients: Optional[List[str]], all_clients: bool,
-              allow_stage_removal: bool) -> Tuple[Plan, Dict[str, Any]]:
+              allow_stage_removal: bool, allow_sync_loss: bool = False) -> Tuple[Plan, Dict[str, Any]]:
     """Plan to push the release template onto clients. Continue-on-error: a client that fails
-    the write guard or has errors is listed in ``step_errors`` and gets no step."""
+    the write guard or has errors is listed in ``step_errors`` and gets no step. A client
+    whose sync would drop a stage secret variable or a release variable group
+    (``losses.sync_losses``) is refused the same way unless ``allow_sync_loss``; the other
+    losses, and the refused ones when allowed, are warnings."""
     if bool(all_clients) == bool(clients):
         raise ValueError("give either a list of clients or all_clients, not both or neither")
     _load_release_template(ado, settings)   # fail fast: nothing can sync without it
@@ -560,7 +563,12 @@ def plan_sync(ado: Any, settings: Settings, clients: Optional[List[str]], all_cl
             if r.plan.errors:
                 step_errors[key] = list(r.plan.errors)
                 continue
-            w = _sync_warnings(r, sync_inputs, extra)
+            refused, warned = sync_losses(r.plan.current or {}, r.plan.body)
+            if refused and not allow_sync_loss:
+                step_errors[key] = [f"the sync would drop what cannot be restored: {'; '.join(refused)}. "
+                                    "Set allow_sync_loss to accept these losses"]
+                continue
+            w = _sync_warnings(r, sync_inputs, extra) + refused + warned
             if w:
                 warnings[name] = w
             if not r.changes:

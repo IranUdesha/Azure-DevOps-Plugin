@@ -3,8 +3,9 @@
 Read-only: list, show, export, plans, plan-show. plan-rollback saves a plan and changes
 nothing. Other plans (release, repo, groups, permissions, CI, policies) are made in
 Claude Code with the *_plan_* tools; `plans`, `plan-show` and `apply` handle every kind.
-Only `apply <plan id>` writes to Azure DevOps (it asks you to type the plan id
-unless --yes); a plan with any target the write guard refuses is not applied at all.
+Only `apply <plan id>` writes to Azure DevOps. It needs the plan id and the number of
+clients the plan changes, typed as "<id> <n>" (prompted, or given with --confirm); a plan
+with any target the write guard refuses (a template) is not applied at all.
 Exit codes: 0 ok, 1 step failed/skipped or aborted, 2 config error.
 
 Environment variables (no built-in defaults for the first four):
@@ -13,7 +14,10 @@ Environment variables (no built-in defaults for the first four):
   PHR_RELEASE_TEMPLATE  release template: the release definition clients copy, e.g. PHR-ABC (required)
   PHR_REPO_TEMPLATE     repo template: repo, CI, policies, groups, permissions, e.g. PHR-ABC (required)
   ADO_PAT               Azure DevOps personal access token (required for any Azure DevOps call)
-  PHR_DEVOPS_HOME       runtime data folder: backups, plans, audit (default ~/.phr-devops)
+  PHR_DEVOPS_HOME       runtime data folder: backups, plans, audit, batches (default ~/.phr-devops)
+  PHR_BATCH_MAX         most clients one batch may hold (default 100)
+  PHR_APPLY_WORKERS     clients a batch applies at once, 1-8 (default 4)
+  PHR_MCP_BATCH_MAX     most clients a batch run from the MCP server may hold (default 20)
 """
 from __future__ import annotations
 
@@ -24,8 +28,8 @@ from pathlib import Path
 
 from .core.ado import AdoClient, AdoError
 from .core.diff import masked
-from .core.guard import guard_plan
-from .core.plans import PlanStore, mask_secret_keys
+from .core.guard import check_confirm, expected_confirm, guard_plan
+from .core.plans import PlanStore, affected_clients, mask_secret_keys
 from .core.redact import scrub
 from .core.settings import ConfigError, Settings
 from .toolsets.release import plans
@@ -44,13 +48,24 @@ def _print_plan_text(plan) -> None:
 
 
 def _confirm(args, plan) -> bool:
-    if args.yes:
-        return True
+    """True when the typed confirmation (``--confirm`` or the prompt) is the plan id and the
+    number of clients the plan changes (ADR-0020)."""
+    n = len(affected_clients(plan))
+    answer = args.confirm
+    if answer is None:
+        try:
+            answer = input(f"\nThis plan changes {n} client(s) in PRODUCTION Azure DevOps: "
+                           f"{', '.join(affected_clients(plan))}.\n"
+                           f'Type the plan id and the number of clients, like "{expected_confirm(plan.id, n)}", '
+                           "to apply: ")
+        except EOFError:
+            return False
     try:
-        answer = input(f"\nThis plan changes PRODUCTION Azure DevOps.\nType the plan id ({plan.id}) to apply: ")
-    except EOFError:
+        check_confirm(plan.id, answer, n)
+    except PermissionError as e:
+        print(f"error: {e}; nothing was applied", file=sys.stderr)
         return False
-    return answer.strip() == plan.id
+    return True
 
 
 # ---------------------------------------------------------------- commands
@@ -147,7 +162,7 @@ def cmd_apply(args, settings):
         print(f"error: {scrub(str(e), cap=500)}", file=sys.stderr)
         return 1
     ado = _client(settings)
-    if not args.yes:
+    if args.confirm is None:
         _print_plan_text(plan)
     if not _confirm(args, plan):
         print("Aborted.")
@@ -182,12 +197,6 @@ def build_parser() -> argparse.ArgumentParser:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    def write_flags(p):
-        p.add_argument("--apply", action="store_true", help="make the change (default: dry run)")
-        p.add_argument("--yes", action="store_true", help="skip the typed confirmation (CI use)")
-        p.add_argument("--continue-on-error", action="store_true")
-        p.add_argument("--no-diff", action="store_true")
-
     p = sub.add_parser("list", help="list release definitions")
     p.add_argument("--search")
     p.set_defaults(func=cmd_list)
@@ -216,7 +225,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("apply", help="apply a saved plan (writes to PRODUCTION)")
     p.add_argument("id")
-    p.add_argument("--yes", action="store_true", help="skip the typed plan id (CI use)")
+    p.add_argument("--confirm", metavar='"<id> <n>"',
+                   help="the plan id and the number of clients it changes, instead of the prompt (CI use)")
     p.add_argument("--continue-on-error", action="store_true")
     p.set_defaults(func=cmd_apply)
     return ap
@@ -225,7 +235,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        settings = Settings.from_env()
+        try:
+            settings = Settings.from_env()
+        except ValueError as e:   # an invalid batch setting names its variable
+            raise ConfigError(str(e)) from None
+        for notice in settings.notices:
+            print(f"notice: {notice}", file=sys.stderr)
         return args.func(args, settings)
     except (ConfigError, AdoError) as e:
         print(f"error: {e}", file=sys.stderr)

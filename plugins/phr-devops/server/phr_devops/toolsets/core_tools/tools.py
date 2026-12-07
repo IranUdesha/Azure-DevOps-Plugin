@@ -8,14 +8,15 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any, Dict, List
 
-from ...core.guard import guard_plan
-from ...core.plans import PlanStore, mask_secret_keys
+from ...core.guard import CONFIRM_MESSAGE, check_confirm, guard_plan
+from ...core.plans import PlanStore, affected_clients, mask_secret_keys
 from ...core.redact import scrub
 from ...mcp_support import READ_ONLY, WRITE, MCPServer, ToolError, cap_lists, get_ado, get_settings, run_tool
 from ..release import plans as release_plans
 from . import service
 
-CONFIRM_MESSAGE = "confirm must repeat the plan id after the user explicitly approved this plan"
+__all__ = ["CONFIRM_MESSAGE", "register"]
+
 # Step params some kinds keep to explain the step; plan_show lifts them next to the summary.
 SHOWN_PARAMS = ("changes", "pending", "planned_action")
 WARNINGS_NOTE = ("Warnings and review lists are returned when the plan is made; they are not saved "
@@ -47,15 +48,18 @@ def _show_plan(settings, plan_id: str) -> Dict[str, Any]:
     return cap_lists(out)
 
 
-def _preflight(settings, plan_id: str):
-    """Load the plan and refuse it whole when any step target fails the write guard."""
+def _preflight(settings, plan_id: str, confirm: str):
+    """Load the plan, refuse it whole when any step target is a template, and check that
+    ``confirm`` is the plan id plus the number of clients it changes (ADR-0020)."""
     plan = PlanStore(settings.plans_dir).load(plan_id)
     guard_plan(plan, settings)
+    check_confirm(plan_id, confirm, len(affected_clients(plan)))
     return plan
 
 
-def _apply(ado, settings, plan_id: str, continue_on_error: bool) -> Dict[str, Any]:
-    plan = _preflight(settings, plan_id)
+def _apply(settings, plan_id: str, confirm: str, continue_on_error: bool) -> Dict[str, Any]:
+    plan = _preflight(settings, plan_id, confirm)   # before any Azure DevOps client exists
+    ado = get_ado(settings)
     by_id = {st.id: st for st in plan.steps}
     results = release_plans.apply_plan_id(ado, settings, plan_id, continue_on_error=continue_on_error)
     steps: List[Dict[str, Any]] = []
@@ -134,10 +138,12 @@ def register(mcp: MCPServer) -> None:
 
         Only call it after the user explicitly approved this exact plan id in the
         conversation; never on your own initiative and never for a plan the user has
-        not seen. ``confirm`` must repeat ``plan_id``. It applies any saved plan:
-        release, repo, groups, permissions, CI or policies. Every target must be in
-        PHR_WRITE_TARGETS (default PHR-ZZTEST) and never a template, or nothing is
-        applied. Each step is re-checked against live Azure DevOps and aborted (never
+        not seen. ``confirm`` must be the plan id and the number of clients the plan
+        changes, in the form "<plan id> <n>" (for example "20261207-093000-a1b2c3 2"),
+        exactly as the user typed it: ask the user to type it and never fill it in
+        yourself. A wrong count applies nothing. It applies any saved plan: release,
+        repo, groups, permissions, CI or policies. No target may be a template
+        (PHR_RELEASE_TEMPLATE, PHR_REPO_TEMPLATE), or nothing is applied. Each step is re-checked against live Azure DevOps and aborted (never
         forced) when anything changed since the plan was made ("create a new plan"); a
         release definition is backed up before every overwrite (other kinds have no
         backup). A step whose dependency an earlier step or plan creates (e.g. the repo)
@@ -146,7 +152,5 @@ def register(mcp: MCPServer) -> None:
         skipped) and detail, and the backup paths. Secrets are never accepted as values
         or shown.
         """
-        if confirm != plan_id:
-            raise ToolError(CONFIRM_MESSAGE)
         s = get_settings()
-        return run_tool(lambda: _apply(get_ado(s), s, plan_id, continue_on_error))
+        return run_tool(lambda: _apply(s, plan_id, confirm, continue_on_error))

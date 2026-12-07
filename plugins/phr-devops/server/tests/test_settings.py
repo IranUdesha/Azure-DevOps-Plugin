@@ -159,35 +159,65 @@ def test_unexpanded_placeholder_counts_as_missing(value):
     assert "${" not in str(ei.value)
 
 
-# ------------------------------------------------------------- write guard
-def test_write_targets_default_is_zztest():
-    assert make().write_targets == ("PHR-ZZTEST",)
-    assert Settings.from_env(TARGET).write_targets == ("PHR-ZZTEST",)
+# ------------------------------------------------------------- write rule (ADR-0020)
+def test_write_targets_ignored_with_notice():
+    s = Settings.from_env({**TARGET, "PHR_WRITE_TARGETS": "PHR-ZZTEST"})
+    assert len(s.notices) == 1
+    assert s.notices[0] == ("PHR_WRITE_TARGETS is no longer used (ADR-0020): every apply asks for the "
+                            "plan id and the number of clients")
+    assert s.can_write("PHR-RIL") and s.can_write("PHR-ZZTEST")
+    assert not hasattr(s, "write_targets")
 
 
-@pytest.mark.parametrize("raw", ["", "   ", "${PHR_WRITE_TARGETS}", " , ,, "])
-def test_write_targets_unset_blank_or_unexpanded_use_default(raw):
-    assert Settings.from_env({**TARGET, "PHR_WRITE_TARGETS": raw}).write_targets == ("PHR-ZZTEST",)
+@pytest.mark.parametrize("raw", [None, "", "   ", "${PHR_WRITE_TARGETS}"])
+def test_no_notice_when_write_targets_is_unset_blank_or_unexpanded(raw):
+    env = dict(TARGET) if raw is None else {**TARGET, "PHR_WRITE_TARGETS": raw}
+    assert Settings.from_env(env).notices == ()
+    assert make().notices == ()
 
 
-def test_write_targets_parsed_upper_case_blank_entries_ignored():
-    s = Settings.from_env({**TARGET, "PHR_WRITE_TARGETS": " phr-zztest, ,PHR-Ril,phr-ril ,"})
-    assert s.write_targets == ("PHR-ZZTEST", "PHR-RIL")
-
-
-def test_can_write_is_case_insensitive():
-    s = make(write_targets=("PHR-ZZTEST", "PHR-RIL"))
-    assert s.can_write("PHR-ZZTEST") and s.can_write("phr-zztest") and s.can_write(" PHR-ril ")
-    assert not s.can_write("PHR-XYZ")
+def test_can_write_any_client_is_case_insensitive():
+    s = make()
+    assert s.can_write("PHR-RIL") and s.can_write("ril") and s.can_write(" phr-zztest ")
     assert not s.can_write("")
     assert not s.can_write(None)
 
 
-def test_can_write_never_allows_the_template():
-    s = Settings.from_env({**TARGET, "PHR_WRITE_TARGETS": "PHR-TPL,PHR-ZZTEST"})
-    assert not s.can_write("PHR-TPL")
-    assert not s.can_write("phr-tpl")
-    assert s.can_write("PHR-ZZTEST")
+@pytest.mark.parametrize("name", ["PHR-TPL", "phr-tpl", "tpl", " Phr-Tpl ", "PHR-RTPL", "rtpl"])
+def test_templates_never_writable(name):
+    s = make()
+    assert not s.can_write(name)
+    assert s.is_template(name)
+
+
+def test_batch_settings_defaults():
+    s = Settings.from_env(TARGET)
+    assert (s.batch_max, s.apply_workers, s.mcp_batch_max) == (100, 4, 20)
+    assert make().batches_dir == make().home / "batches"
+
+
+def test_batch_settings_are_read():
+    s = Settings.from_env({**TARGET, "PHR_BATCH_MAX": "250", "PHR_APPLY_WORKERS": "8",
+                           "PHR_MCP_BATCH_MAX": " 5 "})
+    assert (s.batch_max, s.apply_workers, s.mcp_batch_max) == (250, 8, 5)
+
+
+@pytest.mark.parametrize("var", ["PHR_BATCH_MAX", "PHR_APPLY_WORKERS", "PHR_MCP_BATCH_MAX"])
+@pytest.mark.parametrize("raw", ["", "  ", "${user_config.x}"])
+def test_empty_batch_setting_means_default(var, raw):
+    s = Settings.from_env({**TARGET, var: raw})
+    assert (s.batch_max, s.apply_workers, s.mcp_batch_max) == (100, 4, 20)
+
+
+@pytest.mark.parametrize("var,val", [("PHR_APPLY_WORKERS", "0"), ("PHR_APPLY_WORKERS", "9"),
+                                     ("PHR_APPLY_WORKERS", "-1"), ("PHR_BATCH_MAX", "x"),
+                                     ("PHR_BATCH_MAX", "0"), ("PHR_BATCH_MAX", "1.5"),
+                                     ("PHR_MCP_BATCH_MAX", "-3"), ("PHR_MCP_BATCH_MAX", "ten")])
+def test_bad_batch_settings_refused(var, val):
+    with pytest.raises(ValueError) as ei:
+        Settings.from_env({**TARGET, var: val})
+    assert var in str(ei.value)
+    assert val not in str(ei.value)
 
 
 # ------------------------------------------------------- org name or URL (ADR-0017)
@@ -267,13 +297,9 @@ def test_repo_template_is_required_with_no_default():
         Settings(org="o", project="p", release_template="t")  # type: ignore[call-arg]
 
 
-@pytest.mark.parametrize("name", ["PHR-RTPL", "phr-rtpl", " Phr-Rtpl "])
-def test_can_write_never_allows_the_repo_template(name):
-    s = make(write_targets=("PHR-ZZTEST", "PHR-RTPL", "PHR-TPL"))
-    assert not s.can_write(name)
-    assert not s.can_write("PHR-TPL")
-    assert s.can_write("PHR-ZZTEST")
-    assert s.is_template(name) and s.is_template("phr-tpl") and not s.is_template("PHR-ZZTEST")
+def test_repo_template_is_a_template():
+    s = make()
+    assert s.is_template("PHR-RTPL") and s.is_template("phr-tpl") and not s.is_template("PHR-ZZTEST")
 
 
 def test_old_template_variable_is_never_read_and_named_as_renamed():

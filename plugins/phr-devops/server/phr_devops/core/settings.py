@@ -8,7 +8,9 @@
 | PHR_REPO_TEMPLATE    | yes      | Template repo for repo, CI, policies, groups and permissions (e.g. PHR-ABC) |
 | PHR_DEVOPS_HOME      | no       | Runtime data folder (default ~/.phr-devops) |
 | ADO_PAT              | for Azure DevOps calls | Personal access token        |
-| PHR_WRITE_TARGETS    | no       | Comma-separated client names apply may write (default PHR-ZZTEST) |
+| PHR_BATCH_MAX        | no       | Most clients one batch may hold (default 100)  |
+| PHR_APPLY_WORKERS    | no       | Clients a batch applies at once, 1-8 (default 4) |
+| PHR_MCP_BATCH_MAX    | no       | Most clients a batch run from the MCP server may hold (default 20) |
 
 ``Settings.release_template`` holds PHR_RELEASE_TEMPLATE; ``Settings.repo_template`` holds
 PHR_REPO_TEMPLATE. The release setting's old name is never read (see RENAMED_ENV).
@@ -24,9 +26,12 @@ ADO_ORG may be an organization name (``PeoplesHR``) or URL
 supplies these values through ``.mcp.json`` (ADR-0017); the CLI reads them from the
 environment.
 
-Write guard: ``can_write(name)`` is True only for a name in ``write_targets``
-(case-insensitive) that is neither the release template nor the repo template.
-Every apply checks it (``core.guard``).
+Write rule (ADR-0020): ``can_write(name)`` is True for any client name that is neither the
+release template nor the repo template. There is no allowlist: every apply instead needs
+the user to type the plan (or batch) id and the number of clients it changes
+(``core.guard.check_confirm``). The old PHR_WRITE_TARGETS variable is ignored; when it is
+set, ``Settings.notices`` says so. An empty batch setting means its default (the
+plugin's userConfig may pass an empty string).
 """
 from __future__ import annotations
 
@@ -41,11 +46,16 @@ from .naming import client_name
 
 PAT_ENV = "ADO_PAT"
 REQUIRED_ENV = ("ADO_ORG", "ADO_PROJECT", "PHR_RELEASE_TEMPLATE", "PHR_REPO_TEMPLATE")
-WRITE_TARGETS_ENV = "PHR_WRITE_TARGETS"
+WRITE_TARGETS_ENV = "PHR_WRITE_TARGETS"   # retired (ADR-0020): only used to detect a stale setting
+WRITE_TARGETS_NOTICE = ("PHR_WRITE_TARGETS is no longer used (ADR-0020): every apply asks for "
+                        "the plan id and the number of clients")
 # Old name -> new name. The old variable is never read; when only the old one is
 # set, the missing-variable error says it was renamed (ADR-0018).
 RENAMED_ENV = {"PHR_TEMPLATE": "PHR_RELEASE_TEMPLATE"}
-DEFAULT_WRITE_TARGETS: Tuple[str, ...] = ("PHR-ZZTEST",)
+DEFAULT_BATCH_MAX = 100
+DEFAULT_APPLY_WORKERS = 4
+MAX_APPLY_WORKERS = 8
+DEFAULT_MCP_BATCH_MAX = 20
 
 # Azure DevOps organization names: letters, digits and hyphens, starting and ending
 # with a letter or digit, at most 50 characters.
@@ -69,7 +79,10 @@ class Settings:
     release_template: str
     repo_template: str
     home: Path = field(default_factory=_default_home)
-    write_targets: Tuple[str, ...] = DEFAULT_WRITE_TARGETS
+    batch_max: int = DEFAULT_BATCH_MAX
+    apply_workers: int = DEFAULT_APPLY_WORKERS
+    mcp_batch_max: int = DEFAULT_MCP_BATCH_MAX
+    notices: Tuple[str, ...] = ()
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "Settings":
@@ -88,7 +101,12 @@ class Settings:
         kwargs = {}
         if raw_home:
             kwargs["home"] = Path(raw_home).expanduser().resolve()
-        kwargs["write_targets"] = _write_targets(_value(env, WRITE_TARGETS_ENV))
+        kwargs["batch_max"] = _positive_int(env, "PHR_BATCH_MAX", DEFAULT_BATCH_MAX)
+        kwargs["apply_workers"] = _positive_int(env, "PHR_APPLY_WORKERS", DEFAULT_APPLY_WORKERS,
+                                                maximum=MAX_APPLY_WORKERS)
+        kwargs["mcp_batch_max"] = _positive_int(env, "PHR_MCP_BATCH_MAX", DEFAULT_MCP_BATCH_MAX)
+        if _value(env, WRITE_TARGETS_ENV) is not None:
+            kwargs["notices"] = (WRITE_TARGETS_NOTICE,)
         return cls(
             org=parse_org(values["ADO_ORG"]),
             project=values["ADO_PROJECT"],
@@ -109,14 +127,15 @@ class Settings:
     def audit_dir(self) -> Path:
         return self.home / "audit"
 
+    @property
+    def batches_dir(self) -> Path:
+        return self.home / "batches"
+
     def can_write(self, name: Any) -> bool:
-        """True when apply may write client ``name``: it is listed in ``write_targets``
-        and is neither the release template nor the repo template. Names are compared
-        in canonical form (``abc``, ``PHR-abc`` and ``PHR-ABC`` are the same client)."""
-        key = _canon(name)
-        if key is None or self.is_template(name):
-            return False
-        return key in {_canon(t) for t in self.write_targets}
+        """True when apply may write client ``name``: any client name that is neither the
+        release template nor the repo template (ADR-0020). Names are compared in canonical
+        form (``abc``, ``PHR-abc`` and ``PHR-ABC`` are the same client)."""
+        return _canon(name) is not None and not self.is_template(name)
 
     def is_template(self, name: Any) -> bool:
         """True when ``name`` is the release template or the repo template, compared in
@@ -168,15 +187,20 @@ def parse_org(value: str) -> str:
     return name
 
 
-def _write_targets(raw: Optional[str]) -> Tuple[str, ...]:
-    """Upper-case, de-duplicated entries of a comma-separated list; blank and
-    unexpanded ``${...}`` entries are ignored. Nothing left means the default."""
-    out = []
-    for part in (raw or "").split(","):
-        item = part.strip().upper()
-        if item and not item.startswith("${") and item not in out:
-            out.append(item)
-    return tuple(out) or DEFAULT_WRITE_TARGETS
+def _positive_int(env: Mapping[str, str], name: str, default: int, maximum: Optional[int] = None) -> int:
+    """``name`` as an integer from 1 (to ``maximum``); unset or blank gives ``default``.
+    Anything else raises ValueError naming the variable (never the value)."""
+    raw = _value(env, name)
+    if raw is None:
+        return default
+    limit = f"a whole number from 1 to {maximum}" if maximum else "a positive whole number"
+    try:
+        number = int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be {limit}") from None
+    if number < 1 or (maximum is not None and number > maximum):
+        raise ValueError(f"{name} must be {limit}")
+    return number
 
 
 def _value(env: Mapping[str, str], name: str) -> Optional[str]:

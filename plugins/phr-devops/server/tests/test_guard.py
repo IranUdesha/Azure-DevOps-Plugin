@@ -1,7 +1,7 @@
 """The shared write guard (core.guard, ADR-0018) and the combined registry (toolsets.registry)."""
 import pytest
 
-from phr_devops.core.guard import guard_plan, guard_step, guard_target
+from phr_devops.core.guard import check_confirm, expected_confirm, guard_plan, guard_step, guard_target
 from phr_devops.core.plans import Step, execute, new_plan
 from phr_devops.core.settings import Settings
 from phr_devops.toolsets import registry as combined
@@ -9,8 +9,7 @@ from phr_devops.toolsets.release import plans as release_plans
 
 
 def make(**kw):
-    base = dict(org="o", project="p", release_template="PHR-TPL", repo_template="PHR-RTPL",
-                write_targets=("PHR-ZZTEST", "PHR-TPL", "PHR-RTPL"))
+    base = dict(org="o", project="p", release_template="PHR-TPL", repo_template="PHR-RTPL")
     base.update(kw)
     return Settings(**base)
 
@@ -21,12 +20,12 @@ def step(target="PHR-ZZTEST", params=None, kind="ensure_x", step_target=None):
 
 
 # ------------------------------------------------------------------ guard_target
-def test_guard_target_allows_a_listed_client():
+def test_guard_target_allows_any_client_that_is_not_a_template():
     guard_target(make(), "PHR-ZZTEST")
+    guard_target(make(), "PHR-RIL")   # no allowlist (ADR-0020)
 
 
 @pytest.mark.parametrize("name, why", [
-    ("PHR-RIL", "not in PHR_WRITE_TARGETS"),
     ("PHR-TPL", "it is the release template"),
     ("phr-tpl", "not a canonical client name"),
     ("PHR-RTPL", "repo template (PHR_REPO_TEMPLATE)"),
@@ -79,10 +78,11 @@ def test_guard_step_refuses_templates():
 
 
 def test_guard_plan_refuses_whole_plan():
-    plan = new_plan("t", [step("PHR-ZZTEST"), Step("2", "k", "PHR-RIL", "s", "p", {"target": "PHR-RIL"})])
+    plan = new_plan("t", [step("PHR-ZZTEST"), Step("2", "k", "PHR-RTPL", "s", "p", {"target": "PHR-RTPL"})])
     with pytest.raises(PermissionError) as ei:
         guard_plan(plan, make())
-    assert "PHR-RIL" in str(ei.value) and "nothing was applied" in str(ei.value)
+    assert "PHR-RTPL" in str(ei.value) and "nothing was applied" in str(ei.value)
+    guard_plan(new_plan("t", [step("PHR-ZZTEST"), step("PHR-RIL")]), make())
 
 
 # ------------------------------------------------------------- combined registry
@@ -141,7 +141,7 @@ def test_registry_guards_every_apply(tmp_path):
     ok = new_plan("t", [step("PHR-ZZTEST")])
     out = execute(ok, reg, None, apply=True, audit_dir=tmp_path)
     assert out[0].status == "changed" and rec.applied == ["1"]
-    for bad in (step("PHR-RIL"), step("PHR-RTPL"), step(params={"client": "PHR-ZZTEST"})):
+    for bad in (step("PHR-TPL"), step("PHR-RTPL"), step(params={"client": "PHR-ZZTEST"})):
         out = execute(new_plan("t", [bad]), reg, None, apply=True, audit_dir=tmp_path)
         assert out[0].status == "failed" and "write guard" in out[0].detail
     assert rec.applied == ["1"]
@@ -170,8 +170,7 @@ from phr_devops.core.settings import Settings as _S
 
 
 def _settings(**kw):
-    base = dict(org="o", project="p", release_template="PHR-XYZ", repo_template="ABC",
-                write_targets=("PHR-ABC", "PHR-ZZTEST"))
+    base = dict(org="o", project="p", release_template="PHR-XYZ", repo_template="ABC")
     base.update(kw)
     return _S(**base)
 
@@ -185,14 +184,25 @@ def test_template_given_as_code_still_protects_the_client_name():
 
 
 def test_release_template_given_as_code_is_protected():
-    s = _settings(release_template="xyz", write_targets=("PHR-XYZ",))
+    s = _settings(release_template="xyz")
     with pytest.raises(PermissionError, match="release template"):
         _gt(s, "PHR-XYZ")
 
 
-def test_write_targets_compare_canonically():
-    s = _settings(write_targets=("zztest",))
-    assert s.can_write("PHR-ZZTEST")
+def test_can_write_compares_canonically():
+    s = _settings()
+    assert s.can_write("PHR-ZZTEST") and s.can_write("zztest")
+    assert not s.can_write("abc") and not s.can_write("xyz")
+
+
+def test_expected_confirm_and_check_confirm():
+    item = "20261207-093000-a1b2c3"
+    assert expected_confirm(item, 2) == f"{item} 2"
+    check_confirm(item, f"{item} 2", 2)
+    check_confirm(item, f"  {item}   2 ", 2)
+    for bad in (item, f"{item} 3", f"{item} 2 x", "other 2", "", "2", f"{item} 02"):
+        with pytest.raises(PermissionError, match="confirm must be"):
+            check_confirm(item, bad, 2)
 
 
 @pytest.mark.parametrize("bad", [" PHR-ZZTEST", "PHR-ZZTEST\n", "phr-zztest", "ZZTEST"])

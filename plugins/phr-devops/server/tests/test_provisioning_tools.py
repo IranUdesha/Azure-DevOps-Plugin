@@ -160,8 +160,8 @@ def test_no_steps_says_nothing_to_apply(srv, monkeypatch, tool):
 @pytest.mark.parametrize("tool", sorted(TOOLS))
 @pytest.mark.parametrize("exc, expected", [
     (ValueError("template changed: create a new plan"), "template changed: create a new plan"),
-    (PermissionError("write guard: PHR-X may not be changed: it is not in PHR_WRITE_TARGETS"),
-     "PHR_WRITE_TARGETS"),
+    (PermissionError("write guard: PHR-X may not be changed: it is the repo template"),
+     "it is the repo template"),
     (AdoError(403, "forbidden", "https://x"), "403"),
 ])
 def test_builder_refusals_are_clear_tool_errors(srv, monkeypatch, tool, exc, expected):
@@ -186,18 +186,16 @@ def test_builder_error_messages_are_scrubbed(srv, monkeypatch, tool):
 
 @pytest.mark.parametrize("tool", sorted(TOOLS))
 @pytest.mark.parametrize("client, why", [
-    ("OTHER", "may not be changed: it is not in PHR_WRITE_TARGETS"),
-    ("ABC", "repo template (PHR_REPO_TEMPLATE)")])
+    ("ABC", "repo template (PHR_REPO_TEMPLATE)"),
+    ("REL", "release template (PHR_RELEASE_TEMPLATE)")])
 def test_real_builders_refuse_guarded_clients_without_writing(monkeypatch, tool, client, why):
     """The plan-time write guard of every builder reaches the model as a plain ToolError,
     before any read (the fake would answer 404)."""
-    monkeypatch.setenv("PHR_WRITE_TARGETS", "PHR-ZZTEST,PHR-ABC")
     monkeypatch.setenv("PHR_RELEASE_TEMPLATE", "PHR-REL")
     _patch_ado(monkeypatch, _NotFoundAdo())
     msg = _err(server.build_server(), tool, {"client": client})
     assert why in msg
-    if client == "ABC":
-        assert "never a" in msg   # "never a target" / "never a write target"
+    assert "never a" in msg   # "never a target" / "never a write target"
     assert "404" not in msg and "not found" not in msg
 
 
@@ -267,7 +265,7 @@ def test_repo_plan_show_and_mcp_apply_end_to_end(repo_env):
     assert shown["steps"][1]["params"]["template_commit"] and "seed PHR-ZZTEST" in shown["text"]
     assert "not saved" in shown["note"]
 
-    res = _data(_call(srv, "apply", {"plan_id": pid, "confirm": pid}))
+    res = _data(_call(srv, "apply", {"plan_id": pid, "confirm": f"{pid} 1"}))
     assert res["ok"] is True and res["counts"] == {"changed": 2}
     assert [s["kind"] for s in res["steps"]] == ["ensure_repo", "ensure_repo_seed"]
     assert res["steps"][0]["created"] is True and res["steps"][0]["name"] == "PHR-ZZTEST"
@@ -275,13 +273,13 @@ def test_repo_plan_show_and_mcp_apply_end_to_end(repo_env):
     assert "content" not in json.dumps(res)
     assert len(ado.writes) == 2
 
-    again = _data(_call(srv, "apply", {"plan_id": pid, "confirm": pid}))
+    again = _data(_call(srv, "apply", {"plan_id": pid, "confirm": f"{pid} 1"}))
     assert again["counts"] == {"unchanged": 2} and len(ado.writes) == 2
     replan = _data(_call(srv, "repo_plan_create", {"client": "PHR-ZZTEST"}))
     assert replan["steps"] == [] and replan["unchanged"] == ["PHR-ZZTEST"] and replan["next"] == NO_STEPS
 
 
-def test_repo_plan_cli_apply_yes_end_to_end(repo_env, capsys):
+def test_repo_plan_cli_apply_confirm_end_to_end(repo_env, capsys):
     ado, srv = repo_env
     pid = _data(_call(srv, "repo_plan_create", {"client": "zztest"}))["plan_id"]
     assert cli.main(["plans"]) == 0
@@ -289,11 +287,11 @@ def test_repo_plan_cli_apply_yes_end_to_end(repo_env, capsys):
     assert cli.main(["plan-show", pid]) == 0
     shown = capsys.readouterr().out
     assert "ensure_repo_seed" in shown and "template_commit" in shown
-    assert cli.main(["apply", pid, "--yes"]) == 0
+    assert cli.main(["apply", pid, "--confirm", f"{pid} 1"]) == 0
     out = capsys.readouterr().out
     assert "step 1: changed" in out and "step 2: changed" in out and "2 ok, 0 failed" in out
     assert len(ado.writes) == 2
-    assert cli.main(["apply", pid, "--yes"]) == 0
+    assert cli.main(["apply", pid, "--confirm", f"{pid} 1"]) == 0
     assert "step 2: unchanged" in capsys.readouterr().out and len(ado.writes) == 2
 
 
@@ -319,13 +317,13 @@ def test_group_plan_mcp_apply_end_to_end(group_env):
     shown = _data(_call(srv, "plan_show", {"plan_id": pid}))
     assert [s["params"]["group_name"] for s in shown["steps"]] == ["PHR-ZZTEST Approvers",
                                                                      "PHR-ZZTEST Developers"]
-    res = _data(_call(srv, "apply", {"plan_id": pid, "confirm": pid}))
+    res = _data(_call(srv, "apply", {"plan_id": pid, "confirm": f"{pid} 1"}))
     assert res["ok"] is True and res["counts"] == {"changed": 2}
     assert [s["group"] for s in res["steps"]] == ["PHR-ZZTEST Approvers", "PHR-ZZTEST Developers"]
     assert all(s["created"] is True for s in res["steps"])
     posts = [w for w in ado.writes if w[0].endswith("/graph/groups")]
     assert len(posts) == 2 and all("members" not in p[1] for p in posts)
-    again = _data(_call(srv, "apply", {"plan_id": pid, "confirm": pid}))
+    again = _data(_call(srv, "apply", {"plan_id": pid, "confirm": f"{pid} 1"}))
     assert again["counts"] == {"unchanged": 2} and len(ado.writes) == 2
 
 
@@ -334,24 +332,24 @@ def test_permissions_plan_pending_then_applies_after_groups_and_repo(group_env, 
     ado, srv = group_env
     out = _data(_call(srv, "permissions_plan_apply", {"client": "zztest"}))
     assert out["steps"][0]["state"].startswith("pending") and "are pending" in out["next"]
-    pending = _data(_call(srv, "apply", {"plan_id": out["plan_id"], "confirm": out["plan_id"]}))
+    pending = _data(_call(srv, "apply", {"plan_id": out["plan_id"], "confirm": f'{out["plan_id"]} 1'}))
     assert pending["ok"] is False and pending["steps"][0]["status"] == "failed"
     assert "dependency missing" in pending["steps"][0]["detail"] and ado.writes == []
 
     ado.add_repo("PHR-ZZTEST")
     gid = _data(_call(srv, "group_plan_create", {"client": "zztest"}))["plan_id"]
-    assert _data(_call(srv, "apply", {"plan_id": gid, "confirm": gid}))["ok"] is True
+    assert _data(_call(srv, "apply", {"plan_id": gid, "confirm": f"{gid} 1"}))["ok"] is True
     perm = _data(_call(srv, "permissions_plan_apply", {"client": "zztest"}))
     assert "are pending" not in perm["next"]
     assert perm["steps"][0]["aces"] and perm["steps"][0]["state"].startswith("would change")
-    res = _data(_call(srv, "apply", {"plan_id": perm["plan_id"], "confirm": perm["plan_id"]}))
+    res = _data(_call(srv, "apply", {"plan_id": perm["plan_id"], "confirm": f'{perm["plan_id"]} 1'}))
     assert res["ok"] is True and res["counts"] == {"changed": 1}
 
 
-def test_group_plan_cli_apply_yes_end_to_end(group_env, capsys):
+def test_group_plan_cli_apply_confirm_end_to_end(group_env, capsys):
     ado, srv = group_env
     pid = _data(_call(srv, "group_plan_create", {"client": "zztest"}))["plan_id"]
-    assert cli.main(["apply", pid, "--yes"]) == 0
+    assert cli.main(["apply", pid, "--confirm", f"{pid} 1"]) == 0
     out = capsys.readouterr().out
     assert "step 1: changed" in out and "step 2: changed" in out
     assert len([w for w in ado.writes if w[0].endswith("/graph/groups")]) == 2
@@ -376,9 +374,8 @@ def _save(kind: str, target: str) -> str:
 
 @pytest.fixture
 def guard_env(monkeypatch):
-    # The repo template is allow-listed and differs from the release template, so the
-    # refusal for PHR-ABC can only come from the repo-template rule.
-    monkeypatch.setenv("PHR_WRITE_TARGETS", "PHR-ZZTEST,PHR-ABC")
+    # The repo template differs from the release template, so the refusal for PHR-ABC
+    # can only come from the repo-template rule.
     monkeypatch.setenv("PHR_RELEASE_TEMPLATE", "PHR-REL")
     monkeypatch.setenv("ADO_PAT", "dummy-pat-not-a-token-0123456789")
     _patch_ado(monkeypatch, _NoAdo())
@@ -391,18 +388,18 @@ def test_registry_covers_every_new_kind():
 
 
 @pytest.mark.parametrize("kind", NEW_KINDS)
-@pytest.mark.parametrize("target, why", [("PHR-OTHER", "PHR_WRITE_TARGETS"), ("PHR-ABC", "repo template")])
+@pytest.mark.parametrize("target, why", [("PHR-REL", "release template"), ("PHR-ABC", "repo template")])
 def test_mcp_apply_guard_refuses_new_kinds(guard_env, kind, target, why):
     pid = _save(kind, target)
-    msg = _err(guard_env, "apply", {"plan_id": pid, "confirm": pid})
+    msg = _err(guard_env, "apply", {"plan_id": pid, "confirm": f"{pid} 1"})
     assert why in msg and "nothing was applied" in msg
 
 
 @pytest.mark.parametrize("kind", NEW_KINDS)
-@pytest.mark.parametrize("target, why", [("PHR-OTHER", "PHR_WRITE_TARGETS"), ("PHR-ABC", "repo template")])
+@pytest.mark.parametrize("target, why", [("PHR-REL", "release template"), ("PHR-ABC", "repo template")])
 def test_cli_apply_guard_refuses_new_kinds(guard_env, capsys, kind, target, why):
     pid = _save(kind, target)
-    assert cli.main(["apply", pid, "--yes"]) == 1
+    assert cli.main(["apply", pid, "--confirm", f"{pid} 1"]) == 1
     err = capsys.readouterr().err
     assert why in err and "nothing was applied" in err
 
@@ -447,7 +444,7 @@ def test_apply_result_shows_only_scalar_allow_listed_fields(guard_env, monkeypat
         {"step_id": "1", "status": "changed", "detail": "", "result": {
             "commitId": "c1", "branch": "refs/heads/main", "tree_matches_template": False,
             "warning": "executable bit lost", "files": [{"content": SECRET}], "client_secret": SECRET}}])
-    out = _data(_call(guard_env, "apply", {"plan_id": pid, "confirm": pid}))
+    out = _data(_call(guard_env, "apply", {"plan_id": pid, "confirm": f"{pid} 1"}))
     step = out["steps"][0]
     assert step["commitId"] == "c1" and step["warning"] == "executable bit lost"
     assert step["tree_matches_template"] is False and "files" not in step

@@ -229,16 +229,15 @@ def test_plan_create_refuses_existing_definition(ado, settings):
         plans.plan_create(ado, settings, inputs())
 
 
-def test_plan_create_outside_write_guard_is_a_plan_error_and_not_saved(ado, settings):
-    with pytest.raises(ValueError, match="PHR_WRITE_TARGETS"):
-        plans.plan_create(ado, settings, inputs("xyz"))
+def test_plan_create_for_a_template_is_a_plan_error_and_not_saved(ado, settings):
+    with pytest.raises(ValueError, match="release template"):
+        plans.plan_create(ado, settings, inputs("abc"))
     assert not settings.plans_dir.exists() or not list(settings.plans_dir.glob("*.json"))
 
 
-def test_template_is_never_writable_even_when_listed(ado, tmp_path):
-    s = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h",
-                 write_targets=("PHR-ABC", "PHR-ZZTEST"))
-    with pytest.raises(ValueError, match="PHR_WRITE_TARGETS"):
+def test_template_is_never_writable(ado, tmp_path):
+    s = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h")
+    with pytest.raises(ValueError, match="never a write target"):
         plans.plan_update(ado, s, {"client": "abc", "variables": {"port": 1}})
 
 
@@ -298,11 +297,8 @@ def test_sync_keeps_client_branch_and_ci_definition(ado, settings):
 
 
 def test_sync_write_guard_is_a_step_error(ado, settings, tmp_path):
-    wide = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=settings.home,
-                    write_targets=("PHR-ZZTEST", "PHR-XYZ"))
-    created(ado, wide, "xyz")
-    plan, res = plans.plan_sync(ado, settings, ["xyz"], False, False)
-    assert plan.steps == [] and "PHR_WRITE_TARGETS" in res["step_errors"]["PHR-XYZ"][0]
+    plan, res = plans.plan_sync(ado, settings, ["abc"], False, False)
+    assert plan.steps == [] and "release template" in res["step_errors"]["PHR-ABC"][0]
 
 
 def test_sync_missing_client_is_a_step_error(ado, settings):
@@ -327,8 +323,7 @@ def test_sync_needs_clients_or_all_clients(ado, settings):
 
 
 def test_all_clients_excludes_the_template_and_non_phr(ado, tmp_path):
-    s = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h",
-                 write_targets=("PHR-ZZTEST", "PHR-ZZB", "PHR-ABC"))
+    s = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h")
     created(ado, s)
     created(ado, s, "zzb")
     ado.defs["Other-Pipeline"] = {"id": 5, "name": "Other-Pipeline", "revision": 1}
@@ -341,8 +336,7 @@ def test_all_clients_excludes_the_template_and_non_phr(ado, tmp_path):
 
 
 def test_bulk_sync_continue_on_error(ado, tmp_path):
-    s = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h",
-                 write_targets=("PHR-ZZTEST", "PHR-ZZB"))
+    s = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h")
     created(ado, s, "zzb")
     created(ado, s)
     ado.add_template_task()
@@ -356,6 +350,35 @@ def test_bulk_sync_continue_on_error(ado, tmp_path):
     out = plans.apply_plan_id(ado, s, res["plan_id"], continue_on_error=True)
     assert [r["status"] for r in out] == ["failed", "changed"]
     assert [p["name"] for p in ado.puts] == ["PHR-ZZTEST"]
+
+
+def test_bulk_sync_refuses_a_client_that_would_lose_a_secret_but_plans_the_rest(ado, tmp_path):
+    s = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h")
+    created(ado, s, "zzb")
+    created(ado, s)
+    ado.add_template_task()
+    _with_stage_secret(ado)                                  # PHR-ZZTEST has a stage secret the template lacks
+    ado.defs["PHR-ZZB"]["variableGroups"] = [9]              # PHR-ZZB has a release variable group
+    plan, res = plans.plan_sync(ado, s, ["zzb", "zztest"], False, False)
+    assert plan.steps == []
+    assert "allow_sync_loss" in res["step_errors"]["PHR-ZZTEST"][0] and "stage_pw" in res["step_errors"]["PHR-ZZTEST"][0]
+    assert "allow_sync_loss" in res["step_errors"]["PHR-ZZB"][0] and "9" in res["step_errors"]["PHR-ZZB"][0]
+    assert SECRET_VALUE not in json.dumps(res)
+
+    plan, res = plans.plan_sync(ado, s, ["zzb", "zztest"], False, False, allow_sync_loss=True)
+    assert sorted(st.target for st in plan.steps) == ["PHR-ZZB", "PHR-ZZTEST"] and res["step_errors"] == {}
+    assert any("secret variable 'stage_pw'" in w for w in res["warnings"]["PHR-ZZTEST"])
+    assert any("variable group 9" in w for w in res["warnings"]["PHR-ZZB"])
+    assert SECRET_VALUE not in json.dumps(res)
+
+
+def test_bulk_sync_only_warns_about_plain_losses(ado, tmp_path):
+    s = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h")
+    created(ado, s)
+    ado.defs["PHR-ZZTEST"]["environments"][0]["variables"] = {"site_port": {"value": "8443"}}
+    plan, res = plans.plan_sync(ado, s, ["zztest"], False, False)
+    assert len(plan.steps) == 1 and res["step_errors"] == {}
+    assert any("'site_port'" in w for w in res["warnings"]["PHR-ZZTEST"])
 
 
 # ------------------------------------------------------------- stale guard
@@ -416,13 +439,12 @@ def test_revision_conflict_on_put_fails_the_step(ado, settings, monkeypatch):
 
 # --------------------------------------------------------- write guard at apply
 def test_write_guard_rechecked_at_apply(ado, tmp_path):
-    wide = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h",
-                    write_targets=("PHR-ZZTEST",))
-    _plan, res = plans.plan_create(ado, wide, inputs())
-    narrow = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h",
-                      write_targets=("PHR-OTHER",))
-    out = plans.apply_plan_id(ado, narrow, res["plan_id"])
-    assert out[0]["status"] == "failed" and "PHR_WRITE_TARGETS" in out[0]["detail"]
+    plain = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h")
+    _plan, res = plans.plan_create(ado, plain, inputs())
+    as_template = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ZZTEST",
+                           home=tmp_path / "h")   # the client became the repo template
+    out = plans.apply_plan_id(ado, as_template, res["plan_id"])
+    assert out[0]["status"] == "failed" and "never a write target" in out[0]["detail"]
     assert not ado.posts
 
 
@@ -506,9 +528,9 @@ def test_rollback_without_backups_raises(ado, settings):
         plans.plan_rollback(ado, settings, "zztest", None)
 
 
-def test_rollback_outside_write_guard_raises(ado, settings):
-    with pytest.raises(ValueError, match="PHR_WRITE_TARGETS"):
-        plans.plan_rollback(ado, settings, "xyz", None)
+def test_rollback_of_a_template_raises(ado, settings):
+    with pytest.raises(ValueError, match="never a write target"):
+        plans.plan_rollback(ado, settings, "abc", None)
 
 
 # ------------------------------------------------------------- no secrets
@@ -567,8 +589,7 @@ def test_update_with_approvals_is_idempotent(ado, settings):
 
 
 def test_sync_and_rollback_put_the_right_id(ado, tmp_path):
-    s = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h",
-                 write_targets=("PHR-ZZTEST", "PHR-ZZB"))
+    s = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h")
     created(ado, s, "zzb")
     zz = created(ado, s)
     assert zz["id"] != ado.defs["PHR-ZZB"]["id"]
@@ -814,7 +835,7 @@ def test_sync_summary_names_stage_settings_that_change(ado, settings):
                        "stage_pw": {"value": SECRET_VALUE, "isSecret": True}}
     db.setdefault("environmentOptions", {})["badgeEnabled"] = True
     live["variableGroups"] = [55]
-    _p, res = plans.plan_sync(ado, settings, ["zztest"], False, False)
+    _p, res = plans.plan_sync(ado, settings, ["zztest"], False, False, allow_sync_loss=True)
     [step] = res["steps"]
     changes = step["changes"]
     assert "stage Deploy DB: variable site_port removed" in changes
@@ -857,7 +878,7 @@ def test_ensurer_apply_guards_repo_template(ado, settings, tmp_path):
     _plan, res = plans.plan_create(ado, settings, inputs())
     step = PlanStore(settings.plans_dir).load(res["plan_id"]).steps[0]
     strict = Settings(org=settings.org, project=settings.project, release_template="PHR-ABC",
-                      repo_template="PHR-ZZTEST", home=settings.home, write_targets=("PHR-ZZTEST",))
+                      repo_template="PHR-ZZTEST", home=settings.home)
     with pytest.raises(PermissionError, match="repo template"):
         plans.ReleaseEnsurer(strict).apply(step, ado)
     assert not ado.posts
@@ -944,8 +965,8 @@ def test_create_pending_still_refuses_a_changed_render(ado, settings):
 def test_collect_create_refusals(ado, settings):
     with pytest.raises(ValueError, match="deployment_group"):
         plans.collect_release_create(ado, settings, inputs(deployment_group=None))
-    with pytest.raises(ValueError, match="PHR_WRITE_TARGETS"):
-        plans.collect_release_create(ado, settings, inputs("xyz"))
+    with pytest.raises(ValueError, match="never a write target"):
+        plans.collect_release_create(ado, settings, inputs("abc"))
     created(ado, settings)
     with pytest.raises(ValueError, match="already exists"):
         plans.collect_release_create(ado, settings, inputs())
@@ -1079,8 +1100,8 @@ def test_change_refusals(ado, settings):
         plans.collect_release_change(ado, settings, {"client": "zztest"}, sync=True)
     with pytest.raises(ValueError, match="does not exist"):
         plans.collect_release_change(ado, settings, {"client": "zztest"}, sync=False)
-    with pytest.raises(ValueError, match="PHR_WRITE_TARGETS"):
-        plans.collect_release_change(ado, settings, {"client": "xyz"}, sync=True)
+    with pytest.raises(ValueError, match="never a write target"):
+        plans.collect_release_change(ado, settings, {"client": "abc"}, sync=True)
     created(ado, settings)
     for key, value in (("ci_definition", "OTHER-CI"), ("path", "\\elsewhere")):
         with pytest.raises(ValueError, match=key):

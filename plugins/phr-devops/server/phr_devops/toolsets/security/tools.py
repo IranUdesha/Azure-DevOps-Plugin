@@ -27,8 +27,8 @@ def register(mcp: MCPServer) -> None:
         """Plan the client's security groups, copied EMPTY from the repo template's groups (PRODUCTION). This tool changes nothing.
 
         Onboarding step 2 of 7 (order: repo -> groups -> permissions -> CI -> policies -> release -> access).
-        ``client`` is a code (RIL) or name (PHR-RIL); it must be in PHR_WRITE_TARGETS and
-        is never the repo template. Copied from the repo template (the PHR_REPO_TEMPLATE
+        ``client`` is a code (RIL) or name (PHR-RIL); it is
+        never the repo template. Copied from the repo template (the PHR_REPO_TEMPLATE
         setting, e.g. PHR-ABC): each project group whose name carries the template code
         (e.g. "PHR-ABC Developers" becomes "PHR-RIL Developers"), with its description.
         Never copied: members (groups are created EMPTY; add members in Azure DevOps),
@@ -45,8 +45,8 @@ def register(mcp: MCPServer) -> None:
         """Plan the client repo's permissions, copied from the repo template's (PRODUCTION). This tool changes nothing.
 
         Onboarding step 3 of 7 (order: repo -> groups -> permissions -> CI -> policies -> release -> access).
-        ``client`` is a code (RIL) or name (PHR-RIL); it must be in PHR_WRITE_TARGETS and
-        is never the repo template. Copied from the repo template (the PHR_REPO_TEMPLATE
+        ``client`` is a code (RIL) or name (PHR-RIL); it is
+        never the repo template. Copied from the repo template (the PHR_REPO_TEMPLATE
         setting, e.g. PHR-ABC): the explicit allow/deny entries on its Git repository,
         with the template's own groups remapped to the client's groups; shared groups and
         users keep their entries as-is. Never copied: group members, inherited entries,
@@ -64,8 +64,8 @@ def register(mcp: MCPServer) -> None:
         """Plan read access for the client's groups on the project, its CI pipeline and its release pipeline (PRODUCTION). This tool changes nothing.
 
         Onboarding step 7 of 7 (order: repo -> groups -> permissions -> CI -> policies -> release -> access).
-        ``client`` is a code (RIL) or name (PHR-RIL); it must be in PHR_WRITE_TARGETS and
-        is never a template. A fixed read-only standard (ADR-0019), not copied: every client
+        ``client`` is a code (RIL) or name (PHR-RIL); it is
+        never a template. A fixed read-only standard (ADR-0019), not copied: every client
         group (each group made from a repo template group, the PHR_REPO_TEMPLATE setting,
         e.g. "PHR-ABC" becomes "PHR-RIL") gets Allow for "View project-level information"
         on the project, "View builds" and "View build pipeline" on the client CI pipeline,

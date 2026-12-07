@@ -147,7 +147,7 @@ class FakeAdo:
 @pytest.fixture
 def settings(tmp_path):
     return Settings(org="o", project="Proj", release_template="PHR-ABC", repo_template="PHR-ABC",
-                    home=tmp_path / "home", write_targets=("PHR-ZZTEST", "PHR-ABC"))
+                    home=tmp_path / "home")
 
 
 @pytest.fixture
@@ -285,7 +285,7 @@ def test_no_template_groups_gives_empty_plan(ado, settings):
 
 
 # --------------------------------------------------------------- write guard
-@pytest.mark.parametrize("client, why", [("ril", "not in PHR_WRITE_TARGETS"), ("PHR-ABC", "template")])
+@pytest.mark.parametrize("client, why", [("PHR-ABC", "template")])
 def test_plan_builders_refuse_guarded_targets(ado, settings, client, why):
     for builder in (plans.plan_group_create, plans.plan_permissions_apply,
                     plans.steps_group_create, plans.steps_permissions_apply):
@@ -296,9 +296,9 @@ def test_plan_builders_refuse_guarded_targets(ado, settings, client, why):
 
 def test_registry_guard_refuses_at_apply(ado, settings, tmp_path):
     plan, _ = plans.plan_group_create(ado, settings, "zztest")
-    narrow = Settings(org="o", project="Proj", release_template="PHR-ABC", repo_template="PHR-ABC",
-                      home=settings.home, write_targets=("PHR-OTHER",))
-    results = run(plan, narrow, ado, apply=True)
+    as_template = Settings(org="o", project="Proj", release_template="PHR-ABC", repo_template="PHR-ZZTEST",
+                           home=settings.home)   # the client is a template at apply
+    results = run(plan, as_template, ado, apply=True)
     assert results[0].status == "failed" and "write guard" in results[0].detail
     assert ado.writes == []
 
@@ -315,7 +315,7 @@ def test_registry_guard_refuses_template_target(ado, settings):
 def test_plan_for_other_settings_refused(ado, settings):
     plan, _ = plans.plan_group_create(ado, settings, "zztest")
     other = Settings(org="o", project="Proj", release_template="PHR-ABC", repo_template="PHR-XYZ",
-                     home=settings.home, write_targets=("PHR-ZZTEST",))
+                     home=settings.home)
     results = run(plan, other, ado, apply=True)
     assert results[0].status == "failed" and "different target" in results[0].detail
 

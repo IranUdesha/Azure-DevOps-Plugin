@@ -246,6 +246,9 @@ PLUGIN_DIR = Path(__file__).resolve().parents[2]
 USER_CONFIG_ENV = {"ADO_ORG": "ado_org_url", "ADO_PROJECT": "ado_project",
                    "PHR_RELEASE_TEMPLATE": "phr_release_template", "PHR_REPO_TEMPLATE": "phr_repo_template",
                    "ADO_PAT": "ado_pat"}
+BATCH_ENV = {"PHR_BATCH_MAX": "batch_max", "PHR_APPLY_WORKERS": "apply_workers",
+             "PHR_MCP_BATCH_MAX": "mcp_batch_max"}
+BATCH_DEFAULTS = {"batch_max": "100", "apply_workers": "4", "mcp_batch_max": "20"}
 
 
 def _load(rel):
@@ -261,12 +264,24 @@ def test_mcp_json_passes_every_setting_to_the_server():
     assert set(USER_CONFIG_ENV) == {*REQUIRED_ENV, PAT_ENV}
     for name, key in USER_CONFIG_ENV.items():
         assert env.get(name) == "${user_config." + key + "}", name
-    for name in ("PHR_DEVOPS_HOME", "PHR_WRITE_TARGETS"):
-        assert env.get(name) == "${" + name + ":-}", name
+    for name, key in BATCH_ENV.items():
+        assert env.get(name) == "${user_config." + key + "}", name
+    assert env.get("PHR_DEVOPS_HOME") == "${PHR_DEVOPS_HOME:-}"
     assert env.get("UV_LINK_MODE") == "copy"
     assert server_cfg["command"] == "uv"
     assert server_cfg["args"] == ["run", "--frozen", "--no-dev", "--quiet", "--project",
                                   "${CLAUDE_PLUGIN_ROOT}/server", "phr-devops-mcp"]
+
+
+def test_mcp_json_has_no_write_targets_and_batch_options_declared():
+    """ADR-0020: PHR_WRITE_TARGETS is gone; the three batch settings are optional string options."""
+    text = (PLUGIN_DIR / ".mcp.json").read_text(encoding="utf-8")
+    assert "WRITE_TARGETS" not in text
+    options = _load(".claude-plugin/plugin.json")["userConfig"]
+    for key, default in BATCH_DEFAULTS.items():
+        assert options[key]["type"] == "string" and options[key]["default"] == default, key
+        assert options[key]["title"] and options[key]["description"], key
+        assert options[key].get("required") is False, key
 
 
 def test_mcp_json_user_config_keys_exist_in_plugin_json():
@@ -275,11 +290,11 @@ def test_mcp_json_user_config_keys_exist_in_plugin_json():
     text = (PLUGIN_DIR / ".mcp.json").read_text(encoding="utf-8")
     used = set(_re.findall(r"\$\{user_config\.([A-Za-z0-9_]+)\}", text))
     options = _load(".claude-plugin/plugin.json")["userConfig"]
-    assert used == set(USER_CONFIG_ENV.values())
+    assert used == set(USER_CONFIG_ENV.values()) | set(BATCH_ENV.values())
     assert used <= set(options)
     for key, opt in options.items():
         assert opt["type"] == "string" and opt["title"] and opt["description"], key
-        assert opt.get("required") is True, key
+        assert opt.get("required") is (key not in BATCH_ENV.values()), key
     assert options["ado_pat"].get("sensitive") is True
     assert "default" not in options["ado_pat"]
     assert options["ado_org_url"]["default"] == "https://dev.azure.com/PeoplesHR"

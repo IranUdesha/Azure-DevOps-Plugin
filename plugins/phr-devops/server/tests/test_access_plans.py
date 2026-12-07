@@ -94,7 +94,7 @@ class FakeAdo(SecurityFakeAdo):
 @pytest.fixture
 def settings(tmp_path):
     return Settings(org="o", project="Proj", release_template="PHR-ABC", repo_template="PHR-ABC",
-                    home=tmp_path / "home", write_targets=("PHR-ZZTEST", "PHR-ABC"))
+                    home=tmp_path / "home")
 
 
 @pytest.fixture
@@ -236,11 +236,12 @@ def test_template_without_explicit_entries_warns_live_check(ado, settings):
     assert any("LIVE CHECK" in w and "CI pipeline" in w for w in res["warnings"]["PHR-ZZTEST"])
 
 
-def test_write_guard_refuses_non_target_and_template(ado, settings):
+def test_write_guard_refuses_template_targets(ado, settings):
     plan, _ = access.plan_access_apply(ado, settings, "zztest")
-    narrow = Settings(org="o", project="Proj", release_template="PHR-ABC", repo_template="PHR-ABC",
-                      home=settings.home, write_targets=("PHR-OTHER",))
-    assert "write guard" in run(plan, narrow, ado, apply=True)[0].detail
+    # the client is a template in the settings used at apply
+    as_template = Settings(org="o", project="Proj", release_template="PHR-ABC", repo_template="PHR-ZZTEST",
+                           home=settings.home)
+    assert "write guard" in run(plan, as_template, ado, apply=True)[0].detail
     for s in plan.steps:
         s.target = s.params["target"] = s.params["client"] = "PHR-ABC"
     assert "never a write target" in run(plan, settings, ado, apply=True)[0].detail
@@ -260,7 +261,7 @@ def test_release_resolving_to_the_template_is_refused(ado, settings):
 def test_plan_for_other_release_template_refused(ado, settings):
     plan, _ = access.plan_access_apply(ado, settings, "zztest")
     other = Settings(org="o", project="Proj", release_template="PHR-XYZ", repo_template="PHR-ABC",
-                     home=settings.home, write_targets=("PHR-ZZTEST",))
+                     home=settings.home)
     results = execute(plan, combined.build_registry(other), ado, apply=True, audit_dir=other.audit_dir,
                       continue_on_error=True)
     assert results[2].status == "failed" and "different target" in results[2].detail

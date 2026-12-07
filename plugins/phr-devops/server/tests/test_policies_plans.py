@@ -202,7 +202,7 @@ class FakeAdo:
 @pytest.fixture
 def settings(tmp_path):
     return Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC",
-                    home=tmp_path / "home", write_targets=("PHR-ZZTEST",))
+                    home=tmp_path / "home")
 
 
 def apply(ado, settings, plan_id):
@@ -445,14 +445,14 @@ def test_changed_settings_fail_closed(settings):
     ado.add_all()
     plan, _ = plans.plan_policy_apply(ado, settings, "PHR-ZZTEST")
     other = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-XYZ",
-                     home=settings.home, write_targets=("PHR-ZZTEST",))
+                     home=settings.home)
     results = apply(ado, other, plan.id)
     assert results[0]["status"] == "failed" and "different target" in results[0]["detail"]
     assert ado.writes == []
 
 
 # -------------------------------------------------------------------- guard
-@pytest.mark.parametrize("client, why", [("RIL", "not in PHR_WRITE_TARGETS"), ("ABC", "template")])
+@pytest.mark.parametrize("client, why", [("ABC", "template")])
 def test_plan_refuses_guarded_targets(settings, client, why):
     ado = FakeAdo()
     with pytest.raises(ValueError, match=why):
@@ -460,7 +460,7 @@ def test_plan_refuses_guarded_targets(settings, client, why):
     assert ado.writes == []
 
 
-@pytest.mark.parametrize("target", ["PHR-RIL", "PHR-ABC"])
+@pytest.mark.parametrize("target", ["PHR-ABC"])
 def test_registry_guard_refuses_at_apply(settings, tmp_path, target):
     ado = FakeAdo()
     ado.add_all()
@@ -470,7 +470,7 @@ def test_registry_guard_refuses_at_apply(settings, tmp_path, target):
         p = {**s.params, "target": target, "client": target, "repo_name": target}
         forged.append(Step(s.id, s.kind, target, s.summary, s.permission, p))
     loose = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC",
-                     home=settings.home, write_targets=("PHR-ZZTEST", "PHR-ABC"))
+                     home=settings.home)
     results = execute(new_plan("forged", forged), reg(loose), ado, apply=True,
                       audit_dir=tmp_path / "audit")
     assert results[0].status == "failed" and "write guard" in results[0].detail

@@ -88,8 +88,8 @@ def register(mcp: MCPServer) -> None:
         non-secret value. ``secrets`` is a list of variable NAMES only: secrets are
         never accepted as values; they are created EMPTY and set in Azure DevOps.
         A value that looks like a credential is refused. Returns the plan id, one
-        summary per step, warnings and the next step. The client must be in
-        PHR_WRITE_TARGETS (default PHR-ZZTEST), or no plan is saved.
+        summary per step, warnings and the next step. The client must not be a
+        template, or no plan is saved.
         """
         s = get_settings()
         inputs = {"client": client, "ci_definition": ci_definition, "path": path,
@@ -100,13 +100,17 @@ def register(mcp: MCPServer) -> None:
 
     @mcp.tool(annotations=READ_ONLY)
     def release_plan_sync(clients: Optional[List[str]] = None, all_clients: bool = False,
-                          allow_stage_removal: bool = False) -> Dict[str, Any]:
+                          allow_stage_removal: bool = False,
+                          allow_sync_loss: bool = False) -> Dict[str, Any]:
         """Plan to push the release template onto client release pipelines (PRODUCTION). This tool changes nothing.
 
         Give either ``clients`` (codes or names) or ``all_clients=True``. Each client
         keeps its own CI artifact, trigger branch, values and secrets; stages the
         release template no longer has are only removed with ``allow_stage_removal=True``.
-        Clients that cannot be planned (not in PHR_WRITE_TARGETS, missing, errors)
+        A client whose sync would drop a stage secret variable (its value cannot be restored)
+        or a release variable group is refused, listed in ``step_errors`` naming the items,
+        unless ``allow_sync_loss=True``; other losses are warnings.
+        Clients that cannot be planned (a template, missing, errors, or a sync loss that is refused)
         are listed in ``step_errors`` and get no step. Secrets are never accepted as
         values and never shown. Sync REPLACES each client's stage variables, release
         variable groups and other stage settings with the release template's; each step's
@@ -116,7 +120,8 @@ def register(mcp: MCPServer) -> None:
         """
         s = get_settings()
         return _with_next(run_tool(
-            lambda: plans.plan_sync(get_ado(s), s, clients, all_clients, allow_stage_removal)[1]))
+            lambda: plans.plan_sync(get_ado(s), s, clients, all_clients, allow_stage_removal,
+                            allow_sync_loss)[1]))
 
     @mcp.tool(annotations=READ_ONLY)
     def release_plan_update(client: str, deployment_group: Optional[Union[int, str]] = None,

@@ -129,35 +129,64 @@ def _fake_apply(results, calls):
 OK = [{"step_id": "1", "status": "changed", "detail": "done", "result": {"backup": "/b/x.json"}}]
 
 
-def test_apply_with_yes_prints_details(home, monkeypatch, capsys):
+def test_apply_with_confirm_prints_details(home, monkeypatch, capsys):
     plan = _save(home)
     calls = []
     res = [{"step_id": "1", "status": "unchanged", "detail": "exists; not created by this apply",
             "result": {}}]
     monkeypatch.setattr(release_plans, "apply_plan_id", _fake_apply(res, calls))
-    assert cli.main(["apply", plan.id, "--yes", "--continue-on-error"]) == 0
+    assert cli.main(["apply", plan.id, "--confirm", f"{plan.id} 1", "--continue-on-error"]) == 0
     assert calls == [(plan.id, True)]
     assert "exists; not created by this apply" in capsys.readouterr().out
 
 
-def test_apply_prompt_correct_id(home, monkeypatch, capsys):
+def test_apply_prompt_correct_id_and_count(home, monkeypatch, capsys):
     plan = _save(home)
     calls = []
     monkeypatch.setattr(release_plans, "apply_plan_id", _fake_apply(OK, calls))
-    monkeypatch.setattr("builtins.input", lambda prompt="": plan.id)
+    asked = []
+
+    def answer(prompt=""):
+        asked.append(prompt)
+        return f"{plan.id} 1"
+    monkeypatch.setattr("builtins.input", answer)
     assert cli.main(["apply", plan.id]) == 0
     out = capsys.readouterr().out
     assert calls and "update PHR-ZZTEST" in out and "/b/x.json" in out
+    assert "1 client(s)" in asked[0] and "PHR-ZZTEST" in asked[0]
 
 
-@pytest.mark.parametrize("answer", ["yes", "", "PHR-ZZTEST"])
+@pytest.mark.parametrize("answer", ["yes", "", "PHR-ZZTEST", "{id}", "{id} 2", "{id} 0", "x 1"])
 def test_apply_prompt_wrong_answer_aborts(home, monkeypatch, capsys, answer):
     plan = _save(home)
     calls = []
     monkeypatch.setattr(release_plans, "apply_plan_id", _fake_apply(OK, calls))
-    monkeypatch.setattr("builtins.input", lambda prompt="": answer)
+    monkeypatch.setattr("builtins.input", lambda prompt="": answer.replace("{id}", plan.id))
     assert cli.main(["apply", plan.id]) == 1
     assert calls == [] and "Aborted" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("count", ["2", "0", "one"])
+def test_apply_confirm_flag_wrong_count_exits_1_and_writes_nothing(home, monkeypatch, capsys, count):
+    plan = _save(home)
+    monkeypatch.setattr(release_plans, "apply_plan_id", lambda *a, **k: pytest.fail("must not apply"))
+    assert cli.main(["apply", plan.id, "--confirm", f"{plan.id} {count}"]) == 1
+    captured = capsys.readouterr()
+    assert "nothing was applied" in captured.err and "Aborted" in captured.out
+
+
+def test_apply_confirm_flag_applies_and_does_not_prompt(home, monkeypatch, capsys):
+    plan = _save(home)
+    calls = []
+    monkeypatch.setattr(release_plans, "apply_plan_id", _fake_apply(OK, calls))
+    monkeypatch.setattr("builtins.input", lambda prompt="": pytest.fail("must not prompt"))
+    assert cli.main(["apply", plan.id, "--confirm", f"{plan.id} 1"]) == 0
+    assert calls == [(plan.id, False)]
+
+
+def test_apply_has_no_yes_flag(home):
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(["apply", "20260101-000000-abcdef", "--yes"])
 
 
 def test_apply_eof_aborts(home, monkeypatch):
@@ -178,18 +207,18 @@ def test_apply_nonzero_on_failed_or_skipped(home, monkeypatch, capsys, status):
     res = [{"step_id": "1", "status": "changed", "detail": "", "result": {}},
            {"step_id": "2", "status": status, "detail": "boom", "result": {}}]
     monkeypatch.setattr(release_plans, "apply_plan_id", _fake_apply(res, []))
-    assert cli.main(["apply", plan.id, "--yes"]) == 1
+    assert cli.main(["apply", plan.id, "--confirm", f"{plan.id} 1"]) == 1
     assert "boom" in capsys.readouterr().out
 
 
 def test_apply_unknown_plan(home, capsys):
-    assert cli.main(["apply", "20260101-000000-abcdef", "--yes"]) == 1
+    assert cli.main(["apply", "20260101-000000-abcdef", "--confirm", "20260101-000000-abcdef 1"]) == 1
 
 
 def test_apply_without_pat_is_config_error(home, monkeypatch, capsys):
     plan = _save(home)
     monkeypatch.delenv("ADO_PAT")
-    assert cli.main(["apply", plan.id, "--yes"]) == 2
+    assert cli.main(["apply", plan.id, "--confirm", f"{plan.id} 1"]) == 2
     assert "ADO_PAT" in capsys.readouterr().err
 
 
@@ -200,14 +229,26 @@ def test_apply_refuses_plan_without_target_up_front(home, monkeypatch, capsys):
     del raw["steps"][0]["params"]["target"]
     path.write_text(json.dumps(raw), encoding="utf-8")
     monkeypatch.setattr(release_plans, "apply_plan_id", lambda *a, **k: pytest.fail("must not apply"))
-    assert cli.main(["apply", plan.id, "--yes"]) == 1
+    assert cli.main(["apply", plan.id, "--confirm", f"{plan.id} 1"]) == 1
     err = capsys.readouterr().err
     assert "create a new plan" in err and "nothing was applied" in err
 
 
-def test_apply_refuses_target_outside_write_targets_up_front(home, monkeypatch, capsys):
+def test_apply_refuses_a_template_target_up_front(home, monkeypatch, capsys):
     plan = _save(home)
-    monkeypatch.setenv("PHR_WRITE_TARGETS", "PHR-OTHER")
+    monkeypatch.setenv("PHR_RELEASE_TEMPLATE", "PHR-ZZTEST")
     monkeypatch.setattr(release_plans, "apply_plan_id", lambda *a, **k: pytest.fail("must not apply"))
-    assert cli.main(["apply", plan.id, "--yes"]) == 1
-    assert "PHR_WRITE_TARGETS" in capsys.readouterr().err
+    assert cli.main(["apply", plan.id, "--confirm", f"{plan.id} 1"]) == 1
+    assert "release template" in capsys.readouterr().err
+
+
+def test_write_targets_is_ignored_with_a_notice(home, monkeypatch, capsys):
+    monkeypatch.setenv("PHR_WRITE_TARGETS", "PHR-OTHER")
+    assert cli.main(["plans"]) == 0
+    assert "PHR_WRITE_TARGETS is no longer used (ADR-0020)" in capsys.readouterr().err
+
+
+def test_invalid_batch_setting_is_a_config_error(home, monkeypatch, capsys):
+    monkeypatch.setenv("PHR_APPLY_WORKERS", "9")
+    assert cli.main(["plans"]) == 2
+    assert "PHR_APPLY_WORKERS" in capsys.readouterr().err

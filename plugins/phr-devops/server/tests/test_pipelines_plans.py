@@ -141,7 +141,7 @@ def _template_def():
 @pytest.fixture
 def settings(tmp_path):
     return Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC",
-                    home=tmp_path / "home", write_targets=("PHR-ZZTEST",))
+                    home=tmp_path / "home")
 
 
 def _apply(plan, settings, ado):
@@ -330,29 +330,22 @@ def test_template_repo_mismatch_and_no_yaml_fail_closed(settings):
 
 
 # ------------------------------------------------------------------ guard
-def test_plan_refuses_non_allowed_target_and_template(settings):
+def test_plan_refuses_template(settings):
     ado = FakeAdo()
-    with pytest.raises(ValueError, match="write guard"):
-        plans.plan_ci_create(ado, settings, "RIL")
     with pytest.raises(ValueError, match="write guard"):
         plans.plan_ci_create(ado, settings, "ABC")
 
 
-def test_registry_guard_refuses_non_allowed_target_and_template(settings, tmp_path):
+def test_registry_guard_refuses_template_targets(settings, tmp_path):
     ado = FakeAdo()
     plan, _ = plans.plan_ci_create(ado, settings, "ZZTEST")
-    narrow = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC",
-                      home=settings.home, write_targets=("PHR-OTHER",))
-    results = _apply(plan, narrow, ado)
-    assert results[0].status == "failed" and "write guard" in results[0].detail
-    assert ado.writes() == []
     # A hand-edited plan that targets the template itself.
     steps = []
     for s in plan.steps:
         p = {**s.params, "target": "PHR-ABC", "client": "PHR-ABC"}
         steps.append(type(s)(s.id, s.kind, "PHR-ABC", s.summary, s.permission, p))
     wide = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC",
-                    home=settings.home, write_targets=("PHR-ZZTEST", "PHR-ABC"))
+                    home=settings.home)
     results = _apply(new_plan("t", steps), wide, ado)
     assert results[0].status == "failed" and "write guard" in results[0].detail
     assert ado.writes() == []
@@ -374,7 +367,7 @@ def test_changed_settings_fail_closed(settings):
     ado = FakeAdo()
     plan, _ = plans.plan_ci_create(ado, settings, "ZZTEST")
     other = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-XYZ",
-                     home=settings.home, write_targets=("PHR-ZZTEST",))
+                     home=settings.home)
     results = _apply(plan, other, ado)
     assert results[0].status == "failed" and "different target" in results[0].detail
 
@@ -394,7 +387,7 @@ def test_no_secret_values_in_plan_files_or_output(settings):
 # ---------------------------------------------------------------- fix round 1
 def _client_settings(settings, *targets):
     return Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC",
-                    home=settings.home, write_targets=targets)
+                    home=settings.home)
 
 
 @pytest.mark.parametrize("code", ["ABC-UK", "ABCD"])

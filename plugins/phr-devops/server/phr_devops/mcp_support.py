@@ -32,8 +32,11 @@ PAT_MISSING_MESSAGE = "Azure DevOps PAT not configured. Run /phr-devops:setup."
 MAX_ERROR_CHARS = 500
 
 # ------------------------------------------------------------ plan tool results
-NEXT_STEP = ("Show this plan to the user. It changes nothing until the user explicitly approves "
-             "plan id {plan_id}; only then call apply(plan_id, confirm=plan_id).")
+NEXT_STEP = ("Show this plan to the user. It changes nothing until the user approves it. It changes "
+             "{count} client(s): {clients}. To approve, the user types the plan id and the number of "
+             'clients, as "<plan id> <n>" (plan id {plan_id}); ask the user to type it, then call '
+             "apply(plan_id, confirm) with exactly what the user typed. Never fill in confirm yourself.")
+MAX_NAMED_CLIENTS = 20
 NO_STEPS = "Nothing to change: this plan has no steps, so there is nothing to apply."
 PENDING_NOTE = ("Step(s) {ids} are pending: they need a resource that an earlier step creates "
                 "(an earlier step of this plan, or an earlier plan in the onboarding order "
@@ -82,7 +85,11 @@ def with_next(result: Dict[str, Any]) -> Dict[str, Any]:
     if not steps:
         out["next"] = NO_STEPS
         return out
-    text = NEXT_STEP.format(plan_id=out.get("plan_id"))
+    clients = sorted({str(s.get("target")) for s in steps if isinstance(s, dict) and s.get("target")})
+    named = ", ".join(clients[:MAX_NAMED_CLIENTS])
+    if len(clients) > MAX_NAMED_CLIENTS:
+        named += f" and {len(clients) - MAX_NAMED_CLIENTS} more"
+    text = NEXT_STEP.format(plan_id=out.get("plan_id"), count=len(clients), clients=named or "none")
     pending: List[str] = [str(s.get("id")) for s in steps if _is_pending(s)]
     if pending:
         text += " " + PENDING_NOTE.format(ids=", ".join(pending))
@@ -124,7 +131,7 @@ def get_settings() -> Settings:
     """
     try:
         return Settings.from_env()
-    except ConfigError as e:
+    except (ConfigError, ValueError) as e:   # ValueError: an invalid batch setting
         raise ToolError(str(e)) from None
 
 

@@ -178,7 +178,7 @@ class FakeAdo:
 
 def make_settings(tmp_path, **kw):
     base = dict(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC",
-                home=tmp_path / "home", write_targets=("PHR-ZZTEST",))
+                home=tmp_path / "home")
     base.update(kw)
     return Settings(**base)
 
@@ -486,19 +486,17 @@ def test_repo_appearing_before_create_is_a_failure(ado, settings):
     assert ado.writes == []
 
 
-def test_write_guard_non_allowed_target(ado, tmp_path):
-    s_plan = make_settings(tmp_path, write_targets=("PHR-ZZTEST",))
+def test_write_guard_rechecked_at_apply(ado, tmp_path):
+    s_plan = make_settings(tmp_path)
     plan, _ = rp.plan_repo_create(ado, s_plan, "zztest")
-    s_apply = make_settings(tmp_path, write_targets=("PHR-OTHER",))
+    s_apply = make_settings(tmp_path, repo_template="PHR-ZZTEST")   # the client is a template at apply
     out = combined.apply_plan_id(ado, s_apply, plan.id)
-    assert out[0]["status"] == "failed" and "write guard" in out[0]["detail"]
+    assert out[0]["status"] == "failed" and "repo template" in out[0]["detail"]
     assert ado.writes == []
-    with pytest.raises(ValueError, match="write guard"):
-        rp.plan_repo_create(ado, s_plan, "ril")
 
 
 def test_template_is_never_a_target(ado, tmp_path):
-    s = make_settings(tmp_path, write_targets=("PHR-ZZTEST", "PHR-ABC"))
+    s = make_settings(tmp_path)
     with pytest.raises(ValueError, match="repo template"):
         rp.plan_repo_create(ado, s, "abc")
     with pytest.raises(ValueError, match="repo template"):
@@ -601,8 +599,7 @@ def test_no_secrets_in_plan_or_output(ado, settings, monkeypatch):
 
 
 def test_template_given_as_code_is_protected(ado, tmp_path):
-    s = make_settings(tmp_path, repo_template="ABC", release_template="PHR-REL",
-                      write_targets=("PHR-ZZTEST", "PHR-ABC"))
+    s = make_settings(tmp_path, repo_template="ABC", release_template="PHR-REL")
     with pytest.raises(ValueError, match="repo template"):
         rp.plan_repo_create(ado, s, "PHR-ABC")
 

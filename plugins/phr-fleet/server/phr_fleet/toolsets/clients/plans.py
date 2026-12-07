@@ -1,6 +1,6 @@
 """Client plans: one plan for a whole client (Phase 6).
 
-``plan_client_onboard`` composes the repo, group, permission, CI, policy, release and access
+``plan_client_onboard`` composes the repo, CI, release, group, permission, policy and access
 steps of a new client into ONE plan, in the onboarding order; ``plan_client_change`` plans a
 release change (sync or update) for an existing client. Both only read Azure DevOps and save
 a plan; only ``apply`` writes, after the user types ``"<plan id> <n>"``. The parts come from
@@ -27,7 +27,7 @@ __all__ = ["ONBOARD_ORDER", "CONFIRM_FORMAT", "collect_client_onboard", "collect
            "build_client_plan",
            "plan_client_onboard", "plan_client_change"]
 
-ONBOARD_ORDER = ("repo", "groups", "permissions", "ci", "policies", "release", "access")
+ONBOARD_ORDER = ("repo", "ci", "release", "groups", "permissions", "policies", "access")
 CONFIRM_FORMAT = "<plan id> 1"   # a format hint, never filled in: the user types the real text
 ROUTE = "local"
 ROUTE_REASON = "pipeline route arrives in Phase 7"

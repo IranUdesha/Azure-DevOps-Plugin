@@ -21,8 +21,8 @@ Bit values are not hard-coded: they are read from Security Namespaces by action 
 at plan time, stored in the plan, and checked again at apply (fail closed when a name
 is missing or a value changed).
 
-Run order: last, after the release (repo -> groups -> permissions -> CI -> policies
--> release -> access). Groups, the CI and the release are resolved BY NAME when a step
+Run order: last, after the release and the groups (repo -> CI -> release -> groups
+-> permissions -> policies -> access; ADR-0022). Groups, the CI and the release are resolved BY NAME when a step
 runs; one that does not exist yet makes the step pending.
 
 REST (learn.microsoft.com, azure-devops-rest-7.1, and "Security namespace and

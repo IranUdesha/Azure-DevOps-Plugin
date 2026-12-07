@@ -22,10 +22,10 @@ from phr_fleet.toolsets.clients import tools as client_tools
 
 CLIENT = "PHR-ZZTEST"
 SECRET = "S3cret-value-never-shown-0123"
-KINDS = [("repo", "ensure_repo"), ("groups", "ensure_group"), ("permissions", "ensure_repo_permissions"),
-         ("ci", "ensure_build_folder"), ("policies", "ensure_branch_policy"),
-         ("release", "ensure_release_created"), ("access", "ensure_project_access")]
-ORDER = "repo -> groups -> permissions -> CI -> policies -> release -> access"
+KINDS = [("repo", "ensure_repo"), ("ci", "ensure_build_folder"), ("release", "ensure_release_created"),
+         ("groups", "ensure_group"), ("permissions", "ensure_repo_permissions"),
+         ("policies", "ensure_branch_policy"), ("access", "ensure_project_access")]
+ORDER = "repo -> CI -> release -> groups -> permissions -> policies -> access"
 
 
 @pytest.fixture
@@ -80,6 +80,18 @@ def test_onboard_composes_all_stages_in_order(settings, monkeypatch):
     assert len(result["warnings"][CLIENT]) == 7
     assert PlanStore(settings.plans_dir).load(result["plan_id"]).states == plan.states
 
+
+
+def test_onboard_order_puts_groups_after_release():
+    assert cp.ONBOARD_ORDER == ("repo", "ci", "release", "groups", "permissions", "policies", "access")
+
+
+def test_replan_after_groups_failure_starts_at_groups(settings, monkeypatch):
+    _patch_parts(monkeypatch, present=("repo", "ci", "release"))
+    plan, result = cp.plan_client_onboard(FakeAdo(), settings, {"client": "ZZTEST", "deployment_group": "dg"})
+    assert [s.kind for s in plan.steps] == ["ensure_group", "ensure_repo_permissions",
+                                            "ensure_branch_policy", "ensure_project_access"]
+    assert [s["id"] for s in result["steps"]] == ["1", "2", "3", "4"]
 
 def test_onboard_refused_when_release_exists(settings, monkeypatch):
     calls = _patch_parts(monkeypatch)

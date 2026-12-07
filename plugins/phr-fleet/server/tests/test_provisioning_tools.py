@@ -43,7 +43,10 @@ TOOLS = {
     "policy_plan_apply": (policy_tools, policy_plans, "plan_policy_apply"),
     "access_plan_apply": (security_tools, security_access, "plan_access_apply"),
 }
-ORDER = "repo -> groups -> permissions -> CI -> policies -> release -> access"
+ORDER = "repo -> CI -> release -> groups -> permissions -> policies -> access"
+STEP = {"repo_plan_create": "repo", "ci_plan_create": "ci", "release_plan_create": "release",
+        "group_plan_create": "groups", "permissions_plan_apply": "permissions",
+        "policy_plan_apply": "policies", "access_plan_apply": "access"}
 
 
 class _NoAdo:
@@ -531,3 +534,17 @@ def test_apply_refuses_a_client_that_became_a_template_after_planning(guard_env,
     assert cli.main(["apply", pid, "--confirm", f"{pid} 1"]) == 1
     err = capsys.readouterr().err
     assert why in err and "nothing was applied" in err
+
+
+def test_docstring_step_numbers_follow_onboard_order():
+    from phr_fleet.toolsets.clients.plans import ONBOARD_ORDER
+    tools = {t.name: " ".join((t.description or "").split())
+             for t in anyio.run(server.build_server().list_tools)}
+    for name, area in STEP.items():
+        n = ONBOARD_ORDER.index(area) + 1
+        assert f"Onboarding step {n} of 7 (order: {ORDER})" in tools[name], name
+
+
+def test_pending_note_states_new_order():
+    from phr_fleet.mcp_support import PENDING_NOTE
+    assert ORDER in " ".join(PENDING_NOTE.split())

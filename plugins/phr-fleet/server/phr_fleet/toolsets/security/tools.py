@@ -26,7 +26,7 @@ def register(mcp: MCPServer) -> None:
     def group_plan_create(client: str) -> Dict[str, Any]:
         """Plan the client's security groups, copied EMPTY from the repo template's groups (PRODUCTION). This tool changes nothing.
 
-        Onboarding step 2 of 7 (order: repo -> groups -> permissions -> CI -> policies -> release -> access).
+        Onboarding step 4 of 7 (order: repo -> CI -> release -> groups -> permissions -> policies -> access).
         ``client`` is a code (RIL) or name (PHR-RIL); it is
         never the repo template. Copied from the repo template (the PHR_REPO_TEMPLATE
         setting, e.g. PHR-ABC): each project group whose name carries the template code
@@ -44,7 +44,7 @@ def register(mcp: MCPServer) -> None:
     def permissions_plan_apply(client: str) -> Dict[str, Any]:
         """Plan the client repo's permissions, copied from the repo template's (PRODUCTION). This tool changes nothing.
 
-        Onboarding step 3 of 7 (order: repo -> groups -> permissions -> CI -> policies -> release -> access).
+        Onboarding step 5 of 7 (order: repo -> CI -> release -> groups -> permissions -> policies -> access).
         ``client`` is a code (RIL) or name (PHR-RIL); it is
         never the repo template. Copied from the repo template (the PHR_REPO_TEMPLATE
         setting, e.g. PHR-ABC): the explicit allow/deny entries on its Git repository,
@@ -63,7 +63,7 @@ def register(mcp: MCPServer) -> None:
     def access_plan_apply(client: str) -> Dict[str, Any]:
         """Plan read access for the client's groups on the project, its CI pipeline and its release pipeline (PRODUCTION). This tool changes nothing.
 
-        Onboarding step 7 of 7 (order: repo -> groups -> permissions -> CI -> policies -> release -> access).
+        Onboarding step 7 of 7 (order: repo -> CI -> release -> groups -> permissions -> policies -> access).
         ``client`` is a code (RIL) or name (PHR-RIL); it is
         never a template. A fixed read-only standard (ADR-0019), not copied: every client
         group (each group made from a repo template group, the PHR_REPO_TEMPLATE setting,

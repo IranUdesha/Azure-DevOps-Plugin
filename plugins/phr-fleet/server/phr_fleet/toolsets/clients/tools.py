@@ -24,7 +24,7 @@ def register(mcp: MCPServer) -> None:
                             path: Optional[str] = None) -> Dict[str, Any]:
         """Plan onboarding one new client in ONE plan (PRODUCTION). This tool changes nothing.
 
-        The preferred way to onboard a single client. Order: repo -> groups -> permissions -> CI -> policies -> release -> access.
+        The preferred way to onboard a single client. Order: repo -> CI -> release -> groups -> permissions -> policies -> access.
         Everything is copied from the repo template and the release template; what the client
         already has is left out and listed in ``unchanged``, so a half-onboarded client plans
         only what is missing. Refused when the client already has a release definition (use
@@ -55,7 +55,7 @@ def register(mcp: MCPServer) -> None:
         """Plan a release change for one existing client (PRODUCTION). This tool changes nothing.
 
         The preferred way to change a single client's release pipeline (onboarding order, for
-        new clients: repo -> groups -> permissions -> CI -> policies -> release -> access; use
+        new clients: repo -> CI -> release -> groups -> permissions -> policies -> access; use
         client_plan_onboard for those). ``sync=True`` (default) syncs the client with the release
         template, keeping its CI, trigger branch and secrets, then sets the given values;
         ``sync=False`` only sets the given values. A sync that would drop stage secret variables

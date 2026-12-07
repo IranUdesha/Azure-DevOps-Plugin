@@ -129,14 +129,15 @@ Every write tool only produces a plan; nothing changes until `apply` runs that p
 
 | Toolset | Tools | Read or write | Purpose |
 | --- | --- | --- | --- |
-| core | `whoami`, `plan_show`, `apply`, `apply_status`, `rollback` | Both | Who the PAT belongs to and which scopes respond; run a plan locally or through the pipeline; track a pipeline run; restore a backup |
+| core | `whoami`, `check_connection`, `plan_show`, `apply` (`apply_status` in Phase 7) | Both | Who the PAT belongs to and which scopes respond; apply a plan or batch (typed id and client count, ADR-0020) |
 | release | `release_list`, `release_show`, `release_diff` | Read | List client release pipelines, show one with secrets masked, diff a client against the template |
-| release | `release_plan_create`, `release_plan_sync`, `release_plan_update` | Write (plan) | Create from the template, push template changes to one or all clients, change approvals or deployment group |
+| release | `release_plan_create`, `release_plan_sync`, `release_plan_update`, `release_plan_rollback` | Write (plan) | Create from the template; push template changes to a list of clients (makes a batch); change approvals or deployment group; restore from a backup |
 | repos | `repo_show`, `repo_plan_create` | Read / write | Inspect a repo; create `PHR-<CLIENT>` and import it from `PHR-TEMPLATE` |
 | pipelines | `ci_show`, `ci_plan_create` | Read / write | Create the YAML CI in `\PHR-<CLIENT>` and authorize it to check out `PHR-Pipelines` |
 | policies | `policy_show`, `policy_plan_apply` | Read / write | Apply the branch policies from `standards/` to `main`: reviewers, squash-only merge, build validation |
 | security | `group_show`, `group_plan_create`, `permissions_plan_apply` | Read / write | Create the client's security groups and members; set repo permissions from `standards/` |
-| onboarding | `client_inspect`, `client_plan_onboard` | Read / write | Show a client's whole state against the standards; compose every plan above, in order, for a new client |
+| clients | `client_inspect`, `client_plan_onboard`, `client_plan_change` | Read / write | Show a client's state; one plan to onboard a new client (every step in order) or change an existing one |
+| batch | `batch_sheet_template`, `batch_plan_from_sheet`, `batch_show`, `batch_plan_replace`, `batch_plan_sync_all`, `batch_plan_rollback` | Read / write (plan) | Spreadsheet batches, template-wide sync in rounds, batch rollback |
 
 **Skills**
 
@@ -144,8 +145,9 @@ Every write tool only produces a plan; nothing changes until `apply` runs that p
 | --- | --- |
 | `client-onboard` | A developer asks for a new client; maps the prompt, asks for missing values, shows one plan, applies after confirmation |
 | `client-inspect` | Someone asks what a client looks like or whether it drifted from the standards |
-| `release-sync` | PHR-ABC v2 changed and the change must reach one, some or all clients |
-| `release-update` | A client's approvals, deployment group or other pipeline settings change |
+| `client-change` | One existing client: template sync and/or new values |
+| `bulk-change` | Many clients at once: a sheet, a list sync or a sync of every client, reviewed and approved as one batch |
+| `setup` | First-time settings and PAT scopes |
 
 Every skill starts with the same check: if the `phr-devops` tools are missing, stop and tell the user to run the task in Claude Code.
 

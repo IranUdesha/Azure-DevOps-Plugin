@@ -20,11 +20,11 @@ Each record explains one decision: its context, what was chosen, the alternative
 | [ADR-0012](0012-seed-repos-from-phr-template.md) | Seed new client repos from a clean PHR-TEMPLATE repo | Accepted |
 | [ADR-0013](0013-plan-apply-idempotent-writes.md) | Make every change plan-first, idempotent and backed up | Accepted |
 | [ADR-0014](0014-azure-devops-target-from-environment.md) | Take the Azure DevOps target only from environment variables | Accepted |
-| [ADR-0015](0015-saved-plans-and-write-guard.md) | Save release plans as inputs and a hash, and guard writes by target | Accepted |
+| [ADR-0015](0015-saved-plans-and-write-guard.md) | Save release plans as inputs and a hash, and guard writes by target | Accepted (allowlist superseded by ADR-0020) |
 | [ADR-0016](0016-sync-scope-approval-modes-and-cli-guard.md) | What sync replaces, approval modes, and how the CLI applies the write guard | Accepted |
 | [ADR-0017](0017-plugin-settings-from-user-config.md) | Take the plugin's settings from Claude Code plugin userConfig (supersedes ADR-0014 in part) | Accepted |
 | [ADR-0018](0018-template-driven-provisioning.md) | Provision clients from the live PHR-ABC template for now (Phase 4a); one write guard and registry for every step kind (supersedes ADR-0016 in part; temporary exception to ADR-0012) | Accepted |
-| [ADR-0019](0019-client-group-pipeline-read-access.md) | Give client groups a fixed read-only standard on the project, CI and release (`access_plan_apply`, run last) | Accepted |
+| [ADR-0019](0019-client-group-pipeline-read-access.md) | Give client groups a fixed read-only standard on the project, CI and release (`access_plan_apply`, run last) | Accepted (write guard now per ADR-0020) |
 | [ADR-0020](0020-approved-client-list-replaces-write-targets.md) | Replace the `PHR_WRITE_TARGETS` allowlist with the plan or batch id plus the number of clients typed at every apply; templates stay blocked | Accepted |
 
 ## Pinned for later (not yet decided)

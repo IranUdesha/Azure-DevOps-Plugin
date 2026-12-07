@@ -312,6 +312,7 @@ Design: `docs/superpowers/specs/2026-12-07-phase-6-bulk-onboarding-design.md`.
 
 - [x] Write rule: the approved client list replaces `PHR_WRITE_TARGETS`; every apply needs the typed id and client count (ADR-0020) (code-complete; live check pending)
 - [x] `client_plan_onboard`: every plan in order (repo → groups → permissions → CI → policies → release → access; CI before policies, ADR-0018; access last, ADR-0019) (code-complete; live check pending)
+  - Order changed by ADR-0022 (2026-12-07): repo → CI → release → groups → permissions → policies → access.
 - [x] `client_plan_change`: sync and/or values in one release step, with the sync-loss check (code-complete; live check pending)
 - [x] Spreadsheet: `batch_sheet_template`, reader and checks for `Clients`, `Variables`, `Approvals`, `VariableGroups` (code-complete; live check pending)
 - [x] Batches: `batch_plan_from_sheet`, `batch_show`, `batch_plan_replace`; `release_plan_sync` for a list of clients makes a batch; `batch_plan_sync_all` for every client, with a canary first batch (code-complete; live check pending)

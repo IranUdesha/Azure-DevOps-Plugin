@@ -23,10 +23,11 @@ Each record explains one decision: its context, what was chosen, the alternative
 | [ADR-0015](0015-saved-plans-and-write-guard.md) | Save release plans as inputs and a hash, and guard writes by target | Accepted (allowlist superseded by ADR-0020) |
 | [ADR-0016](0016-sync-scope-approval-modes-and-cli-guard.md) | What sync replaces, approval modes, and how the CLI applies the write guard | Accepted |
 | [ADR-0017](0017-plugin-settings-from-user-config.md) | Take the plugin's settings from Claude Code plugin userConfig (supersedes ADR-0014 in part) | Accepted |
-| [ADR-0018](0018-template-driven-provisioning.md) | Provision clients from the live PHR-ABC template for now (Phase 4a); one write guard and registry for every step kind (supersedes ADR-0016 in part; temporary exception to ADR-0012) | Accepted |
-| [ADR-0019](0019-client-group-pipeline-read-access.md) | Give client groups a fixed read-only standard on the project, CI and release (`access_plan_apply`, run last) | Accepted (write guard now per ADR-0020) |
+| [ADR-0018](0018-template-driven-provisioning.md) | Provision clients from the live PHR-ABC template for now (Phase 4a); one write guard and registry for every step kind (supersedes ADR-0016 in part; temporary exception to ADR-0012) | Accepted (onboarding order now per ADR-0022) |
+| [ADR-0019](0019-client-group-pipeline-read-access.md) | Give client groups a fixed read-only standard on the project, CI and release (`access_plan_apply`, run last) | Accepted (write guard now per ADR-0020; onboarding order per ADR-0022) |
 | [ADR-0020](0020-approved-client-list-replaces-write-targets.md) | Replace the `PHR_WRITE_TARGETS` allowlist with the plan or batch id plus the number of clients typed at every apply; templates stay blocked | Accepted |
 | [ADR-0021](0021-rename-plugin-to-phr-fleet.md) | Rename the plugin `phr-devops` to `phr-fleet` (package, commands, skills, `PHR_FLEET_HOME`, `~/.phr-fleet/`); the marketplace keeps `phr-devops-plugins`; ADRs 0001-0020 keep the old name | Accepted |
+| [ADR-0022](0022-onboarding-order-groups-after-release.md) | Onboard a client as repo → CI → release → groups → permissions → policies → access: groups after the release pipeline (supersedes the order of ADR-0018 and ADR-0019) | Accepted |
 
 ADRs 0001 to 0020 were written when the plugin was called `phr-devops`; read that name as `phr-fleet` (ADR-0021).
 

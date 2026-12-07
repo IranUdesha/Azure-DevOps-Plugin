@@ -1,6 +1,6 @@
 ---
 name: client-onboard
-description: Onboard one new PHR client in Azure DevOps (repo, groups, permissions, CI, branch policies, release pipeline, read access) in a single plan. Use when the user asks to onboard, add or create a client such as PHR-RIL.
+description: Onboard one new PHR client in Azure DevOps (repo, CI, release pipeline, groups, permissions, branch policies, read access) in a single plan. Use when the user asks to onboard, add or create a client such as PHR-RIL.
 ---
 
 # phr-fleet client onboarding
@@ -23,7 +23,7 @@ Run `client_inspect` first if the client may already exist.
 
 ## 2. Plan
 
-Call `client_plan_onboard`. The order is repo, groups, permissions, CI, policies, release, access. Parts the client already has come back `unchanged`, so a half-onboarded client plans only what is missing. It is refused when the client already has a release definition: use the `client-change` skill.
+Call `client_plan_onboard`. The order is repo, CI, release, groups, permissions, policies, access (ADR-0022): the groups are made once the pipelines exist. Parts the client already has come back `unchanged`, so a half-onboarded client plans only what is missing. It is refused when the client already has a release definition: use the `client-change` skill.
 
 Explain the result: each step and its state, the warnings, and steps that are `pending` (they need an earlier step of the same plan; they resolve at apply). Groups are created empty and secret values are never copied.
 

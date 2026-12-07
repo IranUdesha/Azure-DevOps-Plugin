@@ -41,7 +41,7 @@ Created by Iran Udesha, Senior DevOps Engineer.
 | `access_plan_apply` | Plans read access for the client groups on the project, the client CI and the client release: a fixed standard (ADR-0019), not copied. |
 | `ci_plan_create` | Plans the client CI definition in `\PHR-<CODE>`, cloned from the repo template's, and its authorization to check out `PHR-Pipelines`. |
 | `policy_plan_apply` | Plans the branch policies on the client repo's `main`, copied from the repo template's. |
-| `client_plan_onboard` | Plans onboarding ONE new client in one plan: repo, groups, permissions, CI, policies, release, access. What the client already has is left out. |
+| `client_plan_onboard` | Plans onboarding ONE new client in one plan: repo, CI, release, groups, permissions, policies, access. What the client already has is left out. |
 | `client_plan_change` | Plans a release change for ONE existing client: sync with the release template and/or set values, in one step. Refuses a sync that would drop a stage secret variable or a release variable group unless `allow_sync_loss`. |
 | `batch_sheet_template` | Writes a blank batch sheet (`.xlsx`) at a new local path. Changes nothing in Azure DevOps. |
 | `batch_plan_from_sheet` | Plans a batch from a filled-in sheet (`.xlsx` or `.csv`): one client plan per row. Any error in any row saves nothing. |
@@ -71,7 +71,7 @@ Tools return compact summaries because Claude Code limits MCP output to 25,000 t
 
 ### Client plans
 
-- `client_plan_onboard` makes one plan for a new client, in the order repo, groups, permissions, CI, policies, release, access. Its release inputs are those of `release_plan_create` (`deployment_group` is required). A client that already has a release definition is refused: it is an existing client. A repo, groups, CI or policies that already exist come back `unchanged`, so a half-onboarded client plans only what is missing.
+- `client_plan_onboard` makes one plan for a new client, in the order repo, CI, release, groups, permissions, policies, access. Its release inputs are those of `release_plan_create` (`deployment_group` is required). A client that already has a release definition is refused: it is an existing client. A repo, groups, CI or policies that already exist come back `unchanged`, so a half-onboarded client plans only what is missing.
 - `client_plan_change` makes one release step: sync with the release template (default), then set the values given. It is one PUT per client, with a backup first; a 409 revision conflict aborts that client. `sync=False` only sets values. A client with no release definition is refused.
 - **What a sync would drop** is listed by name. Refused unless `allow_sync_loss`: stage **secret** variables (their value is lost for good; backups hold no secrets) and release-level variable groups. Warnings only: non-secret stage variables, stage gates, conditions and schedules. Stages the release template no longer has are removed only with `allow_stage_removal`.
 
@@ -130,16 +130,16 @@ Not a sheet check but a **plan-time warning**, shown in the review: for `onboard
 | Order | Tool | Creates | Copied from the template |
 |---|---|---|---|
 | 1 | `repo_plan_create` | repo `PHR-<CODE>`, then its seed commit | the repo template's default branch, as one fresh initial commit |
-| 2 | `group_plan_create` | the client's security groups | every project group whose name holds the template code as a token (`PHR-ABC Developers` → `PHR-RIL Developers`), with its description |
-| 3 | `permissions_plan_apply` | the client repo's explicit permissions | the template repo's explicit ACEs; client-specific groups are swapped for the client's, other identities are kept as they are |
-| 4 | `ci_plan_create` | folder `\PHR-<CODE>`, the CI definition, its authorization to check out `PHR-Pipelines` | the template CI definition: YAML path, pool/queue, triggers, tags, variables, variable groups; repo, name and folder point at the client |
-| 5 | `policy_plan_apply` | the branch policies on the client repo's `main` | every policy on the template repo's `main`; the repo, the build-validation definition (template CI → client CI) and client-specific reviewer groups are remapped |
-| 6 | `release_plan_create` | the client's release pipeline | the release template (`PHR_RELEASE_TEMPLATE`); see "What each plan does" |
+| 2 | `ci_plan_create` | folder `\PHR-<CODE>`, the CI definition, its authorization to check out `PHR-Pipelines` | the template CI definition: YAML path, pool/queue, triggers, tags, variables, variable groups; repo, name and folder point at the client |
+| 3 | `release_plan_create` | the client's release pipeline | the release template (`PHR_RELEASE_TEMPLATE`); see "What each plan does" |
+| 4 | `group_plan_create` | the client's security groups | every project group whose name holds the template code as a token (`PHR-ABC Developers` → `PHR-RIL Developers`), with its description |
+| 5 | `permissions_plan_apply` | the client repo's explicit permissions | the template repo's explicit ACEs; client-specific groups are swapped for the client's, other identities are kept as they are |
+| 6 | `policy_plan_apply` | the branch policies on the client repo's `main` | every policy on the template repo's `main`; the repo, the build-validation definition (template CI → client CI) and client-specific reviewer groups are remapped |
 | 7 | `access_plan_apply` | Allow for every client group: "View project-level information" on the project; "View builds" and "View build pipeline" on the client CI; "View release pipeline" and "View releases" on the client release | nothing: a fixed standard (ADR-0019). Only Allow bits are added; other permissions and every Deny are kept, and an explicit Deny on a required permission fails the step |
 
-The template for steps 1–5 is `PHR_REPO_TEMPLATE` (plugin option `phr_repo_template`, default `PHR-ABC`).
+The template for the repo, CI, groups, permissions and policies steps is `PHR_REPO_TEMPLATE` (plugin option `phr_repo_template`, default `PHR-ABC`).
 
-**Order matters.** Run them as repo → groups → permissions → CI → policies → release → access. CI comes before policies, because the build-validation policy points at the client's CI definition.
+**Order matters.** Run them as repo → CI → release → groups → permissions → policies → access (ADR-0022). CI comes before the release and the policies, because the release artifact and the build-validation policy point at the client's CI definition. The groups come before permissions, policies and access, which grant to them or name them as reviewers.
 - A step that needs something an earlier step creates (the repo, a group, the CI definition) shows as `pending: needs ... (created by an earlier step)`.
 - Apply the earlier plan first. The pending step looks the resource up by name when it runs, so a plan made before the dependency existed still works once it does.
 - If the dependency is still missing at apply, that step fails and writes nothing.
@@ -214,7 +214,7 @@ Run `check_connection` first; it names the problem and the fix.
 | "... was renamed to PHR_RELEASE_TEMPLATE" | The release template variable has a new name; the old one is not read. | CLI: set `PHR_RELEASE_TEMPLATE` (and `PHR_REPO_TEMPLATE`). Claude Code: re-enter the plugin options. |
 | "write guard: plan step ... has no target param" | The plan was saved by an earlier version. | Create a new plan. |
 | "template changed: create a new plan" or "client changed: create a new plan" | The template or the client changed after the plan was made. | Create a new plan and read it again. |
-| "dependency missing" or "pending: needs ..." at apply | An earlier provisioning step (repo, groups, CI) has not been applied. | Apply the earlier plans first, in order (see "Provisioning a new client"). |
+| "dependency missing" or "pending: needs ..." at apply | An earlier provisioning step (repo, CI, release, groups) has not been applied. | Apply the earlier plans first, in order (see "Provisioning a new client"). |
 
 - **Server missing or "failed" in `/mcp`:** the first start installs the server's dependencies with `uv`, which can exceed the startup timeout. Run `uv sync --frozen` once in `plugins/phr-fleet/server`, or raise `MCP_TIMEOUT` (milliseconds).
 - **OneDrive or cross-drive hardlink warning:** `.mcp.json` already sets `UV_LINK_MODE=copy`.
@@ -480,17 +480,17 @@ Some plans refuse with a message asking for a change to the template, for exampl
 Plan, read, apply, then re-plan each step before going on. Every re-plan must show nothing left to change.
 
 1. `repo_plan_create PHR-ZZTEST` → apply. Read `files_mentioning_template` and the warnings.
-2. `group_plan_create PHR-ZZTEST` → apply. The groups are empty.
-3. `permissions_plan_apply PHR-ZZTEST` → apply.
-4. `ci_plan_create PHR-ZZTEST` → apply. `ci_show PHR-ZZTEST` should show the folder `\PHR-ZZTEST`, the client repo, the YAML path and `pipelines_repo_authorized: true`.
-5. `policy_plan_apply PHR-ZZTEST` → apply. `policy_show PHR-ZZTEST` should match the template's policies.
-6. Re-plan 1–5: everything is unchanged. The repo, CI and policy plans come back with no steps. The group and permissions plans still list their steps, each with state `unchanged`; applying them writes nothing.
-7. Release steps (Phase 2), at the end:
-   1. **Create:** plan and apply `release_plan_create` with an explicit `deployment_group` and the ZZTEST server-name variables. Check it in the Azure DevOps UI. Then plan `release_plan_sync` and expect it to be unchanged; if it never is, Azure DevOps returns fields that differ from what was sent, and the step's `changes` list names them.
-   2. **Change:** edit `PHR-ZZTEST` in the UI (for example, change a task setting) and set a secret value there.
-   3. **Sync:** plan and apply `release_plan_sync`. It writes, saves a backup and restores the release template's structure. Plan the sync again and expect unchanged. Run a release and confirm the secret still works: sync sends `null` for secrets and relies on Azure DevOps keeping the stored value. Optionally, apply a `release_plan_update` of one variable (or of approvals, then re-plan and expect unchanged).
-   4. **Rollback:** run `plan-rollback` (or `release_plan_rollback`) and `apply`, and confirm the definition is restored. A rollback needs a backup, and a backup exists only after a PUT that changed something, which is why it comes after the sync.
-8. `access_plan_apply PHR-ZZTEST` → apply. Re-plan: every step `unchanged`. Add a test user to `PHR-ZZTEST` and confirm they can open the project, the `PHR-ZZTEST` CI pipeline and its builds, and the `PHR-ZZTEST` release pipeline and its releases, and nothing more.
+2. `ci_plan_create PHR-ZZTEST` → apply. `ci_show PHR-ZZTEST` should show the folder `\PHR-ZZTEST`, the client repo, the YAML path and `pipelines_repo_authorized: true`.
+3. Release create (Phase 2): plan and apply `release_plan_create` with an explicit `deployment_group` and the ZZTEST server-name variables. Check it in the Azure DevOps UI. Then plan `release_plan_sync` and expect it to be unchanged; if it never is, Azure DevOps returns fields that differ from what was sent, and the step's `changes` list names them.
+4. `group_plan_create PHR-ZZTEST` → apply. The groups are empty.
+5. `permissions_plan_apply PHR-ZZTEST` → apply.
+6. `policy_plan_apply PHR-ZZTEST` → apply. `policy_show PHR-ZZTEST` should match the template's policies.
+7. Re-plan the repo, CI, group, permissions and policy steps: everything is unchanged. The repo, CI and policy plans come back with no steps. The group and permissions plans still list their steps, each with state `unchanged`; applying them writes nothing.
+8. Release change steps (Phase 2):
+   1. **Change:** edit `PHR-ZZTEST` in the UI (for example, change a task setting) and set a secret value there.
+   2. **Sync:** plan and apply `release_plan_sync`. It writes, saves a backup and restores the release template's structure. Plan the sync again and expect unchanged. Run a release and confirm the secret still works: sync sends `null` for secrets and relies on Azure DevOps keeping the stored value. Optionally, apply a `release_plan_update` of one variable (or of approvals, then re-plan and expect unchanged).
+   3. **Rollback:** run `plan-rollback` (or `release_plan_rollback`) and `apply`, and confirm the definition is restored. A rollback needs a backup, and a backup exists only after a PUT that changed something, which is why it comes after the sync.
+9. `access_plan_apply PHR-ZZTEST` → apply. Re-plan: every step `unchanged`. Add a test user to `PHR-ZZTEST` and confirm they can open the project, the `PHR-ZZTEST` CI pipeline and its builds, and the `PHR-ZZTEST` release pipeline and its releases, and nothing more.
 
 ### What to check
 

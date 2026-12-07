@@ -539,3 +539,15 @@ def test_existing_definition_on_wrong_repo_is_refused(settings):
     with pytest.raises(ValueError, match="builds repository 'PHR-ABC'"):
         plans.plan_ci_create(ado, settings, "ZZTEST")
     assert ado.writes() == []
+
+
+def test_collect_ci_create_states_and_unchanged(settings):
+    ado = FakeAdo()
+    s = plans.collect_ci_create(ado, settings, "zztest", first_id=5)
+    assert [st.id for st in s.steps] == ["5", "6", "7"] and ado.writes() == []
+    assert s.states["5"] == "would_change" and s.states["6"] == "would_change"
+    assert s.states["7"].startswith("pending: needs CI definition PHR-ZZTEST")
+    assert any("Pwd" in w and "EMPTY" in w for w in s.warnings)
+    _apply(new_plan("t", s.steps), settings, ado)
+    again = plans.collect_ci_create(ado, settings, "zztest")
+    assert again.steps == [] and again.unchanged and again.states == {}

@@ -5,7 +5,7 @@ import json
 import pytest
 
 from phr_devops.core.ado import AdoError
-from phr_devops.core.plans import execute
+from phr_devops.core.plans import execute, new_plan
 from phr_devops.core.settings import Settings
 from phr_devops.toolsets import registry as combined
 from phr_devops.toolsets.security import access
@@ -317,3 +317,24 @@ def test_backslash_template_token_refuses(ado, settings):
     ado.ns_acls[BNS] = {f"{PID}\\PHR-ABC\\10": {ado.ace("PHR-ABC Developers"): {"allow": 1, "deny": 0}}}
     with pytest.raises(ValueError, match="token form is unknown"):
         access.plan_access_apply(ado, settings, "zztest")
+
+
+def test_collect_access_apply_states_and_unchanged(ado, settings):
+    s = access.collect_access_apply(ado, settings, "zztest", first_id=5)
+    assert [st.id for st in s.steps] == ["5", "6", "7"]
+    assert set(s.states) == {"5", "6", "7"}
+    assert all(v == "would_change" for v in s.states.values())
+    run(new_plan("t", s.steps), settings, ado, apply=True)
+    again = access.collect_access_apply(ado, settings, "zztest")
+    assert again.steps == [] and again.unchanged and again.states == {}
+
+
+def test_collect_access_apply_keeps_blocked_and_pending(ado, settings):
+    ado.ns_acls[RNS][REL_TOKEN] = {ado.ace("PHR-ZZTEST Developers"): {"allow": 0, "deny": 16}}
+    s = access.collect_access_apply(ado, settings, "zztest")
+    assert s.states["3"] == "blocked: PHR-ZZTEST Developers: ViewReleases explicitly denied"
+    assert s.states["1"] == "would_change"
+    pend = FakeAdo(client=False)
+    s = access.collect_access_apply(pend, settings, "zztest", first_id=2)
+    assert set(s.states) == {"2", "3", "4"}
+    assert all(v.startswith("pending: needs group PHR-ZZTEST Approvers") for v in s.states.values())

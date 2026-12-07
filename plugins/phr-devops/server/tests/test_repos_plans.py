@@ -6,7 +6,7 @@ import json
 import pytest
 
 from phr_devops.core.ado import AdoError, RevisionConflict
-from phr_devops.core.plans import PlanStore, execute
+from phr_devops.core.plans import PlanStore, execute, new_plan
 from phr_devops.core.settings import Settings
 from phr_devops.toolsets import registry as combined
 from phr_devops.toolsets.repos import plans as rp
@@ -651,3 +651,23 @@ def test_pending_at_apply_fails_and_does_not_push(ado, settings, tmp_path, monke
     res = execute(plan, combined.build_registry(settings), ado, apply=True, audit_dir=tmp_path / "audit")
     assert res[0].status == "failed" and "pending" in res[0].detail
     assert ado.writes == []
+
+
+def test_collect_repo_create_states_and_unchanged(ado, settings):
+    s = rp.collect_repo_create(ado, settings, "zztest", first_id=5)
+    assert [st.id for st in s.steps] == ["5", "6"]
+    assert set(s.states) == {"5", "6"}
+    assert s.states["5"] == "would_change"
+    assert s.states["6"].startswith("pending: needs repo PHR-ZZTEST")
+    assert ado.writes == [] and not settings.plans_dir.exists()
+    execute(new_plan("t", s.steps), combined.build_registry(settings), ado, apply=True,
+            audit_dir=settings.audit_dir)
+    again = rp.collect_repo_create(ado, settings, "zztest")
+    assert again.steps == [] and again.unchanged and again.states == {}
+
+
+def test_collect_repo_create_keeps_seed_for_an_empty_repo(ado, settings):
+    ado.add_repo("PHR-ZZTEST")
+    s = rp.collect_repo_create(ado, settings, "zztest")
+    assert [st.kind for st in s.steps] == ["ensure_repo_seed"] and s.steps[0].id == "1"
+    assert s.states == {"1": "would_change"} and s.unchanged

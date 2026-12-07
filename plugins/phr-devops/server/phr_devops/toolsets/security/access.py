@@ -49,12 +49,12 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from ...core.ado import READBACK_ATTEMPTS, AdoError, read_back, seg
 from ...core.guard import TARGET_PARAM, guard_not_template, guard_step
 from ...core.naming import client_name
-from ...core.plans import Pending, Plan, Step, pending_note
+from ...core.plans import Pending, Plan, Step, StepSet, pending_note
 from ...core.settings import Settings
 from . import plans as sp
 
 __all__ = ["KINDS", "STANDARD", "PROJECT_NAMESPACE", "BUILD_NAMESPACE", "RELEASE_NAMESPACE",
-           "plan_access_apply", "steps_access_apply", "AccessEnsurer", "registry",
+           "plan_access_apply", "steps_access_apply", "collect_access_apply", "AccessEnsurer", "registry",
            "build_token", "release_token", "project_token"]
 
 KINDS: Tuple[str, ...] = ("ensure_project_access", "ensure_ci_access", "ensure_release_access")
@@ -336,6 +336,16 @@ def steps_access_apply(ado: Any, settings: Settings, client: str, *, first_id: i
     name = client_name(client)
     sp._guard_or_value_error(settings, name)
     return sp._build(_access_steps, ado, settings, name, first_id)[0]
+
+
+def collect_access_apply(ado: Any, settings: Settings, client: str, *, first_id: int = 1) -> StepSet:
+    """The access steps still to do for ``client``: ``would_change``, ``pending: needs ...``
+    or the plan-time ``blocked: ...`` text (an explicit Deny); steps already right are left
+    out (``unchanged``). Ids start at ``first_id``. Reads only."""
+    name = client_name(client)
+    sp._guard_or_value_error(settings, name)
+    steps, info = sp._build(_access_steps, ado, settings, name, first_id)
+    return sp.collect_from_info(steps, info, first_id)
 
 
 def plan_access_apply(ado: Any, settings: Settings, client: str) -> Tuple[Plan, Dict[str, Any]]:

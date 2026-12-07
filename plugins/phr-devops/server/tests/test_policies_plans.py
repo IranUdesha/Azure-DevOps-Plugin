@@ -694,3 +694,18 @@ def test_extras_exclude_enterprise_and_cross_repo_policies(settings):
     assert plan.steps == [] and res["warnings"].get("PHR-ZZTEST") is not None
     w = " | ".join(res["warnings"]["PHR-ZZTEST"])
     assert "997" not in w and "998" not in w
+
+
+def test_collect_policy_apply_states_and_unchanged(settings):
+    ado = FakeAdo()
+    s = plans.collect_policy_apply(ado, settings, "zztest", first_id=5)
+    assert [st.id for st in s.steps] == [str(5 + i) for i in range(5)]
+    assert set(s.states) == {st.id for st in s.steps}
+    assert all(v.startswith("pending: needs repo PHR-ZZTEST") for v in s.states.values())
+    ado.add_all()
+    s = plans.collect_policy_apply(ado, settings, "zztest", first_id=5)
+    assert [st.id for st in s.steps] == [str(5 + i) for i in range(len(s.steps))] and s.steps
+    assert set(s.states.values()) == {"would_change"}
+    execute(new_plan("t", s.steps), reg(settings), ado, apply=True, audit_dir=settings.audit_dir)
+    again = plans.collect_policy_apply(ado, settings, "zztest")
+    assert again.steps == [] and again.unchanged and again.states == {}

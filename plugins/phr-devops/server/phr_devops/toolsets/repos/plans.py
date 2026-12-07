@@ -49,14 +49,14 @@ import requests
 from ...core.ado import AdoError, seg
 from ...core.guard import TARGET_PARAM, guard_not_template, guard_step, guard_target
 from ...core.naming import client_code, client_name, mentions_template
-from ...core.plans import Pending, Plan, PlanStore, Step, new_plan
+from ...core.plans import Pending, Plan, PlanStore, Step, StepSet, new_plan
 from ...core.redact import scrub
 from ...core.settings import Settings
 
 __all__ = ["KINDS", "ENSURE_REPO", "ENSURE_REPO_SEED", "MAX_TOTAL_BYTES", "MAX_FILES",
            "MAX_FILE_BYTES", "MAX_BODY_BYTES", "SCAN_MAX_FILE_BYTES", "SCAN_MAX_FILES", "ZERO_OBJECT_ID",
            "NOT_EMPTY", "REQUIRED_PARAMS", "template_hash", "estimated_body_bytes", "is_text", "plan_repo_create",
-           "steps_repo_create", "RepoEnsurer", "registry"]
+           "steps_repo_create", "collect_repo_create", "RepoEnsurer", "registry"]
 
 KINDS: Tuple[str, ...] = ("ensure_repo", "ensure_repo_seed")
 ENSURE_REPO, ENSURE_REPO_SEED = KINDS
@@ -417,6 +417,34 @@ def steps_repo_create(ado: Any, settings: Settings, client: Any) -> List[Step]:
     larger plan (Phase 6); none when the repo already exists and has refs (nothing to
     do; the template is not read). Same refusals as ``plan_repo_create``. Reads only."""
     return _build(ado, settings, client)[1]
+
+
+def collect_repo_create(ado: Any, settings: Settings, client: Any, *, first_id: int = 1) -> StepSet:
+    """The repo steps still to do for ``client``, as a ``StepSet`` for composing a larger
+    plan. Decided by ``RepoEnsurer.check``: a step already right is left out (its detail in
+    ``unchanged``); a step needing a resource an earlier step creates is kept with state
+    ``pending: needs ...``; the others are ``would_change``. Ids start at ``first_id``.
+    Reads only; ValueError on the same refusals as ``plan_repo_create``."""
+    name, steps, warnings, _files, _t = _build(ado, settings, client)
+    out = StepSet([], [scrub(w) for w in warnings])
+    if not steps:
+        out.unchanged.append(f"{name}: {SEEDED_DETAIL}")
+        return out
+    ens = RepoEnsurer(settings)
+    for s in steps:
+        done = ens.check(s, ado)
+        if done and not isinstance(done, Pending):
+            out.unchanged.append(f"{name}: {scrub(str(done))}")
+            continue
+        s.id = str(first_id + len(out.steps))
+        out.states[s.id] = _pending_state(done) if done else "would_change"
+        out.steps.append(s)
+    return out
+
+
+def _pending_state(pending: Any) -> str:
+    text = str(pending)
+    return text if text.startswith("pending:") else f"pending: {text}"
 
 
 def plan_repo_create(ado: Any, settings: Settings, client: Any) -> Tuple[Plan, Dict[str, Any]]:

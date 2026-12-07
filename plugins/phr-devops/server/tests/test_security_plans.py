@@ -4,7 +4,7 @@ import json
 import pytest
 
 from phr_devops.core.ado import AdoError, RevisionConflict
-from phr_devops.core.plans import PlanStore, execute
+from phr_devops.core.plans import PlanStore, execute, new_plan
 from phr_devops.core.settings import Settings
 from phr_devops.toolsets import registry as combined
 from phr_devops.toolsets.security import plans
@@ -659,3 +659,24 @@ def test_permissions_read_back_still_stale_says_write_was_accepted(ado, settings
     assert statuses(results) == ["failed"]
     assert "was accepted, but after 5 reads" in results[0].detail
     assert "create a new permissions plan to confirm" in results[0].detail
+
+
+def test_collect_group_create_states_and_unchanged(ado, settings):
+    s = plans.collect_group_create(ado, settings, "zztest", first_id=5)
+    assert [st.id for st in s.steps] == [str(5 + i) for i in range(len(s.steps))] and s.steps
+    assert set(s.states) == {st.id for st in s.steps}
+    assert set(s.states.values()) == {"would_change"}
+    run(new_plan("t", s.steps), settings, ado, apply=True)
+    again = plans.collect_group_create(ado, settings, "zztest")
+    assert again.steps == [] and again.unchanged and again.states == {}
+
+
+def test_collect_permissions_apply_states_and_unchanged(ado, settings):
+    ado.add_repo("PHR-ZZTEST")
+    g = plans.collect_group_create(ado, settings, "zztest")
+    s = plans.collect_permissions_apply(ado, settings, "zztest", first_id=7)
+    assert [st.id for st in s.steps] == ["7"]
+    assert s.states["7"].startswith("pending: needs")        # the groups do not exist yet
+    run(new_plan("t", g.steps + s.steps), settings, ado, apply=True)
+    now = plans.collect_permissions_apply(ado, settings, "zztest")
+    assert now.steps == [] and now.unchanged and now.states == {}

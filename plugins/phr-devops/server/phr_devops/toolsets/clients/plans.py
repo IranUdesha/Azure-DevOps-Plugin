@@ -24,6 +24,7 @@ from ..security.access import collect_access_apply
 from ..security.plans import collect_group_create, collect_permissions_apply
 
 __all__ = ["ONBOARD_ORDER", "CONFIRM_FORMAT", "collect_client_onboard", "collect_client_change",
+           "build_client_plan",
            "plan_client_onboard", "plan_client_change"]
 
 ONBOARD_ORDER = ("repo", "groups", "permissions", "ci", "policies", "release", "access")
@@ -76,9 +77,10 @@ def collect_client_change(ado: Any, settings: Settings, inputs: Mapping[str, Any
                                    allow_sync_loss=allow_sync_loss)]
 
 
-def _finish(settings: Settings, title: str, name: str, parts: List[StepSet]) -> Tuple[Plan, Dict[str, Any]]:
+def build_client_plan(title: str, name: str, parts: List[StepSet]) -> Tuple[Plan, Dict[str, Any]]:
+    """Compose the plan and its result mapping WITHOUT saving (a batch saves nothing until
+    every client has planned)."""
     plan = compose(title, name, parts, route=ROUTE, route_reason=ROUTE_REASON)
-    PlanStore(settings.plans_dir).save(plan)
     unchanged = [scrub(u) for part in parts for u in part.unchanged]
     if not plan.steps:
         unchanged = [name]
@@ -97,6 +99,12 @@ def _finish(settings: Settings, title: str, name: str, parts: List[StepSet]) -> 
                   "in Azure DevOps."] if plan.steps else [],
         "route": ROUTE,
     }
+    return plan, result
+
+
+def _finish(settings: Settings, title: str, name: str, parts: List[StepSet]) -> Tuple[Plan, Dict[str, Any]]:
+    plan, result = build_client_plan(title, name, parts)
+    PlanStore(settings.plans_dir).save(plan)
     return plan, result
 
 

@@ -586,3 +586,64 @@ def test_cli_batch_plan_missing_sheet_is_an_error_not_a_traceback(cli_env, tmp_p
     blocker.write_text("x", encoding="utf-8")
     assert cli.main(["sheet-template", str(blocker / "t.xlsx")]) == 1     # its folder is a file: OSError
     assert "error:" in capsys.readouterr().err
+
+
+# ------------------------------------------------------------------ final review M-1
+BAD_ID = "B20261207-093000-d4e5f6"
+
+
+def _malformed(settings):
+    settings.batches_dir.mkdir(parents=True, exist_ok=True)
+    (settings.batches_dir / f"{BAD_ID}.json").write_text('{"id": "%s"}' % BAD_ID, encoding="utf-8")
+
+
+def test_mcp_malformed_batch_record_is_named(mcp, settings):
+    _malformed(settings)
+    with pytest.raises(ToolError) as ei:
+        _call(mcp, "batch_show", {"batch_id": BAD_ID})
+    assert f"batch record {BAD_ID} is malformed" in str(ei.value)
+    assert "Unexpected response shape" not in str(ei.value)
+
+
+def test_cli_malformed_batch_record_is_an_error_not_a_traceback(cli_env, settings, capsys):
+    _malformed(settings)
+    for argv in (["batch-show", BAD_ID], ["batch-replace", BAD_ID, "zzb"], ["batch-rollback", BAD_ID],
+                 ["apply", BAD_ID]):
+        assert cli.main(argv) == 1, argv
+        assert "malformed" in capsys.readouterr().err, argv
+
+
+def _locked(*a, **k):
+    raise PermissionError(13, "Permission denied", "clients.xlsx")
+
+
+@pytest.mark.parametrize("argv,target", [
+    (["batch-plan", "{sheet}"], "plan_batch_from_sheet"),
+    (["batch-show", BAD_ID], "batch_show"),
+    (["batch-replace", BAD_ID, "zzb"], "plan_batch_replace"),
+    (["sync-all"], "plan_batch_sync_all"),
+    (["batch-rollback", BAD_ID], "plan_batch_rollback"),
+])
+def test_cli_batch_commands_turn_oserror_into_an_error(cli_env, tmp_path, capsys, monkeypatch, argv, target):
+    sheet = tmp_path / "clients.xlsx"
+    sheet.write_bytes(b"x")
+    monkeypatch.setattr(cli.batches, target, _locked)
+    assert cli.main([a.replace("{sheet}", str(sheet)) for a in argv]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("error:") and "Permission denied" in err
+
+
+def test_cli_sheet_template_oserror_is_an_error(cli_env, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(cli, "write_template", _locked)
+    assert cli.main(["sheet-template", str(tmp_path / "t.xlsx")]) == 1
+    assert "Permission denied" in capsys.readouterr().err
+
+
+def test_cli_batch_apply_oserror_is_an_error(cli_env, settings, capsys, monkeypatch):
+    for c in ("zztest",):
+        created(cli_env, settings, c)
+    cli_env.add_template_task()
+    batch, _ = bt.plan_batch_sync(cli_env, settings, ["zztest"])
+    monkeypatch.setattr(cli, "apply_batch", lambda *a, **k: (_ for _ in ()).throw(OSError(28, "No space left")))
+    assert cli.main(["apply", batch.id, "--confirm", f"{batch.id} 1"]) == 1
+    assert "No space left" in capsys.readouterr().err

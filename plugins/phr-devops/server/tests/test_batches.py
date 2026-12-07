@@ -227,3 +227,14 @@ def test_store_refuses_bad_ids_and_duplicates(settings, world, tmp_path):
 def test_confirm_format_is_never_prefilled(settings, world, tmp_path):
     batch, shown = bt.plan_batch_from_sheet(object(), settings, three(tmp_path))
     assert f"{batch.id} {batch.count}" not in json.dumps(shown)
+
+
+# ------------------------------------------------------------------ final review M-1
+@pytest.mark.parametrize("content", ['{"id": "%s"}', "[]", '"text"', "{not json",
+                                     '{"id": "%s", "entries": [{"client": 1}]}', '{"id": "%s", "entries": 5}'])
+def test_store_load_malformed_record_is_a_value_error(settings, content):
+    bid = "B20261207-093000-d4e5f6"
+    settings.batches_dir.mkdir(parents=True)
+    (settings.batches_dir / f"{bid}.json").write_text(content.replace("%s", bid), encoding="utf-8")
+    with pytest.raises(ValueError, match=f"batch record {bid} is malformed"):
+        bt.BatchStore(settings.batches_dir).load(bid)

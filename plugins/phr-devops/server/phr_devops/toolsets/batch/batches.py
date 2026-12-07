@@ -119,7 +119,10 @@ class BatchStore:
         path = self._path(batch_id)
         if not path.is_file():
             raise ValueError(f"Batch {batch_id} not found")
-        batch = Batch.from_dict(json.loads(path.read_text(encoding="utf-8")))
+        try:
+            batch = Batch.from_dict(json.loads(path.read_text(encoding="utf-8")))
+        except (ValueError, TypeError, KeyError, AttributeError):   # JSON or record shape
+            raise ValueError(f"batch record {batch_id} is malformed") from None
         if batch.id != batch_id:
             raise ValueError(f"Batch file {path.name} holds batch id {batch.id!r}, not {batch_id!r}")
         return batch

@@ -172,10 +172,10 @@ def _batch_cmd(fn) -> int:
     """Run a batch planner; a refusal is printed, nothing was saved (exit 1)."""
     try:
         _batch, shown = fn()
-    except ValueError as e:
+        _print_batch(shown)
+    except (ValueError, OSError) as e:   # OSError: e.g. a sheet open in Excel, a folder not writable
         print(f"error: {scrub(str(e), cap=4000)}", file=sys.stderr)
         return 1
-    _print_batch(shown)
     return 0
 
 
@@ -204,7 +204,7 @@ def cmd_sync_all(args, settings):
         out = batches.plan_batch_sync_all(_client(settings), settings, first_batch_size=args.first,
                                           allow_stage_removal=args.allow_stage_removal,
                                           allow_sync_loss=args.allow_sync_loss)
-    except ValueError as e:
+    except (ValueError, OSError) as e:
         print(f"error: {scrub(str(e), cap=4000)}", file=sys.stderr)
         return 1
     print(f"{out['clients']} client(s); {len(out['batches'])} batch(es) saved:")
@@ -242,7 +242,7 @@ def _apply_batch(args, settings) -> int:
         return 1
     try:
         batch = BatchStore(settings.batches_dir).load(args.id)
-    except ValueError as e:
+    except (ValueError, OSError) as e:
         print(f"error: {scrub(str(e), cap=500)}", file=sys.stderr)
         return 1
     settings.pat()   # a missing PAT is a config error (exit 2) before anything runs
@@ -271,7 +271,7 @@ def _apply_batch(args, settings) -> int:
         print(f"error: {e}; nothing was applied", file=sys.stderr)
         print("Aborted.")
         return 1
-    except ValueError as e:
+    except (ValueError, OSError) as e:   # after PermissionError: the confirm refusal keeps its own path
         print(f"error: {scrub(str(e), cap=500)}", file=sys.stderr)
         return 1
     for c in out["clients"]:

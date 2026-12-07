@@ -382,3 +382,19 @@ def test_check_connection_tool_missing_settings_returns_failed(monkeypatch):
     result = _call(_server(), "check_connection")
     assert result["status"] == "FAILED"
     assert "ADO_ORG" in result["problems"][0] and "/phr-devops:setup" in result["problems"][0]
+
+
+# --------------------------------------------------------- final review M-8: settings notices
+def test_whoami_and_check_connection_show_the_write_targets_notice(monkeypatch):
+    from phr_devops.core.settings import WRITE_TARGETS_NOTICE
+    monkeypatch.setenv("ADO_PAT", DUMMY_PAT)
+    monkeypatch.setattr(tools, "get_ado", lambda s=None: FakeAdo())
+    for name in ("whoami", "check_connection"):
+        assert "notices" not in _call(_server(), name), name
+    monkeypatch.setenv("PHR_WRITE_TARGETS", "PHR-ZZTEST")
+    for name in ("whoami", "check_connection"):
+        assert _call(_server(), name)["notices"] == [WRITE_TARGETS_NOTICE], name
+    monkeypatch.delenv("ADO_PAT")
+    monkeypatch.setattr(tools, "get_ado", lambda s=None: (_ for _ in ()).throw(ToolError(PAT_MISSING_MESSAGE)))
+    failed = _call(_server(), "check_connection")
+    assert failed["status"] == "FAILED" and failed["notices"] == [WRITE_TARGETS_NOTICE]

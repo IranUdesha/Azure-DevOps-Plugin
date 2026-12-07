@@ -125,6 +125,12 @@ def _apply(settings, plan_id: str, confirm: str, continue_on_error: bool) -> Dic
             "ok": not any(e["status"] in ("failed", "skipped") for e in steps)}
 
 
+def _with_notices(out: Dict[str, Any], settings) -> Dict[str, Any]:
+    """``out`` plus ``notices`` (e.g. that PHR_WRITE_TARGETS is no longer used) when there are any."""
+    notices = list(getattr(settings, "notices", None) or ())
+    return {**out, "notices": notices} if notices else out
+
+
 def register(mcp: MCPServer) -> None:
     """Register the core tools on ``mcp``."""
 
@@ -136,10 +142,11 @@ def register(mcp: MCPServer) -> None:
         result per scope probe (code, build, release, graph, identity, project,
         deployment_groups, permission_evaluation): ok, missing (401/203/403), error or
         skipped. permission_evaluation also reports create_repository (true/false),
-        i.e. whether the caller may create repositories in the project. Changes nothing.
+        i.e. whether the caller may create repositories in the project. ``notices`` (when
+        present) says a setting is no longer used, e.g. PHR_WRITE_TARGETS. Changes nothing.
         """
         s = get_settings()
-        return run_tool(service.whoami, get_ado(s), s)
+        return _with_notices(run_tool(service.whoami, get_ado(s), s), s)
 
     @mcp.tool(annotations=READ_ONLY)
     def check_connection() -> Dict[str, Any]:
@@ -150,17 +157,18 @@ def register(mcp: MCPServer) -> None:
         probe (code, build, release, graph, identity, project, deployment_groups) and,
         for each probe that is not ok, the PAT scope it needs (as named on the Azure
         DevOps token page) and a one-line fix. ``problems`` lists what to fix. A missing
-        setting or PAT is reported as FAILED rather than as an error. Never shows the PAT.
+        setting or PAT is reported as FAILED rather than as an error. ``notices`` (when
+        present) says a setting is no longer used, e.g. PHR_WRITE_TARGETS. Never shows the PAT.
         """
         s = None
         try:
             s = get_settings()
             ado = get_ado(s)
         except ToolError as e:
-            return {"status": "FAILED", "org": s.org if s else None,
-                    "project": s.project if s else None, "user": None,
-                    "probes": {}, "problems": [scrub(str(e))], "create_repository": None}
-        return run_tool(service.check_connection, ado, s)
+            return _with_notices({"status": "FAILED", "org": s.org if s else None,
+                                  "project": s.project if s else None, "user": None,
+                                  "probes": {}, "problems": [scrub(str(e))], "create_repository": None}, s)
+        return _with_notices(run_tool(service.check_connection, ado, s), s)
 
     @mcp.tool(annotations=READ_ONLY)
     def plan_show(plan_id: str) -> Dict[str, Any]:

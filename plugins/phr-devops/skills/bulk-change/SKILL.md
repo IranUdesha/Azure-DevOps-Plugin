@@ -39,7 +39,12 @@ Recommend a first run on one or two clients, for any new kind of change.
 Ask the user to type `"<batch id> <count>"`: the batch id, a space, and the number of clients it changes. **Never fill this in yourself.** Then call `apply` with that text as `confirm`, only after the user typed it and answered the permission prompt for `apply` themselves.
 
 - Up to `PHR_MCP_BATCH_MAX` clients (default 20): `apply` runs here.
-- More than `PHR_MCP_BATCH_MAX`: `apply` refuses and returns a `phr-devops apply <batch id>` command with no confirmation in it. Give that command to the user. They run it in their own terminal and type the confirmation at the prompt. **Never run `phr-devops apply` yourself.**
+- More than `PHR_MCP_BATCH_MAX`: `apply` refuses and says where and how to run it. Tell the user, in plain words:
+  - open their own terminal in the server folder the refusal names (`plugins/phr-devops/server` inside the installed plugin);
+  - set `ADO_ORG`, `ADO_PROJECT`, `PHR_RELEASE_TEMPLATE`, `PHR_REPO_TEMPLATE`, `PHR_DEVOPS_HOME` (if they set it) and `ADO_PAT` to **exactly** the plugin option values, or the batch is refused (server README, "Settings and environment variables" and "Applying a large batch from your terminal");
+  - run `uv run --frozen phr-devops apply <batch id>` and type `<batch id> <count>` at its prompt.
+
+  Never add `--confirm` or the count to that command, and **never run `phr-devops apply` yourself.**
 - A batch applies clients in parallel (`PHR_APPLY_WORKERS`). Each client stops at its first failed step; the other clients carry on.
 
 ## 5. After apply

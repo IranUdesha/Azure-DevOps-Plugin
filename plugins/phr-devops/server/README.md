@@ -86,7 +86,15 @@ A batch is many client plans approved and applied together. Each client keeps it
 5. **Apply.** `apply` with the batch id and `confirm` = `<batch id> <count>`, typed by you. Up to `PHR_APPLY_WORKERS` clients run at once; within a client, steps run in order and stop at the first failure; one failed client never stops the others. The result lists each client as done, unchanged, failed (step and reason) or not run, with totals and a result file. One apply of a batch runs at a time (a lock file).
 6. **Resume.** Apply the same batch id again with the same confirmation. Finished steps are unchanged; failed and not-run clients continue.
 
-**Size limits.** A batch holds at most `PHR_BATCH_MAX` clients (default 100): a larger sheet is refused, split it. Over MCP, a batch of more than `PHR_MCP_BATCH_MAX` clients (default 20) is refused by `apply`, which returns a `phr-devops apply <batch id>` command. Run it in your own terminal and type the confirmation at the prompt. Claude never runs it. The CLI prints progress per client.
+**Size limits.** A batch holds at most `PHR_BATCH_MAX` clients (default 100): a larger sheet is refused, split it. Over MCP, a batch of more than `PHR_MCP_BATCH_MAX` clients (default 20) is refused by `apply`: apply it from your own terminal (see "Applying a large batch from your terminal"). The CLI prints progress per client.
+
+#### Applying a large batch from your terminal
+
+You run this; Claude never runs it, and never hands you a command with the confirmation filled in.
+
+1. Open a terminal in the server folder: `plugins/phr-devops/server` in this repo. For the installed plugin it is inside Claude Code's plugin cache and changes with each plugin version; the `apply` refusal names the exact folder.
+2. Set the environment variables to **exactly** the values of the plugin options (see "Settings and environment variables"): `ADO_ORG`, `ADO_PROJECT`, `PHR_RELEASE_TEMPLATE`, `PHR_REPO_TEMPLATE`, `PHR_DEVOPS_HOME` (only if you set it for Claude Code) and `ADO_PAT`. The batch record names the organization, project and templates it was planned for, and the CLI looks for it under `PHR_DEVOPS_HOME`: any difference refuses the batch and applies nothing.
+3. Run `uv run --frozen phr-devops apply <batch id>` and type `<batch id> <count>` (the batch id, a space, the number of clients it changes) at the prompt.
 
 **Template sync to every client.** `batch_plan_sync_all` lists every `PHR-*` release definition except the templates, in name order, and splits them into batches of at most `PHR_BATCH_MAX`. `first_batch_size` (for example 2) makes a small first batch to look at first. Each batch is approved and applied on its own. A batch holding a refused client (for example a sync loss not allowed) is not saved; the refused clients are listed. `release_plan_sync` no longer has `all_clients`; for a list of clients it makes one batch.
 

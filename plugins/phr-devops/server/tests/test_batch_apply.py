@@ -746,3 +746,19 @@ def test_batch_refused_when_a_client_became_a_template_after_planning(settings, 
         core_tools._apply(later, batch.id, confirm(batch), False)
     assert live.applied == [] and not list(settings.batches_dir.glob("*-result-*"))
     assert not (settings.batches_dir / f"{batch.id}.lock").exists()
+
+
+# ------------------------------------------------------------------ final review I-3
+def test_mcp_refusal_says_where_and_how_to_run_the_cli(settings, live, monkeypatch):
+    from pathlib import Path
+    monkeypatch.setenv("ADO_PAT", PAT)
+    settings.mcp_batch_max = 2
+    batch = make_batch(settings, [two_steps(c) for c in FIVE[:3]])
+    with pytest.raises(ToolError) as ei:
+        core_tools._apply(settings, batch.id, f"{batch.id} 3", False)
+    msg = str(ei.value)
+    server_dir = Path(core_tools.__file__).resolve().parents[3]
+    assert (server_dir / "pyproject.toml").is_file() and str(server_dir) in msg
+    assert f"uv run --frozen phr-devops apply {batch.id}" in msg
+    assert "plugin options" in msg and 'README "Settings"' in msg
+    assert "--confirm" not in msg and "their own terminal" in msg and "Never run" in msg

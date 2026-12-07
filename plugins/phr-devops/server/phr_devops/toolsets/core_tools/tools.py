@@ -7,6 +7,7 @@ after the user approved that plan or batch id.
 from __future__ import annotations
 
 from collections import Counter
+from pathlib import Path
 from typing import Any, Dict, List
 
 from ...core.guard import CONFIRM_MESSAGE, check_confirm, guard_plan
@@ -31,6 +32,8 @@ WARNINGS_SAVED_NOTE = ("warnings and states are the ones saved when this plan wa
 WARNINGS_NOTE = ("Warnings and step states are not saved in the plan file of a per-area plan (release, "
                  "repo, groups, permissions, CI, policies, access): make the plan again to see them. "
                  "Client and batch plans save theirs.")
+# The server folder (its pyproject.toml) of this install, where the CLI runs with ``uv run``.
+SERVER_DIR = Path(__file__).resolve().parents[3]
 # Apply result fields worth showing, whatever the step kind (ids, names, flags; never bodies).
 RESULT_FIELDS = ("id", "revision", "backup", "name", "path", "created", "action", "group",
                  "definition_id", "authorized", "entries_set", "commitId", "branch",
@@ -83,9 +86,11 @@ def _apply_batch(settings, batch_id: str, confirm: str, continue_on_error: bool)
         # so only a person at a terminal, typing the confirmation at the prompt, can apply it.
         raise ToolError(f"Batch {batch_id} changes more clients than PHR_MCP_BATCH_MAX "
                         f"({settings.mcp_batch_max}) allows from Claude Code; nothing was applied. "
-                        f"Ask the user to run this in their own terminal: phr-devops apply {batch_id} "
-                        f'and to type "<batch id> <count>" at its prompt. Never run phr-devops apply '
-                        f"yourself.")
+                        f"Ask the user to run this in their own terminal, in {SERVER_DIR}: "
+                        f"uv run --frozen phr-devops apply {batch_id} , with ADO_ORG, ADO_PROJECT, "
+                        f"PHR_RELEASE_TEMPLATE, PHR_REPO_TEMPLATE, PHR_DEVOPS_HOME (if set) and ADO_PAT equal "
+                        f'to the plugin options (README "Settings"), and to type "<batch id> <count>" at its '
+                        f"prompt. Never run phr-devops apply yourself.")
     try:
         settings.pat()
     except ConfigError:

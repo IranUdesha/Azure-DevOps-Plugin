@@ -1101,3 +1101,23 @@ def test_change_sync_still_warns_when_a_given_secret_converts_a_variable(ado, se
     s = plans.collect_release_change(ado, settings, {"client": "zztest", "secrets": ["site_name"]}, sync=True)
     assert "variable 'site_name' will be converted to a SECRET" in s.warnings
     assert not any("'db_user_pw' will be converted" in w for w in s.warnings)
+
+
+def test_change_sync_adds_a_new_template_stage_in_one_put(ado, settings):
+    created(ado, settings)
+    tpl = ado.defs["PHR-ABC"]
+    extra = json.loads(json.dumps(tpl["environments"][-1]))
+    extra.update(name="Deploy Extra", id=0, rank=extra["rank"] + 1)
+    tpl["environments"].append(extra)
+    tpl["revision"] += 1
+    s = plans.collect_release_change(ado, settings, {"client": "zztest", "variables": {"port": "4099"}},
+                                     sync=True)
+    [step] = s.steps
+    assert "stage Deploy Extra: added" in step.params["changes"]
+    assert "NEW stage 'Deploy Extra' will be added" in s.warnings
+    res = _run(ado, settings, s.steps, apply=True)
+    assert res[0].status == "changed", res[0].detail
+    assert len(ado.puts) == 1
+    live = ado.find_release_definition("PHR-ZZTEST")
+    assert "Deploy Extra" in [e["name"] for e in live["environments"]]
+    assert live["variables"]["port"]["value"] == "4099"

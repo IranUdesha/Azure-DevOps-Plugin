@@ -31,4 +31,4 @@ Explain the result: each step and its state, the warnings, and steps that are `p
 
 Ask the user to type `"<plan id> <n>"`: the plan id, a space, and the number of clients it changes. **Never fill it in yourself.** Call `apply` only after the user typed it and answered the permission prompt for `apply` themselves. Run a new kind of change on one or two clients first.
 
-Afterwards, call `client_inspect` to show the facts, and re-plan: every step should come back unchanged. Remind the user to set secret values in Azure DevOps and to add members to the new groups.
+Afterwards, call `client_inspect` to show the facts. To confirm nothing is left, re-plan with the per-area plan tools (`repo_plan_create`, `group_plan_create`, `permissions_plan_apply`, `ci_plan_create`, `policy_plan_apply`, `access_plan_apply`) or `client_plan_change` with `sync=False`: each should come back unchanged. `client_plan_onboard` now refuses the client, because it has a release definition. Remind the user to set secret values in Azure DevOps and to add members to the new groups.

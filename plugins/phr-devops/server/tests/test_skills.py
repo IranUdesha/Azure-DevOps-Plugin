@@ -64,3 +64,10 @@ def test_setup_lists_batch_options():
     body = _text("setup")
     for word in ("PHR_BATCH_MAX", "PHR_APPLY_WORKERS", "PHR_MCP_BATCH_MAX"):
         assert word in body
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_never_tells_anyone_to_edit_a_template(name):
+    """The plugin never writes the templates, and no skill asks a person to change one."""
+    body = _text(name).lower()
+    assert not re.search(r"\b(edit|change|modify|update|alter)\s+(the\s+)?(release\s+|repo\s+)?templates?\b", body)

@@ -543,13 +543,13 @@ Note each answer. A "no" means a code change before production use.
 
 ## Live check for Phase 6 (batches)
 
-Run by the DevOps Engineer after Phase 6 is merged, with a PAT that has the admin-only apply scopes, on throwaway clients. The code is tested against fakes only. Never edit the templates. Write down how to remove each created object by hand before the first apply: nothing in the plugin deletes.
+Run by the DevOps Engineer after Phase 6 is merged, with a PAT that has the admin-only apply scopes, on throwaway clients. The code is tested against fakes only. The plugin never writes the templates; the one template change in step 2 is a manual, deliberate step outside the plugin. Write down how to remove each created object by hand before the first apply: nothing in the plugin deletes.
 
 1. **Make test clients.** A sheet with two throwaway `onboard` rows (for example `PHR-ZZTEST2` and `PHR-ZZTEST3`). Run `batch_plan_from_sheet`, review, then apply by typing `<batch id> 2`.
-2. **Change both.** Make a small change to the release template, then run a `change` sheet for the same two clients with one variable. Expect "sync adds ..." and the variable in the review. Apply.
+2. **Change both.** The DevOps Engineer makes one small change to the release template **by hand in Azure DevOps**, deliberately, and writes down how to revert it (or points `PHR_RELEASE_TEMPLATE`, the `phr_release_template` option, at a throwaway copy of the release template and changes that copy). Then run a `change` sheet for the same two clients with one variable. Expect "sync adds ..." and the variable in the review. Apply.
 3. **Resume.** Force a failure (for example remove an approver identity), then apply the same batch again.
 4. **Roll back.** `batch_plan_rollback`, then apply it. Confirm the release definitions are restored.
-5. **Re-plan.** Every client plan comes back empty.
+5. **Re-plan.** After the onboarding (step 1), the per-area plan tools (`repo_plan_create`, `group_plan_create`, `permissions_plan_apply`, `ci_plan_create`, `policy_plan_apply`, `access_plan_apply`) and `client_plan_change` with `sync=False` come back unchanged for both clients (`client_plan_onboard` refuses them: they have a release). After the rollback (step 4), `client_plan_change` (a sync) shows the step-2 change again. Then revert the step-2 template change by hand (or drop the throwaway copy and point `PHR_RELEASE_TEMPLATE` back).
 6. **Report what Azure DevOps actually did on:**
    - creating the release without its CI at plan time (the release create step resolves the CI at apply);
    - the Graph delay between creating a group and the permissions step in one plan;

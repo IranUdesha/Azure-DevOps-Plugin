@@ -17,7 +17,7 @@ from ...mcp_support import (PAT_MISSING_MESSAGE, READ_ONLY, WRITE, MCPServer, To
                             get_settings, run_tool)
 from ..batch.apply import BatchLocked, apply_batch
 from ..batch.batches import BATCH_ID_RE, BatchStore
-from ..release import plans as release_plans
+from .. import registry as combined
 from . import service
 
 __all__ = ["CONFIRM_MESSAGE", "register"]
@@ -105,7 +105,8 @@ def _apply(settings, plan_id: str, confirm: str, continue_on_error: bool) -> Dic
     plan = _preflight(settings, plan_id, confirm)   # before any Azure DevOps client exists
     ado = get_ado(settings)
     by_id = {st.id: st for st in plan.steps}
-    results = release_plans.apply_plan_id(ado, settings, plan_id, continue_on_error=continue_on_error)
+    # The plan object that was loaded, guarded and confirmed is the one applied (no second read).
+    results = combined.apply_plan(ado, settings, plan, continue_on_error=continue_on_error)
     steps: List[Dict[str, Any]] = []
     backups: List[str] = []
     for r in results:

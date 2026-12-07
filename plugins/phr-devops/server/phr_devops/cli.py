@@ -40,6 +40,7 @@ from .toolsets.batch import batches
 from .toolsets.batch.apply import BatchLocked, apply_batch
 from .toolsets.batch.batches import BATCH_ID_RE, BatchStore
 from .toolsets.batch.sheet import write_template
+from .toolsets import registry as combined
 from .toolsets.release import plans
 
 
@@ -333,8 +334,8 @@ def cmd_apply(args, settings):
         print("Aborted.")
         return 1
     try:
-        results = plans.apply_plan_id(ado, settings, args.id,
-                                      continue_on_error=args.continue_on_error)
+        # The plan loaded, guarded and confirmed above is the one applied (no second read).
+        results = combined.apply_plan(ado, settings, plan, continue_on_error=args.continue_on_error)
     except ValueError as e:
         print(f"error: {scrub(str(e), cap=500)}", file=sys.stderr)
         return 1

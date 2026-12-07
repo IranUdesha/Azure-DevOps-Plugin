@@ -438,9 +438,9 @@ def test_cli_plan_show_prints_changes_pending_and_action(capsys):
 
 
 def test_apply_result_shows_only_scalar_allow_listed_fields(guard_env, monkeypatch):
-    from phr_devops.toolsets.release import plans as release_plans
+    from phr_devops.toolsets import registry as combined
     pid = _save("ensure_repo_seed", "PHR-ZZTEST")
-    monkeypatch.setattr(release_plans, "apply_plan_id", lambda *a, **k: [
+    monkeypatch.setattr(combined, "apply_plan", lambda *a, **k: [
         {"step_id": "1", "status": "changed", "detail": "", "result": {
             "commitId": "c1", "branch": "refs/heads/main", "tree_matches_template": False,
             "warning": "executable bit lost", "files": [{"content": SECRET}], "client_secret": SECRET}}])
@@ -488,3 +488,31 @@ def test_cli_plan_show_prints_saved_warnings_and_states(capsys):
     assert "machine tag db_server_name keeps the template's value" in out
     assert "blocked: an explicit Deny for Readers" in out
     assert "not saved in the plan file" not in out
+
+
+# --------------------------------------------------------------- final review: single-plan apply
+def test_apply_runs_the_preflighted_plan_object_not_a_reload(guard_env, monkeypatch):
+    """MCP and CLI apply load the plan once, guard and confirm it, and apply that object."""
+    from phr_devops.toolsets import registry as combined
+    pid = _save("ensure_repo_seed", "PHR-ZZTEST")
+    loads, seen = [], []
+    real_load = PlanStore.load
+    monkeypatch.setattr(PlanStore, "load", lambda self, i: loads.append(i) or real_load(self, i))
+    real_guard = core_tools.guard_plan
+
+    def guard(plan, s):
+        seen.append(("guarded", plan))
+        return real_guard(plan, s)
+    monkeypatch.setattr(core_tools, "guard_plan", guard)
+    monkeypatch.setattr(combined, "apply_plan", lambda ado, s, plan, continue_on_error=False: seen.append(
+        ("applied", plan)) or [{"step_id": "1", "status": "changed", "detail": "", "result": {}}])
+    out = _data(_call(guard_env, "apply", {"plan_id": pid, "confirm": f"{pid} 1"}))
+    assert out["ok"] and loads == [pid]
+    assert [k for k, _ in seen] == ["guarded", "applied"] and seen[0][1] is seen[1][1]
+
+    loads.clear()
+    seen.clear()
+    monkeypatch.setattr(cli, "guard_plan", guard)
+    assert cli.main(["apply", pid, "--confirm", f"{pid} 1"]) == 0
+    assert loads == [pid]
+    assert [k for k, _ in seen] == ["guarded", "applied"] and seen[0][1] is seen[1][1]

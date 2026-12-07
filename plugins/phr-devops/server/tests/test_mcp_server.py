@@ -30,7 +30,7 @@ EXPECTED_TOOLS: list[str] = [
     "ci_show", "policy_show", "group_show", "client_inspect",
     "release_plan_create", "release_plan_sync", "release_plan_update", "release_plan_rollback",
     "repo_plan_create", "group_plan_create", "permissions_plan_apply", "ci_plan_create",
-    "policy_plan_apply",
+    "policy_plan_apply", "access_plan_apply",
     "plan_show", "apply",
 ]
 WRITE_TOOLS = {"apply"}
@@ -235,7 +235,7 @@ def test_run_tool_maps_shape_errors(exc):
 
 def test_all_tools_but_apply_annotated_read_only():
     tools = anyio.run(server.build_server().list_tools)
-    assert len(EXPECTED_TOOLS) == 21
+    assert len(EXPECTED_TOOLS) == 22
     assert {t.name for t in tools} == set(EXPECTED_TOOLS)
     for t in tools:
         assert t.annotations is not None, t.name

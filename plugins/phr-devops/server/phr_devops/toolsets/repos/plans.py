@@ -44,6 +44,8 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+import requests
+
 from ...core.ado import AdoError, seg
 from ...core.guard import TARGET_PARAM, guard_not_template, guard_step, guard_target
 from ...core.naming import client_code, client_name, mentions_template
@@ -519,6 +521,15 @@ class RepoEnsurer:
         return {"id": out.get("id"), "name": out.get("name") or name, "created": True}
 
     def _apply_seed(self, step: Step, ado: Any) -> Dict[str, Any]:
+        # The push itself turns every failure into "may have been applied" (_may_have_pushed),
+        # so a network error that gets here came from a read before the push.
+        try:
+            return self._seed(step, ado)
+        except requests.RequestException as e:
+            raise ValueError(f"network error while reading before the push ({type(e).__name__}, after "
+                             "retries); nothing was pushed: create a new plan and apply it again") from None
+
+    def _seed(self, step: Step, ado: Any) -> Dict[str, Any]:
         p, s = step.params, self.settings
         name = p["repo_name"]
         repo = _get_repo(ado, name)

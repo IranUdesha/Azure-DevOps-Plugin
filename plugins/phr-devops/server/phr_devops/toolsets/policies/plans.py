@@ -91,7 +91,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 from ...core.ado import GRAPH_API_VERSION, AdoError, seg
 from ...core.guard import TARGET_PARAM, guard_not_template, guard_step, guard_target
 from ...core.naming import client_name, is_template_token, mentions_template, swap_template
-from ...core.plans import Pending, Plan, PlanStore, Step, new_plan
+from ...core.plans import Pending, Plan, PlanStore, Step, new_plan, pending_note
 from ...core.redact import scrub
 from ...core.settings import Settings
 from .service import _applies
@@ -656,9 +656,9 @@ def _step_summary(name: str, tp: _TplPolicy, oc: _Outcome) -> str:
         n = len(oc.changes)
         return _summary(f"update branch policy {where}: {n} change{'s' if n != 1 else ''} "
                         f"({', '.join(oc.changes)})")
-    return _summary(f"ensure branch policy {where}: pending, needs {', '.join(oc.needs)} (created by "
-                    "an earlier step); create or no change is decided at apply, an existing different "
-                    "policy needs a new plan")
+    return _summary(f"ensure branch policy {where}" + pending_note(
+        f"needs {', '.join(oc.needs)} (created by an earlier step); create or no change is decided at "
+        "apply, an existing different policy needs a new plan"))
 
 
 @dataclass

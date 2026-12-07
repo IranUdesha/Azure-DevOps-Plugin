@@ -55,11 +55,12 @@ import json
 import re
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
-from ...core.ado import GRAPH_API_VERSION, AdoError, RevisionConflict, seg
+from ...core.ado import (GRAPH_API_VERSION, READBACK_ATTEMPTS, AdoError, RevisionConflict, read_back,
+                         seg)
 from ...core.guard import TARGET_PARAM, guard_not_template, guard_step, guard_target
 from ...core.naming import (client_code, client_name, is_template_token, mentions_template,
                            swap_template)
-from ...core.plans import Pending, Plan, PlanStore, Step, new_plan
+from ...core.plans import Pending, Plan, PlanStore, Step, new_plan, pending_note
 from ...core.redact import scrub
 from ...core.settings import Settings
 
@@ -646,7 +647,7 @@ def _perm_steps(ado: Any, settings: Settings, name: str, first_id: int) -> Tuple
                           key=lambda b: b["group"].casefold())
     if missing:
         state = f"pending: needs {', '.join(missing)} (created by an earlier step)"
-        summary += f"; {state}"
+        summary += pending_note(state)
     else:
         if repo["id"] == r["template_repo_id"]:
             raise ValueError(f"{name} resolves to the template repo itself; refusing")
@@ -777,11 +778,16 @@ class RepoPermissionsEnsurer:
         # Documented response is AccessControlEntry[]; post_json returns {"value": [...]}
         # (or {} on 204). Either way the result is verified by reading the ACL back.
         ado.post_json(url, body)
-        _inh, after = _read_acl(ado, pid, repo["id"])
+        # Azure DevOps can show the new entries a few seconds late: poll before judging.
+        after = read_back(lambda: _read_acl(ado, pid, repo["id"])[1],
+                          lambda acl: not _differences(desired, acl))
         left = _differences(desired, after)
         if left:
-            raise ValueError(f"ACE Set on {name} returned, but {len(left)} entr(ies) still differ: "
-                             + ", ".join(sorted(e["group"] for _d, e, _h in left)))
+            raise ValueError(f"ACE Set on {name} was accepted, but after {READBACK_ATTEMPTS} reads "
+                             f"{len(left)} entr(ies) still read back different: "
+                             + ", ".join(sorted(e["group"] for _d, e, _h in left))
+                             + ". Azure DevOps may be slow to show it: create a new permissions plan "
+                             "to confirm (it shows unchanged if the write landed)")
         out = {"repo": name, "entries_set": len(diffs), "groups": sorted(e["group"] for _d, e, _h in diffs)}
         w = _inherit_warning(r["inherit"], inherit, name)
         if w:

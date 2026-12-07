@@ -300,12 +300,13 @@ Done when: `PHR-ZZTEST`, created from v2, deploys end to end with values from Ap
 - [x] pipelines: CI definition in `\PHR-<CLIENT>` cloned from the template's, authorized to check out `PHR-Pipelines` (code-complete; live check pending)
 - [x] policies: branch policies copied from the template repo (`standards/` from 4b later) (code-complete; live check pending)
 - [x] security: client groups created empty from the template's, and repo permissions copied from the template repo (code-complete; live check pending)
+- [x] access: client groups get a fixed read-only standard on the project, CI and release (`access_plan_apply`, ADR-0019) (code-complete; live check pending)
 
 Done when: each tool creates on its first run and changes nothing on a second run.
 
 ### Phase 6 · Onboarding and skills
 
-- [ ] `client_plan_onboard`: every plan in order (repo → groups → permissions → CI → policies → release; CI before policies, ADR-0018)
+- [ ] `client_plan_onboard`: every plan in order (repo → groups → permissions → CI → policies → release → access; CI before policies, ADR-0018; access last, ADR-0019)
 - [ ] Skills `client-onboard`, `client-inspect`, `release-sync`, `release-update`, each starting with the Claude Code check
 - [ ] Prompt mapping: required fields, derivation rules, validation, and the mapping shown in the plan
 

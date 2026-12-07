@@ -362,3 +362,30 @@ def test_pending_check_is_pending_in_dry_run_and_failed_at_apply(tmp_path, value
     res = execute(_pending_plan(), {"k": E()}, None, apply=True, audit_dir=tmp_path)
     assert res[0].status == "failed" and res[0].detail.startswith("dependency missing")
     assert applied == []
+
+
+# ------------------------------------------------- plan-time pending note in summaries
+def test_pending_note_one_format():
+    from phr_devops.core.plans import pending_note, without_pending_note
+    assert pending_note("needs repo PHR-X (created by an earlier step)") ==         " [pending: needs repo PHR-X (created by an earlier step)]"
+    assert pending_note("pending: needs repo PHR-X") == " [pending: needs repo PHR-X]"
+    assert without_pending_note("create CI" + pending_note("needs repo PHR-X")) == "create CI"
+    assert without_pending_note("create CI [pending: needs repo PHR-X (cut by the ca") == "create CI"
+    assert without_pending_note("create CI") == "create CI"
+
+
+def test_applied_step_detail_drops_the_plan_time_pending_note(tmp_path):
+    from phr_devops.core.plans import pending_note
+
+    class E:
+        def check(self, step, ado):
+            return False
+
+        def apply(self, step, ado):
+            return {"ok": True}
+    plan = new_plan("t", [Step("1", "k", "PHR-ZZTEST", "create CI PHR-ZZTEST" + pending_note("needs repo PHR-ZZTEST"),
+                               "perm", {})])
+    dry = execute(plan, {"k": E()}, None)
+    assert dry[0].status == "would_change" and "[pending: needs repo PHR-ZZTEST]" in dry[0].detail
+    res = execute(plan, {"k": E()}, None, apply=True, audit_dir=tmp_path)
+    assert res[0].status == "changed" and res[0].detail == "create CI PHR-ZZTEST"

@@ -25,6 +25,7 @@ from .redact import SECRET_NAME_STRICT, SECRET_NAME_WIDE, scrub
 __all__ = [
     "PLAN_ID_RE", "STATUSES", "Step", "Plan", "PlanStore", "Ensurer", "Pending",
     "StepResult", "new_plan", "new_plan_id", "validate_params", "mask_secret_keys", "execute",
+    "pending_note", "without_pending_note",
 ]
 
 PLAN_ID_RE = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")   # always used with fullmatch
@@ -199,6 +200,25 @@ class Pending(str):
     """
 
 
+# A summary cut to its length cap may have lost the closing bracket: match to the end then.
+_PENDING_NOTE = re.compile(r"\s*\[pending: [^\]]*(?:\]|$)")
+
+
+def pending_note(text: str) -> str:
+    """The note a plan step's summary carries when, at plan time, it needed a resource an
+    earlier step creates: `` [pending: needs repo PHR-X (created by an earlier step)]``.
+    One format for every toolset; ``execute`` drops it from the detail of an applied step."""
+    text = str(text)
+    if text.lower().startswith("pending:"):
+        text = text[len("pending:"):].strip()
+    return f" [pending: {text.replace(']', ')')}]"
+
+
+def without_pending_note(summary: str) -> str:
+    """``summary`` without its plan-time pending note (the step has run since)."""
+    return _PENDING_NOTE.sub("", summary or "")
+
+
 def _is_pending(value: Any) -> bool:
     return isinstance(value, Pending) or (isinstance(value, str) and value.lower().startswith("pending:"))
 
@@ -311,4 +331,5 @@ def _run_step(step: Step, registry: Mapping[str, Ensurer], ado: Any, apply: bool
         result = mask_secret_keys(dict(out))
     else:
         result = {"value": scrub(repr(out), cap=MAX_DETAIL_CHARS)}
-    return StepResult(step.id, "changed", step.summary, result)
+    # The plan-time pending note is out of date once the step has applied.
+    return StepResult(step.id, "changed", without_pending_note(step.summary), result)

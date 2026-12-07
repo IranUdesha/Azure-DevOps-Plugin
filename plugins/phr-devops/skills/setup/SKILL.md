@@ -49,7 +49,7 @@ Help the user connect the phr-devops plugin to Azure DevOps, then check the conn
    | Build | Read & execute | `ci_plan_create`: the CI definition and its folder |
    | Pipeline Resources | Use & manage | `ci_plan_create`: authorize the CI definition to check out `PHR-Pipelines` |
    | Graph | Read & manage | `group_plan_create`: create security groups |
-   | Security | Manage | `permissions_plan_apply`: set repo permissions |
+   | Security | Manage | `permissions_plan_apply` and `access_plan_apply`: set repo, project, CI and release permissions |
    | Release | Read, write & execute | `release_plan_*`: create, update, sync, rollback release definitions |
 
 5. Click **Create** and **copy the token immediately**: Azure DevOps shows it only once.

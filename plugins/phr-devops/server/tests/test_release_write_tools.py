@@ -119,21 +119,24 @@ def test_plan_create_unset_inputs_are_none(srv, monkeypatch):
 
 def test_plan_sync_forwards_arguments(srv, monkeypatch):
     seen = {}
+    batch_id = "B20261207-093000-d4e5f6"
 
-    def fake(ado, settings, clients, all_clients, allow_stage_removal, allow_sync_loss=False):
-        seen.update(clients=clients, all_clients=all_clients, allow=allow_stage_removal, loss=allow_sync_loss)
-        return None, _result(steps=2)
+    def fake(ado, settings, clients, *, allow_stage_removal=False, allow_sync_loss=False):
+        seen.update(clients=clients, allow=allow_stage_removal, loss=allow_sync_loss)
+        return None, {"batch_id": batch_id, "count": 2, "confirm_format": "<batch id> <count>"}
     monkeypatch.setattr(release_plans, "plan_sync", fake)
     out = _data(_call(srv, "release_plan_sync", {"clients": ["ZZTEST", "PHR-RIL"],
                                                  "allow_stage_removal": True}))
-    assert seen == {"clients": ["ZZTEST", "PHR-RIL"], "all_clients": False, "allow": True, "loss": False}
-    assert len(out["steps"]) == 2
-
-    _call(srv, "release_plan_sync", {"all_clients": True})
-    assert seen == {"clients": None, "all_clients": True, "allow": False, "loss": False}
+    assert seen == {"clients": ["ZZTEST", "PHR-RIL"], "allow": True, "loss": False}
+    assert out["batch_id"] == batch_id and out["count"] == 2
+    assert batch_id in out["next"] and '"<batch id> <count>"' in out["next"]
+    assert f"{batch_id} 2" not in out["next"]   # the confirmation is never pre-filled for the model
 
     _call(srv, "release_plan_sync", {"clients": ["ZZTEST"], "allow_sync_loss": True})
     assert seen["loss"] is True
+
+    msg = _err(srv, "release_plan_sync", {"all_clients": True})   # gone: clients is required
+    assert "clients" in msg
 
 
 def test_plan_update_forwards_inputs(srv, monkeypatch):
@@ -168,7 +171,7 @@ def test_plan_tools_need_the_pat(monkeypatch):
         monkeypatch.setattr(release_plans, fn, lambda *a, **k: called.append(a))
     srv = server.build_server()
     assert PAT_MISSING_MESSAGE in _err(srv, "release_plan_create", {"client": "ZZTEST"})
-    assert PAT_MISSING_MESSAGE in _err(srv, "release_plan_sync", {"all_clients": True})
+    assert PAT_MISSING_MESSAGE in _err(srv, "release_plan_sync", {"clients": ["ZZTEST"]})
     assert called == []
 
 

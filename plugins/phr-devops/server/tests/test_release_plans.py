@@ -8,6 +8,8 @@ from phr_devops.core import backup
 from phr_devops.core.ado import AdoError, RevisionConflict
 from phr_devops.core.plans import PlanStore
 from phr_devops.core.settings import Settings
+from phr_devops.toolsets.batch import apply as bapply
+from phr_devops.toolsets.batch.batches import load_entry_plan
 from phr_devops.toolsets.release import plans
 
 FIXTURE = Path(__file__).parent / "fixtures" / "PHR-ABC.json"
@@ -165,6 +167,14 @@ def plan_file(settings, plan_id):
     return (settings.plans_dir / f"{plan_id}.json").read_text(encoding="utf-8")
 
 
+def sync(ado, settings, client="zztest", **kw):
+    """A one-client sync. ``plan_sync`` makes a batch (Phase 6); this returns the entry's
+    saved change plan (applied like any plan) and the batch entry (warnings, steps)."""
+    batch, _shown = plans.plan_sync(ado, settings, [client], **kw)
+    [entry] = batch.entries
+    return load_entry_plan(settings, entry), entry
+
+
 # ------------------------------------------------------------------ body_hash
 def test_body_hash_is_stable_and_ignores_secret_values():
     a = {"name": "PHR-X", "revision": 3, "variables": {"pw": {"value": "one", "isSecret": True},
@@ -256,38 +266,37 @@ def test_plan_create_rejects_unknown_input_keys(ado, settings):
 def test_sync_plan_apply_backup_before_put_and_rerun_unchanged(ado, settings):
     created(ado, settings)
     ado.add_template_task()
-    plan, res = plans.plan_sync(ado, settings, ["zztest"], False, False)
+    plan, entry = sync(ado, settings)
     [step] = plan.steps
     assert step.kind == "ensure_release_synced" and step.target == "PHR-ZZTEST"
     assert set(step.params) == {"client", "target", "org", "project", "release_template", "inputs", "allow_stage_removal",
                                 "release_template_revision", "target_revision", "body_hash", "changes"}
     assert step.params["changes"] == ["stage Deploy DB: task New template step added"]
-    assert res["steps"][0]["changes"] == step.params["changes"]
     assert step.params["release_template_revision"] == 141 and step.params["target_revision"] == 1
     assert "task New template step added" in step.summary and "1 change" in step.summary
-    assert plan.title == "Release sync: 1 client(s)"
+    assert plan.title == "Change client: PHR-ZZTEST" and entry.steps == 1
     assert not ado.puts
 
     ado.backup_dir = settings.backup_dir
-    out = plans.apply_plan_id(ado, settings, res["plan_id"])
+    out = plans.apply_plan_id(ado, settings, plan.id)
     assert out[0]["status"] == "changed", out
     assert ado.backups_at_put == [[Path(out[0]["result"]["backup"])]]   # backup existed at PUT time
     assert out[0]["result"]["revision"] == 2
 
-    again = plans.apply_plan_id(ado, settings, res["plan_id"])
+    again = plans.apply_plan_id(ado, settings, plan.id)
     assert [r["status"] for r in again] == ["unchanged"] and len(ado.puts) == 1
-    _p, res2 = plans.plan_sync(ado, settings, ["PHR-ZZTEST"], False, False)
-    assert res2["steps"] == [] and res2["unchanged"] == ["PHR-ZZTEST"]
+    plan2, entry2 = sync(ado, settings, "PHR-ZZTEST")
+    assert plan2.steps == [] and entry2.steps == 0 and entry2.summary == "unchanged"
 
 
 def test_sync_keeps_client_branch_and_ci_definition(ado, settings):
     created(ado, settings, trigger_branch="release/v2", ci_definition="ZZTEST-CI")
     ado.add_template_task()
-    plan, res = plans.plan_sync(ado, settings, ["zztest"], False, False)
+    plan, _entry = sync(ado, settings)
     assert plan.steps[0].params["inputs"] == {
         "client": "PHR-ZZTEST", "ci_definition": "ZZTEST-CI", "trigger_branch": "release/v2",
         "secrets": ["api_key", "dab_db_user_pw", "db_user_pw"]}
-    plans.apply_plan_id(ado, settings, res["plan_id"])
+    plans.apply_plan_id(ado, settings, plan.id)
     d = ado.find_release_definition("PHR-ZZTEST")
     prim = next(a for a in d["artifacts"] if a["isPrimary"])
     assert prim["definitionReference"]["definition"]["name"] == "ZZTEST-CI"
@@ -296,98 +305,102 @@ def test_sync_keeps_client_branch_and_ci_definition(ado, settings):
     assert all(d["variables"][k].get("isSecret") for k in ("api_key", "dab_db_user_pw", "db_user_pw"))
 
 
-def test_sync_write_guard_is_a_step_error(ado, settings, tmp_path):
-    plan, res = plans.plan_sync(ado, settings, ["abc"], False, False)
-    assert plan.steps == [] and "release template" in res["step_errors"]["PHR-ABC"][0]
+def test_sync_write_guard_refuses_the_batch(ado, settings, tmp_path):
+    with pytest.raises(ValueError, match="release template") as ei:
+        plans.plan_sync(ado, settings, ["abc"])
+    assert "PHR-ABC" in str(ei.value) and "no batch was saved" in str(ei.value)
+    assert not settings.batches_dir.exists() and not settings.plans_dir.exists()
 
 
-def test_sync_missing_client_is_a_step_error(ado, settings):
-    plan, res = plans.plan_sync(ado, settings, ["zztest"], False, False)
-    assert plan.steps == [] and "does not exist" in res["step_errors"]["PHR-ZZTEST"][0]
+def test_sync_missing_client_refuses_the_batch(ado, settings):
+    with pytest.raises(ValueError, match="PHR-ZZTEST has no release definition"):
+        plans.plan_sync(ado, settings, ["zztest"])
 
 
 def test_sync_refuses_a_non_canonical_name(ado, settings):
     d = created(ado, settings)
     ado.defs["PHR-ZzTest"] = ado.defs.pop("PHR-ZZTEST")
     ado.defs["PHR-ZzTest"]["name"] = "PHR-ZzTest"
-    plan, res = plans.plan_sync(ado, settings, None, True, False)
-    assert plan.steps == [] and "rename" in res["step_errors"]["PHR-ZzTest"][0]
-    assert d["id"] == ado.defs["PHR-ZzTest"]["id"]
+    with pytest.raises(ValueError, match="rename"):
+        plans.plan_sync(ado, settings, ["zztest"])
+    assert d["id"] == ado.defs["PHR-ZzTest"]["id"] and not ado.puts
 
 
-def test_sync_needs_clients_or_all_clients(ado, settings):
+def test_sync_needs_a_list_of_clients(ado, settings):
     with pytest.raises(ValueError):
-        plans.plan_sync(ado, settings, None, False, False)
+        plans.plan_sync(ado, settings, None)
     with pytest.raises(ValueError):
-        plans.plan_sync(ado, settings, ["zztest"], True, False)
+        plans.plan_sync(ado, settings, [])
+    with pytest.raises(TypeError):                           # all_clients is gone: batch_plan_sync_all
+        plans.plan_sync(ado, settings, ["zztest"], all_clients=True)
 
 
-def test_all_clients_excludes_the_template_and_non_phr(ado, tmp_path):
+def test_sync_all_excludes_the_template_and_non_phr(ado, tmp_path):
+    from phr_devops.toolsets.batch.batches import BatchStore, plan_batch_sync_all
     s = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h")
     created(ado, s)
     created(ado, s, "zzb")
     ado.defs["Other-Pipeline"] = {"id": 5, "name": "Other-Pipeline", "revision": 1}
     ado.add_template_task()
-    plan, res = plans.plan_sync(ado, s, None, True, False)
-    assert sorted(st.target for st in plan.steps) == ["PHR-ZZB", "PHR-ZZTEST"]
-    assert "PHR-ABC" not in res["step_errors"] and "Other-Pipeline" not in res["step_errors"]
-    assert [st.id for st in plan.steps] == ["1", "2"]
-    assert res["title"] == "Release sync: 2 client(s)"
+    out = plan_batch_sync_all(ado, s)
+    assert out["refused"] == {} and out["clients"] == 2
+    [b] = out["batches"]
+    batch = BatchStore(s.batches_dir).load(b["batch_id"])
+    assert [e.client for e in batch.entries] == ["PHR-ZZB", "PHR-ZZTEST"] and batch.count == 2
+    assert b["clients_first_last"] == ["PHR-ZZB", "PHR-ZZTEST"]
 
 
-def test_bulk_sync_continue_on_error(ado, tmp_path):
+def test_bulk_sync_one_client_failing_does_not_stop_the_other(ado, tmp_path):
     s = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h")
     created(ado, s, "zzb")
     created(ado, s)
     ado.add_template_task()
-    plan, res = plans.plan_sync(ado, s, ["zzb", "zztest"], False, False)
-    assert [st.target for st in plan.steps] == ["PHR-ZZB", "PHR-ZZTEST"]
+    batch, _shown = plans.plan_sync(ado, s, ["zzb", "zztest"])
+    assert [e.client for e in batch.entries] == ["PHR-ZZB", "PHR-ZZTEST"] and batch.count == 2
     ado.bump("PHR-ZZB")                                     # first client goes stale
 
-    out = plans.apply_plan_id(ado, s, res["plan_id"])
-    assert [r["status"] for r in out] == ["failed", "skipped"] and not ado.puts
-
-    out = plans.apply_plan_id(ado, s, res["plan_id"], continue_on_error=True)
-    assert [r["status"] for r in out] == ["failed", "changed"]
+    out = bapply.apply_batch(s, batch.id, f"{batch.id} 2", ado_factory=lambda: ado, workers=1)
+    assert {c["client"]: c["status"] for c in out["clients"]} == {"PHR-ZZB": "failed", "PHR-ZZTEST": "done"}
     assert [p["name"] for p in ado.puts] == ["PHR-ZZTEST"]
 
 
-def test_bulk_sync_refuses_a_client_that_would_lose_a_secret_but_plans_the_rest(ado, tmp_path):
+def test_bulk_sync_refuses_a_batch_with_a_client_that_would_lose_a_secret(ado, tmp_path):
     s = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h")
     created(ado, s, "zzb")
     created(ado, s)
     ado.add_template_task()
     _with_stage_secret(ado)                                  # PHR-ZZTEST has a stage secret the template lacks
     ado.defs["PHR-ZZB"]["variableGroups"] = [9]              # PHR-ZZB has a release variable group
-    plan, res = plans.plan_sync(ado, s, ["zzb", "zztest"], False, False)
-    assert plan.steps == []
-    assert "allow_sync_loss" in res["step_errors"]["PHR-ZZTEST"][0] and "stage_pw" in res["step_errors"]["PHR-ZZTEST"][0]
-    assert "allow_sync_loss" in res["step_errors"]["PHR-ZZB"][0] and "release variable group 9" in res["step_errors"]["PHR-ZZB"][0]
-    assert SECRET_VALUE not in json.dumps(res)
+    with pytest.raises(ValueError) as ei:
+        plans.plan_sync(ado, s, ["zzb", "zztest"])
+    msg = str(ei.value)
+    assert "PHR-ZZTEST" in msg and "stage_pw" in msg and "allow_sync_loss" in msg
+    assert "PHR-ZZB" in msg and "release variable group 9" in msg
+    assert SECRET_VALUE not in msg and not s.batches_dir.exists()
 
-    plan, res = plans.plan_sync(ado, s, ["zzb", "zztest"], False, False, allow_sync_loss=True)
-    assert sorted(st.target for st in plan.steps) == ["PHR-ZZB", "PHR-ZZTEST"] and res["step_errors"] == {}
-    assert any("secret variable 'stage_pw'" in w for w in res["warnings"]["PHR-ZZTEST"])
-    assert any("variable group 9" in w for w in res["warnings"]["PHR-ZZB"])
-    assert SECRET_VALUE not in json.dumps(res)
+    batch, shown = plans.plan_sync(ado, s, ["zzb", "zztest"], allow_sync_loss=True)
+    assert [e.client for e in batch.entries] == ["PHR-ZZB", "PHR-ZZTEST"] and batch.count == 2
+    assert any("secret variable 'stage_pw'" in w for w in shown["warnings"]["PHR-ZZTEST"])
+    assert any("variable group 9" in w for w in shown["warnings"]["PHR-ZZB"])
+    assert SECRET_VALUE not in json.dumps(shown)
 
 
 def test_bulk_sync_only_warns_about_plain_losses(ado, tmp_path):
     s = Settings(org="o", project="p", release_template="PHR-ABC", repo_template="PHR-ABC", home=tmp_path / "h")
     created(ado, s)
     ado.defs["PHR-ZZTEST"]["environments"][0]["variables"] = {"site_port": {"value": "8443"}}
-    plan, res = plans.plan_sync(ado, s, ["zztest"], False, False)
-    assert len(plan.steps) == 1 and res["step_errors"] == {}
-    assert any("'site_port'" in w for w in res["warnings"]["PHR-ZZTEST"])
+    plan, entry = sync(ado, s)
+    assert len(plan.steps) == 1
+    assert any("'site_port'" in w for w in entry.warnings)
 
 
 # ------------------------------------------------------------- stale guard
 def test_stale_target_revision_fails_without_put(ado, settings):
     created(ado, settings)
     ado.add_template_task()
-    _plan, res = plans.plan_sync(ado, settings, ["zztest"], False, False)
+    plan, entry = sync(ado, settings)
     ado.bump("PHR-ZZTEST")
-    out = plans.apply_plan_id(ado, settings, res["plan_id"])
+    out = plans.apply_plan_id(ado, settings, plan.id)
     assert out[0]["status"] == "failed"
     assert "PHR-ZZTEST changed since the plan was made; create a new plan" in out[0]["detail"]
     assert not ado.puts and not list(settings.backup_dir.glob("*/*.json"))
@@ -396,9 +409,9 @@ def test_stale_target_revision_fails_without_put(ado, settings):
 def test_stale_template_revision_fails_without_put(ado, settings):
     created(ado, settings)
     ado.add_template_task()
-    _plan, res = plans.plan_sync(ado, settings, ["zztest"], False, False)
+    plan, entry = sync(ado, settings)
     ado.bump("PHR-ABC")
-    out = plans.apply_plan_id(ado, settings, res["plan_id"])
+    out = plans.apply_plan_id(ado, settings, plan.id)
     assert out[0]["status"] == "failed" and "template revision" in out[0]["detail"]
     assert not ado.puts
 
@@ -414,13 +427,13 @@ def test_stale_create_fails_when_template_changes(ado, settings):
 def test_stale_body_hash_fails_without_put(ado, settings, monkeypatch):
     created(ado, settings)
     ado.add_template_task()
-    _plan, res = plans.plan_sync(ado, settings, ["zztest"], False, False)
+    plan, entry = sync(ado, settings)
     monkeypatch.setattr(ado, "get_deployment_group", lambda name: {"id": 999})
     store = PlanStore(settings.plans_dir)
-    p = store.load(res["plan_id"])
+    p = store.load(plan.id)
     p.steps[0].params["inputs"]["deployment_group"] = "other"   # resolves differently at apply
     (settings.plans_dir / f"{p.id}.json").write_text(json.dumps(p.to_dict()), encoding="utf-8")
-    out = plans.apply_plan_id(ado, settings, res["plan_id"])
+    out = plans.apply_plan_id(ado, settings, plan.id)
     assert out[0]["status"] == "failed" and "rendered definition" in out[0]["detail"]
     assert not ado.puts
 
@@ -428,12 +441,12 @@ def test_stale_body_hash_fails_without_put(ado, settings, monkeypatch):
 def test_revision_conflict_on_put_fails_the_step(ado, settings, monkeypatch):
     created(ado, settings)
     ado.add_template_task()
-    _plan, res = plans.plan_sync(ado, settings, ["zztest"], False, False)
+    plan, entry = sync(ado, settings)
 
     def conflict(body):
         raise RevisionConflict(409, "conflict")
     monkeypatch.setattr(ado, "update_release_definition", conflict)
-    out = plans.apply_plan_id(ado, settings, res["plan_id"])
+    out = plans.apply_plan_id(ado, settings, plan.id)
     assert out[0]["status"] == "failed" and "RevisionConflict" in out[0]["detail"]
 
 
@@ -451,11 +464,11 @@ def test_write_guard_rechecked_at_apply(ado, tmp_path):
 def test_tampered_plan_target_is_refused(ado, settings):
     created(ado, settings)
     ado.add_template_task()
-    _plan, res = plans.plan_sync(ado, settings, ["zztest"], False, False)
-    p = PlanStore(settings.plans_dir).load(res["plan_id"])
+    plan, entry = sync(ado, settings)
+    p = PlanStore(settings.plans_dir).load(plan.id)
     p.steps[0].params["inputs"]["client"] = "PHR-ABC"
     (settings.plans_dir / f"{p.id}.json").write_text(json.dumps(p.to_dict()), encoding="utf-8")
-    out = plans.apply_plan_id(ado, settings, res["plan_id"])
+    out = plans.apply_plan_id(ado, settings, plan.id)
     assert out[0]["status"] == "failed" and not ado.puts
 
 
@@ -489,8 +502,8 @@ def test_update_missing_client_raises(ado, settings):
 def _synced(ado, settings):
     created(ado, settings)
     ado.add_template_task()
-    _p, res = plans.plan_sync(ado, settings, ["zztest"], False, False)
-    plans.apply_plan_id(ado, settings, res["plan_id"])
+    plan, entry = sync(ado, settings)
+    plans.apply_plan_id(ado, settings, plan.id)
 
 
 def test_rollback_newest_backup_apply_and_rerun(ado, settings):
@@ -538,13 +551,15 @@ def test_no_secret_value_in_plan_results_or_audit(ado, settings):
     created(ado, settings)
     d = ado.defs["PHR-ZZTEST"]
     d["variables"]["db_user_pw"]["value"] = SECRET_VALUE           # a fake server leaking a secret
-    plan, res = plans.plan_sync(ado, settings, ["zztest"], False, False)
+    batch, shown = plans.plan_sync(ado, settings, ["zztest"])
+    plan = load_entry_plan(settings, batch.entries[0])
     assert plan.steps
     plan_u, res_u = plans.plan_update(ado, settings, {"client": "zztest", "variables": {"port": 4011}})
-    for pid, r in ((res["plan_id"], res), (res_u["plan_id"], res_u)):
+    for pid, r in ((plan.id, shown), (res_u["plan_id"], res_u)):
         assert SECRET_VALUE not in plan_file(settings, pid)
         assert SECRET_VALUE not in json.dumps(r)
-    out = plans.apply_plan_id(ado, settings, res["plan_id"])
+    assert SECRET_VALUE not in (settings.batches_dir / f"{batch.id}.json").read_text(encoding="utf-8")
+    out = plans.apply_plan_id(ado, settings, plan.id)
     assert out[0]["status"] == "changed"
     assert SECRET_VALUE not in json.dumps(out)
     for f in settings.audit_dir.glob("*.jsonl"):
@@ -594,8 +609,8 @@ def test_sync_and_rollback_put_the_right_id(ado, tmp_path):
     zz = created(ado, s)
     assert zz["id"] != ado.defs["PHR-ZZB"]["id"]
     ado.add_template_task()
-    _p, res = plans.plan_sync(ado, s, ["zztest"], False, False)
-    plans.apply_plan_id(ado, s, res["plan_id"])
+    plan, entry = sync(ado, s)
+    plans.apply_plan_id(ado, s, plan.id)
     assert ado.puts[-1]["id"] == zz["id"] and ado.defs["PHR-ZZTEST"]["id"] == zz["id"]
     _p, res = plans.plan_rollback(ado, s, "zztest", None)
     out = plans.apply_plan_id(ado, s, res["plan_id"])
@@ -611,10 +626,10 @@ def _plan_of_kind(ado, settings, kind):
     if kind == "update":
         return plans.plan_update(ado, settings, {"client": "zztest", "variables": {"port": 4099}})[1]
     ado.add_template_task()
-    _p, res = plans.plan_sync(ado, settings, ["zztest"], False, False)
+    plan, _entry = sync(ado, settings)
     if kind == "sync":
-        return res
-    plans.apply_plan_id(ado, settings, res["plan_id"])
+        return {"plan_id": plan.id}
+    plans.apply_plan_id(ado, settings, plan.id)
     return plans.plan_rollback(ado, settings, "zztest", None)[1]
 
 
@@ -719,20 +734,20 @@ def test_missing_client_input_is_a_value_error(ado, settings, bad):
         plans.plan_update(ado, settings, bad)
 
 
-def test_sync_without_ci_name_is_a_step_error(ado, settings):
+def test_sync_without_ci_name_refuses_the_batch(ado, settings):
     created(ado, settings)
     prim = next(a for a in ado.defs["PHR-ZZTEST"]["artifacts"] if a["isPrimary"])
     prim["definitionReference"]["definition"]["name"] = None
-    plan, res = plans.plan_sync(ado, settings, ["zztest"], False, False)
-    assert plan.steps == [] and "CI build definition" in res["step_errors"]["PHR-ZZTEST"][0]
+    with pytest.raises(ValueError, match="PHR-ZZTEST: .*CI build definition"):
+        plans.plan_sync(ado, settings, ["zztest"])
 
 
 def test_sync_warns_without_own_trigger_and_not_about_existing_secrets(ado, settings):
     created(ado, settings)
     ado.defs["PHR-ZZTEST"]["triggers"] = []
     ado.add_template_task()
-    _plan, res = plans.plan_sync(ado, settings, ["zztest"], False, False)
-    w = res["warnings"]["PHR-ZZTEST"]
+    _plan, entry = sync(ado, settings)
+    w = entry.warnings
     assert any("no trigger branch of its own" in x for x in w)
     assert not any("will be converted to a SECRET" in x for x in w)
 
@@ -835,18 +850,18 @@ def test_sync_summary_names_stage_settings_that_change(ado, settings):
                        "stage_pw": {"value": SECRET_VALUE, "isSecret": True}}
     db.setdefault("environmentOptions", {})["badgeEnabled"] = True
     live["variableGroups"] = [55]
-    _p, res = plans.plan_sync(ado, settings, ["zztest"], False, False, allow_sync_loss=True)
-    [step] = res["steps"]
-    changes = step["changes"]
+    plan, entry = sync(ado, settings, allow_sync_loss=True)
+    [step] = plan.steps
+    changes = step.params["changes"]
     assert "stage Deploy DB: variable site_port removed" in changes
     assert "stage Deploy DB: variable stage_pw removed" in changes
     assert "stage Deploy DB: environmentOptions.badgeEnabled changed" in changes
     assert "variableGroups [55] -> []" in changes
     assert not any("settings changed" in c for c in changes)
     from phr_devops.toolsets.core_tools.tools import _show_plan
-    shown = _show_plan(settings, res["plan_id"])
+    shown = _show_plan(settings, plan.id)
     assert shown["steps"][0]["params"]["changes"] == changes
-    text = json.dumps(res) + plan_file(settings, res["plan_id"]) + json.dumps(shown)
+    text = json.dumps(entry.__dict__) + plan_file(settings, plan.id) + json.dumps(shown)
     assert "8443" not in text and SECRET_VALUE not in text
 
 

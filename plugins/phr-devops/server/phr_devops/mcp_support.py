@@ -26,7 +26,7 @@ from .core.settings import PAT_ENV, ConfigError, Settings
 
 __all__ = ["MCPServer", "ToolError", "ToolAnnotations", "READ_ONLY", "WRITE", "PAT_MISSING_MESSAGE", "configure_logging",
            "get_settings", "get_ado", "run_tool", "NEXT_STEP", "NO_STEPS", "PENDING_NOTE",
-           "MAX_LIST_ITEMS", "cap_lists", "with_next"]
+           "MAX_LIST_ITEMS", "cap_lists", "with_next", "BATCH_NEXT_STEP", "NO_BATCH_STEPS", "with_batch_next"]
 
 PAT_MISSING_MESSAGE = "Azure DevOps PAT not configured. Run /phr-devops:setup."
 MAX_ERROR_CHARS = 500
@@ -95,6 +95,23 @@ def with_next(result: Dict[str, Any]) -> Dict[str, Any]:
         text += " " + PENDING_NOTE.format(ids=", ".join(pending))
     out["next"] = text
     return out
+
+BATCH_NEXT_STEP = ("Show this batch to the user: the grouped changes, the client lines, the warnings and the "
+                   "notes (review_file holds the whole review). It changes nothing until the user approves it. "
+                   "It changes {count} client(s). To approve, the user types the batch id and the number of "
+                   'clients, as "<batch id> <count>" (batch id {batch_id}); ask the user to type it, then call '
+                   "apply(batch_id, confirm) with exactly what the user typed. Never fill in confirm yourself.")
+NO_BATCH_STEPS = "Nothing to change: no client in this batch has steps, so there is nothing to apply."
+
+
+def with_batch_next(result: Dict[str, Any]) -> Dict[str, Any]:
+    """Add ``next`` to a batch review (``batch_show``): the approval reminder, or that there
+    is nothing to apply. The confirmation is never filled in."""
+    out = dict(result)
+    count = out.get("count") or 0
+    out["next"] = BATCH_NEXT_STEP.format(count=count, batch_id=out.get("batch_id")) if count else NO_BATCH_STEPS
+    return out
+
 
 # Every Phase 1 tool only reads (readOnlyHint) from Azure DevOps, an external system
 # (openWorldHint). Pass as @mcp.tool(annotations=READ_ONLY).

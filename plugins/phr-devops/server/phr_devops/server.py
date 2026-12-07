@@ -37,7 +37,10 @@ INSTRUCTIONS = (
     "Plan tools: release_plan_create, release_plan_sync, release_plan_update, "
     "release_plan_rollback, repo_plan_create, group_plan_create, permissions_plan_apply, "
     "ci_plan_create, policy_plan_apply and access_plan_apply. Every plan tool is safe: it only reads and saves a "
-    "plan. To onboard or change ONE client, prefer client_plan_onboard (a new client, everything in one plan) "
+    "plan. release_plan_sync with a list of clients returns a batch. Batch tools, all safe (they only read and "
+    "save): batch_sheet_template (writes a blank local .xlsx), batch_plan_from_sheet, batch_show, "
+    "batch_plan_replace, batch_plan_sync_all (every client, one batch per chunk) and batch_plan_rollback. "
+    "Show each batch to the user and ask them to type \"<batch id> <count>\". To onboard or change ONE client, prefer client_plan_onboard (a new client, everything in one plan) "
     "or client_plan_change (an existing client's release); both are safe plan tools. The step-by-step way: "
     "plan and apply in this order, one plan at a time: "
     "repo_plan_create -> group_plan_create -> permissions_plan_apply -> ci_plan_create -> "
@@ -64,6 +67,7 @@ TOOLSET_MODULES: List[str] = [
     "phr_devops.toolsets.security.tools",
     "phr_devops.toolsets.onboarding.tools",
     "phr_devops.toolsets.clients.tools",
+    "phr_devops.toolsets.batch.tools",
 ]
 
 

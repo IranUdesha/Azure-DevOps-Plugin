@@ -3,9 +3,13 @@
 ``plan_batch_from_sheet`` checks the sheet, plans EVERY client without saving, and only when
 all succeed saves each plan and then the batch record, so an error saves nothing.
 ``batch_show`` is the review view; ``plan_batch_replace`` re-plans one client into a NEW batch
-that supersedes the old one (the old record is never touched). Nothing here writes to Azure
-DevOps; ``apply`` does that, after the user types ``"<batch id> <count>"``. Records hold
-secret NAMES only, never values (the sheet has none).
+that supersedes the old one (the old record is never touched). ``plan_batch_sync`` makes a
+batch of release syncs for a list of clients, ``plan_batch_sync_all`` one batch per chunk of
+every client (an optional small first chunk), and ``plan_batch_rollback`` a batch restoring
+the release definitions a batch changed, from the backups its applies wrote. Each plans every
+client first and saves nothing unless all of them plan. Nothing here writes to Azure DevOps;
+``apply`` does that, after the user types ``"<batch id> <count>"``. Records hold secret NAMES
+only, never values (the sheet has none).
 """
 from __future__ import annotations
 
@@ -18,22 +22,30 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+from ...core.ado import AdoError
 from ...core.naming import client_name
 from ...core.plans import PLAN_ID_RE, Plan, PlanStore, StepSet, new_plan_id
 from ...core.redact import scrub
 from ...core.settings import Settings
 from ..clients.plans import build_client_plan, collect_client_change, collect_client_onboard
+from ..release.plans import CLIENT_RE, _load_release_template, collect_release_rollback
 from .sheet import ClientRow, SheetError, check_sheet_live, read_sheet
 
 __all__ = ["BATCH_ID_RE", "CONFIRM_FORMAT", "BatchEntry", "Batch", "BatchStore", "SheetError",
-           "load_entry_plan", "plan_batch_from_sheet", "batch_show", "plan_batch_replace"]
+           "load_entry_plan", "plan_batch_from_sheet", "batch_show", "plan_batch_replace",
+           "plan_batch_sync", "plan_batch_sync_all", "plan_batch_rollback"]
 
 BATCH_ID_RE = re.compile(r"B\d{8}-\d{6}-[0-9a-f]{6}")   # always used with fullmatch
 CONFIRM_FORMAT = "<batch id> <count>"   # a format hint, never filled in: the user types the real text
 MAX_ERRORS = 200
 MAX_GROUPS = 50
 MAX_CLIENT_LINES = 100
+MAX_NAMED = 20
 _FLAGS = ("action", "sync", "allow_stage_removal", "allow_sync_loss")
+# ``core.backup.save`` names a backup ``<local time>_rev<revision>.json``.
+_BACKUP_NAME = re.compile(r"(\d{8}-\d{6})_rev(\d+)\.json")
+SECRETS_NOT_RESTORED = ("Secret values are not restored: backups hold none. Secret values lost by a sync "
+                        "must be set again in Azure DevOps.")
 
 
 @dataclass
@@ -142,22 +154,47 @@ def _row_inputs(row: ClientRow) -> Dict[str, Any]:
 
 
 def _collect(ado: Any, settings: Settings, stored: Mapping[str, Any]) -> Tuple[Plan, List[StepSet]]:
-    """Plan one client from stored inputs, saving nothing. ValueError names the client."""
+    """Plan one client from stored inputs, saving nothing. ValueError names the client.
+    ``action`` is ``onboard``, ``change`` (``sync`` and the allow flags) or ``rollback``
+    (``backup_file``, the exact backup to restore)."""
     inputs = {k: v for k, v in stored.items() if k not in _FLAGS}
     name = client_name(inputs["client"])
+    action = stored.get("action")
     try:
-        if stored["action"] == "onboard":
+        if action == "onboard":
             parts = collect_client_onboard(ado, settings, inputs)
             title = f"Onboard client: {name}"
-        else:
+        elif action == "change":
             parts = collect_client_change(ado, settings, inputs, sync=stored["sync"],
                                           allow_stage_removal=stored["allow_stage_removal"],
                                           allow_sync_loss=stored["allow_sync_loss"])
             title = f"Change client: {name}"
+        elif action == "rollback":
+            if not inputs.get("backup_file"):   # never "the newest": the batch names its backup
+                raise ValueError("a rollback entry needs its backup file")
+            parts = [collect_release_rollback(ado, settings, name, inputs["backup_file"])]
+            title = f"Roll back client: {name}"
+        else:
+            raise ValueError(f"unknown action {action!r}")
     except ValueError as e:
         raise ValueError(f"{name}: {scrub(str(e))}") from None
     plan, _ = build_client_plan(title, name, parts)
     return plan, parts
+
+
+def _collect_each(ado: Any, settings: Settings,
+                  stored_list: List[Mapping[str, Any]]) -> Tuple[List[Tuple[Plan, Mapping[str, Any]]],
+                                                                 Dict[str, List[str]]]:
+    """Plan every client, saving nothing: ``(planned, refused)``, refused = {client: [reason]}
+    (scrubbed). An Azure DevOps error refuses only that client."""
+    planned: List[Tuple[Plan, Mapping[str, Any]]] = []
+    refused: Dict[str, List[str]] = {}
+    for stored in stored_list:
+        try:
+            planned.append((_collect(ado, settings, stored)[0], stored))
+        except (ValueError, AdoError) as e:
+            refused[client_name(stored["client"])] = [scrub(str(e))]
+    return planned, refused
 
 
 def _save_entry(settings: Settings, plan: Plan, stored: Mapping[str, Any]) -> BatchEntry:
@@ -190,6 +227,32 @@ def _refuse(errors: List[SheetError]) -> ValueError:
     return ValueError("The sheet has errors; no batch was saved:\n" + "\n".join(lines))
 
 
+def _refuse_clients(refused: Mapping[str, List[str]]) -> ValueError:
+    items = list(refused.items())
+    lines = [r if r.startswith(f"{c}:") else f"{c}: {r}" for c, rs in items[:MAX_ERRORS] for r in rs]
+    if len(items) > MAX_ERRORS:
+        lines.append(f"... and {len(items) - MAX_ERRORS} more")
+    return ValueError(f"{len(items)} client(s) cannot be planned; no batch was saved:\n" + "\n".join(lines))
+
+
+def _save_batch(settings: Settings, planned: List[Tuple[Plan, Mapping[str, Any]]], source_name: str,
+                source_sha256: str, notes: List[str]) -> Batch:
+    """Save every plan, then the batch record (only called once every client has planned)."""
+    entries = [_save_entry(settings, plan, stored) for plan, stored in planned]
+    batch = _new_batch(settings, source_name, source_sha256, entries, notes)
+    BatchStore(settings.batches_dir).save(batch)
+    return batch
+
+
+def _sha256_of(data: Any) -> str:
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def _named(names: List[str]) -> str:
+    text = ", ".join(names[:MAX_NAMED])
+    return text + (f" and {len(names) - MAX_NAMED} more" if len(names) > MAX_NAMED else "")
+
+
 def plan_batch_from_sheet(ado: Any, settings: Settings, path: Any) -> Tuple[Batch, Dict[str, Any]]:
     """Check the sheet, plan every client, then save the plans and the batch record. Any
     error (sheet, live check, or one client's plan) refuses the whole batch and saves nothing."""
@@ -213,7 +276,9 @@ def plan_batch_from_sheet(ado: Any, settings: Settings, path: Any) -> Tuple[Batc
 
 def plan_batch_replace(ado: Any, settings: Settings, batch_id: str, client: str) -> Tuple[Batch, Dict[str, Any]]:
     """Re-plan one client from its stored inputs and save a NEW batch that supersedes
-    ``batch_id`` (every other entry copied unchanged). The old record is not touched."""
+    ``batch_id`` (every other entry copied unchanged). The old record is not touched. A
+    rollback entry is re-planned from the same backup file (re-checked to be in the
+    client's backup folder)."""
     store = BatchStore(settings.batches_dir)
     old = store.load(batch_id)
     name = client_name(client)
@@ -227,6 +292,176 @@ def plan_batch_replace(ado: Any, settings: Settings, batch_id: str, client: str)
     notes = list(old.notes) + [f"Replaces {name} from batch {batch_id}."]
     batch = _new_batch(settings, old.source_name, old.source_sha256, entries, notes, supersedes=batch_id)
     store.save(batch)
+    return batch, batch_show(settings, batch.id)
+
+
+# ------------------------------------------------------------------ release sync
+def _sync_stored(name: str, allow_stage_removal: bool, allow_sync_loss: bool) -> Dict[str, Any]:
+    """A sync entry's inputs: a change of the client's release, sync only, no values."""
+    return {"client": name, "action": "change", "sync": True,
+            "allow_stage_removal": bool(allow_stage_removal), "allow_sync_loss": bool(allow_sync_loss)}
+
+
+def plan_batch_sync(ado: Any, settings: Settings, clients: List[str], *, allow_stage_removal: bool = False,
+                    allow_sync_loss: bool = False) -> Tuple[Batch, Dict[str, Any]]:
+    """One release-sync change plan per client (canonical names, duplicates dropped), saved
+    as one batch. Every refused client is reported and refuses the batch: nothing is saved."""
+    if isinstance(clients, str) or not isinstance(clients, (list, tuple)) or not clients:
+        raise ValueError("give a list of clients (codes like RIL or names like PHR-RIL)")
+    names = list(dict.fromkeys(client_name(c) for c in clients))
+    if len(names) > settings.batch_max:
+        raise ValueError(f"{len(names)} clients given; a batch holds at most {settings.batch_max} "
+                         "(PHR_BATCH_MAX). Use batch_plan_sync_all for every client")
+    _load_release_template(ado, settings)   # fail fast: nothing can sync without it
+    stored = [_sync_stored(n, allow_stage_removal, allow_sync_loss) for n in names]
+    planned, refused = _collect_each(ado, settings, stored)
+    if refused:
+        raise _refuse_clients(refused)
+    batch = _save_batch(settings, planned, f"release sync: {len(names)} client(s)", _sha256_of(stored), [])
+    return batch, batch_show(settings, batch.id)
+
+
+def plan_batch_sync_all(ado: Any, settings: Settings, *, first_batch_size: int = 0,
+                        allow_stage_removal: bool = False, allow_sync_loss: bool = False) -> Dict[str, Any]:
+    """Sync the release template onto EVERY client: each ``PHR-*`` release definition except
+    the templates, in name order, split into batches of ``first_batch_size`` (if over 0, a
+    small first look) and then of ``settings.batch_max``. Each batch is planned and saved on
+    its own, all or nothing: a batch holding a refused client is not saved, and all its
+    clients are listed under ``refused`` (the refused ones with their reasons). Returns
+    ``{batches: [{batch_id, count, clients_first_last}], refused: {client: [reasons]}, ...}``."""
+    if not isinstance(first_batch_size, int) or isinstance(first_batch_size, bool) or first_batch_size < 0:
+        raise ValueError(f"first_batch_size must be a whole number, 0 or more, not {first_batch_size!r}")
+    if first_batch_size > settings.batch_max:
+        raise ValueError(f"first_batch_size {first_batch_size} is over PHR_BATCH_MAX ({settings.batch_max}), "
+                         "the most clients one batch may hold")
+    _load_release_template(ado, settings)
+    names = sorted({d["name"] for d in ado.list_release_definitions()
+                    if CLIENT_RE.match(d.get("name") or "") and not settings.is_template(d["name"])})
+    if not names:
+        raise ValueError("no client release definitions (PHR-*) found; nothing to sync")
+    first = min(first_batch_size, len(names))
+    chunks = ([names[:first]] if first else []) + [names[i:i + settings.batch_max]
+                                                    for i in range(first, len(names), settings.batch_max)]
+    saved: List[Dict[str, Any]] = []
+    refused: Dict[str, List[str]] = {}
+    for n, chunk in enumerate(chunks, 1):
+        stored: List[Dict[str, Any]] = []
+        bad: Dict[str, List[str]] = {}
+        for raw in chunk:
+            try:
+                stored.append(_sync_stored(client_name(raw), allow_stage_removal, allow_sync_loss))
+            except ValueError as e:
+                bad[raw] = [scrub(str(e))]
+        planned, more = _collect_each(ado, settings, stored)
+        bad.update(more)
+        if bad:
+            why = f"not saved: its batch also holds {_named(sorted(bad))}, which cannot be planned"
+            for s in stored:
+                refused[s["client"]] = bad.get(s["client"]) or [why]
+            refused.update(bad)
+            continue
+        batch = _save_batch(settings, planned, f"release sync-all: batch {n} of {len(chunks)}",
+                            _sha256_of(stored), [])
+        saved.append({"batch_id": batch.id, "count": batch.count,
+                      "clients_first_last": [batch.entries[0].client, batch.entries[-1].client]})
+    return {"batches": saved, "refused": refused, "clients": len(names), "confirm_format": CONFIRM_FORMAT}
+
+
+# ------------------------------------------------------------------ rollback
+def _chain(store: BatchStore, batch_id: str) -> List[Batch]:
+    """The batch and every batch it superseded, newest first (a looping record stops)."""
+    chain: List[Batch] = []
+    seen = set()
+    current: Optional[str] = batch_id
+    while current and current not in seen:
+        seen.add(current)
+        batch = store.load(current)
+        chain.append(batch)
+        current = batch.supersedes
+    return chain
+
+
+def _checked_backup(settings: Settings, client: str, raw: Any) -> Tuple[Path, Tuple[str, int]]:
+    """A backup path from a result file, accepted only as a file directly in
+    ``backup_dir/<client>/`` with a ``core.backup`` name; its (time, revision) sort key."""
+    folder = (Path(settings.backup_dir) / client).resolve()
+    p = Path(str(raw))
+    if not p.is_absolute():
+        raise ValueError(f"a backup path that is not absolute ({scrub(p.name, cap=80)})")
+    p = p.resolve()
+    if p.parent != folder:
+        raise ValueError(f"a backup path outside {folder} ({scrub(p.name, cap=80)})")
+    m = _BACKUP_NAME.fullmatch(p.name)
+    if m is None:
+        raise ValueError(f"{scrub(p.name, cap=80)} is not a backup file name")
+    if not p.is_file():
+        raise ValueError(f"backup file {p.name} not found")
+    return p, (m.group(1), int(m.group(2)))
+
+
+def _read_results(settings: Settings, chain: List[Batch]):
+    """Every client's backups from the result files of the chain's batches, plus each
+    client's statuses. Clients a result file names must be entries of its batch."""
+    found: Dict[str, List[Tuple[Tuple[str, int], int, Path]]] = {}
+    statuses: Dict[str, set] = {}
+    refused: Dict[str, List[str]] = {}
+    order = 0
+    for batch in chain:
+        members = {e.client for e in batch.entries}
+        for path in sorted(settings.batches_dir.glob(f"{batch.id}-result-*.json")):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                rows = data["clients"]
+                if not isinstance(rows, list):
+                    raise TypeError
+            except (OSError, ValueError, KeyError, TypeError):
+                raise ValueError(f"result file {path.name} cannot be read; no batch was saved") from None
+            for row in rows:
+                client = row.get("client") if isinstance(row, dict) else None
+                if not isinstance(client, str) or client not in members:
+                    who = scrub(str(client), cap=80)
+                    refused.setdefault(who, []).append(f"{path.name} names {who}, which is not in batch {batch.id}")
+                    continue
+                statuses.setdefault(client, set()).add(str(row.get("status")))
+                for raw in row.get("backups") or []:
+                    try:
+                        p, key = _checked_backup(settings, client, raw)
+                    except ValueError as e:
+                        refused.setdefault(client, []).append(f"{path.name}: {e}")
+                        continue
+                    order += 1
+                    found.setdefault(client, []).append((key, order, p))
+    return found, statuses, refused
+
+
+def plan_batch_rollback(ado: Any, settings: Settings, batch_id: str) -> Tuple[Batch, Dict[str, Any]]:
+    """A batch restoring every release definition that ``batch_id``, or a batch it superseded,
+    changed: per client, from the OLDEST backup those batches' applies wrote (read from their
+    result files), i.e. the definition before the batch first touched it. A backup path
+    outside ``backup_dir/<client>/`` or a missing backup refuses the whole rollback. It
+    restores release definitions only; the notes list clients onboarded by the batch (their
+    created resources are not deleted) and say secret values are not restored."""
+    store = BatchStore(settings.batches_dir)
+    chain = _chain(store, batch_id)
+    found, statuses, refused = _read_results(settings, chain)
+    if refused:
+        raise _refuse_clients(refused)
+    if not found:
+        raise ValueError(f"batch {batch_id}: nothing to roll back: no apply of it (or of a batch it superseded) "
+                         "wrote a release definition backup")
+    stored = [{"client": c, "action": "rollback", "backup_file": str(min(found[c])[2])} for c in sorted(found)]
+    planned, refused = _collect_each(ado, settings, stored)
+    if refused:
+        raise _refuse_clients(refused)
+    notes = [SECRETS_NOT_RESTORED]
+    onboarded = sorted({e.client for b in chain for e in b.entries if e.action == "onboard"
+                        and statuses.get(e.client, set()) & {"done", "failed"}})
+    if onboarded:
+        notes.append(f"Only release definitions are restored. {_named(onboarded)} were onboarded by this batch: "
+                     "the repo, groups, CI pipeline, branch policies and release pipeline created for them are "
+                     "not deleted (no-delete rule). Decide in Azure DevOps whether to remove them.")
+    raw = (settings.batches_dir / f"{batch_id}.json").read_bytes()
+    batch = _save_batch(settings, planned, f"rollback of {batch_id}", hashlib.sha256(raw).hexdigest(), notes)
     return batch, batch_show(settings, batch.id)
 
 

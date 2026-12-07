@@ -1,8 +1,10 @@
 """phr-devops: read PHR classic release pipelines and apply saved plans.
 
-Read-only: list, show, export, plans, plan-show. plan-rollback saves a plan and changes
-nothing. Other plans (release, repo, groups, permissions, CI, policies) are made in
-Claude Code with the *_plan_* tools; `plans`, `plan-show` and `apply` handle every kind.
+Read-only: list, show, export, plans, plan-show, batch-show. plan-rollback saves a plan and
+changes nothing; batch-plan, batch-replace, sync-all and batch-rollback save batches and change
+nothing; sheet-template writes a blank local .xlsx. Other plans (release, repo, groups,
+permissions, CI, policies) are made in Claude Code with the *_plan_* tools; `plans`,
+`plan-show` and `apply` handle every kind.
 Only `apply <plan id>` and `apply <batch id>` write to Azure DevOps. Each needs the plan
 or batch id and the number of clients it changes, typed as "<id> <n>" (prompted, or given
 with --confirm); a plan with any target the write guard refuses (a template) is not applied
@@ -34,8 +36,10 @@ from .core.guard import check_confirm, expected_confirm, guard_plan
 from .core.plans import PlanStore, affected_clients, mask_secret_keys
 from .core.redact import scrub
 from .core.settings import ConfigError, Settings
+from .toolsets.batch import batches
 from .toolsets.batch.apply import apply_batch
 from .toolsets.batch.batches import BATCH_ID_RE, BatchStore
+from .toolsets.batch.sheet import write_template
 from .toolsets.release import plans
 
 
@@ -151,6 +155,75 @@ def cmd_plan_rollback(args, settings):
     print(f"plan id: {result['plan_id']}")
     print(plan.render_text())
     print(f"\nReview it, then run: phr-devops apply {result['plan_id']}")
+    return 0
+
+
+def _print_batch(shown) -> None:
+    """The whole review (its file), then how to approve it."""
+    print(Path(shown["review_file"]).read_text(encoding="utf-8"), end="")
+    print()
+    if shown["count"]:
+        print(f"Review it, then run: phr-devops apply {shown['batch_id']}")
+    else:
+        print("Nothing to change: no client in this batch has steps.")
+
+
+def _batch_cmd(fn) -> int:
+    """Run a batch planner; a refusal is printed, nothing was saved (exit 1)."""
+    try:
+        _batch, shown = fn()
+    except ValueError as e:
+        print(f"error: {scrub(str(e), cap=4000)}", file=sys.stderr)
+        return 1
+    _print_batch(shown)
+    return 0
+
+
+def cmd_batch_plan(args, settings):
+    return _batch_cmd(lambda: batches.plan_batch_from_sheet(_client(settings), settings, Path(args.sheet)))
+
+
+def cmd_batch_show(args, settings):
+    return _batch_cmd(lambda: (None, batches.batch_show(settings, args.id)))
+
+
+def cmd_batch_replace(args, settings):
+    return _batch_cmd(lambda: batches.plan_batch_replace(_client(settings), settings, args.id, args.client))
+
+
+def cmd_batch_rollback(args, settings):
+    return _batch_cmd(lambda: batches.plan_batch_rollback(_client(settings), settings, args.id))
+
+
+def cmd_sync_all(args, settings):
+    try:
+        out = batches.plan_batch_sync_all(_client(settings), settings, first_batch_size=args.first,
+                                          allow_stage_removal=args.allow_stage_removal,
+                                          allow_sync_loss=args.allow_sync_loss)
+    except ValueError as e:
+        print(f"error: {scrub(str(e), cap=4000)}", file=sys.stderr)
+        return 1
+    print(f"{out['clients']} client(s); {len(out['batches'])} batch(es) saved:")
+    for b in out["batches"]:
+        first, last = b["clients_first_last"]
+        print(f"  {b['batch_id']}  {b['count']} client(s) change  ({first} .. {last})")
+    for client, reasons in out["refused"].items():
+        for r in reasons:
+            print(f"refused {client}: {scrub(r, cap=500)}")
+    if out["batches"]:
+        print()
+        print("Review each batch (phr-devops batch-show <batch id>), then apply it on its own, first one "
+              "first: phr-devops apply <batch id>")
+    return 1 if out["refused"] else 0
+
+
+def cmd_sheet_template(args, settings):
+    try:
+        path = write_template(Path(args.path))
+    except (ValueError, FileExistsError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    print(f"written {path}")
     return 0
 
 
@@ -289,6 +362,35 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("client")
     p.add_argument("--backup", help="backup file (default: latest)")
     p.set_defaults(func=cmd_plan_rollback)
+
+    p = sub.add_parser("sheet-template", help="write a blank batch sheet (.xlsx) to fill in")
+    p.add_argument("path")
+    p.set_defaults(func=cmd_sheet_template)
+
+    p = sub.add_parser("batch-plan", help="plan a batch from a sheet (changes nothing)")
+    p.add_argument("sheet", help=".xlsx or .csv")
+    p.set_defaults(func=cmd_batch_plan)
+
+    p = sub.add_parser("batch-show", help="show a saved batch for review")
+    p.add_argument("id")
+    p.set_defaults(func=cmd_batch_show)
+
+    p = sub.add_parser("batch-replace", help="re-plan one client of a batch into a new batch (changes nothing)")
+    p.add_argument("id")
+    p.add_argument("client")
+    p.set_defaults(func=cmd_batch_replace)
+
+    p = sub.add_parser("sync-all", help="plan syncing the release template onto every client, "
+                                        "as batches (changes nothing)")
+    p.add_argument("--first", type=int, default=0, metavar="N", help="a small first batch of N clients")
+    p.add_argument("--allow-stage-removal", action="store_true")
+    p.add_argument("--allow-sync-loss", action="store_true",
+                   help="accept dropping stage secret variables and release variable groups")
+    p.set_defaults(func=cmd_sync_all)
+
+    p = sub.add_parser("batch-rollback", help="plan restoring what a batch changed (changes nothing)")
+    p.add_argument("id")
+    p.set_defaults(func=cmd_batch_rollback)
 
     p = sub.add_parser("apply", help="apply a saved plan or batch (writes to PRODUCTION)")
     p.add_argument("id", help="a plan id, or a batch id (B...)")

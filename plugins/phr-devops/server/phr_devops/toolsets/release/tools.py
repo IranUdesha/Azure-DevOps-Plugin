@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional, Union
 from ...core import backup as backups
 from ...core.naming import client_name
 from ...mcp_support import (NEXT_STEP, NO_STEPS, READ_ONLY, MCPServer, get_ado, get_settings,  # noqa: F401
-                             run_tool, with_next)
+                             run_tool, with_batch_next, with_next)
 from . import plans, read
 
 # The approval reminder is shared with the provisioning plan tools (mcp_support.with_next).
@@ -99,29 +99,27 @@ def register(mcp: MCPServer) -> None:
         return _with_next(run_tool(lambda: plans.plan_create(get_ado(s), s, inputs)[1]))
 
     @mcp.tool(annotations=READ_ONLY)
-    def release_plan_sync(clients: Optional[List[str]] = None, all_clients: bool = False,
-                          allow_stage_removal: bool = False,
+    def release_plan_sync(clients: List[str], allow_stage_removal: bool = False,
                           allow_sync_loss: bool = False) -> Dict[str, Any]:
-        """Plan to push the release template onto client release pipelines (PRODUCTION). This tool changes nothing.
+        """Plan to push the release template onto the listed client release pipelines (PRODUCTION). This tool changes nothing.
 
-        Give either ``clients`` (codes or names) or ``all_clients=True``. Each client
-        keeps its own CI artifact, trigger branch, values and secrets; stages the
-        release template no longer has are only removed with ``allow_stage_removal=True``.
-        A client whose sync would drop a stage secret variable (its value cannot be restored)
-        or a release variable group is refused, listed in ``step_errors`` naming the items,
-        unless ``allow_sync_loss=True``; other losses are warnings.
-        Clients that cannot be planned (a template, missing, errors, or a sync loss that is refused)
-        are listed in ``step_errors`` and get no step. Secrets are never accepted as
-        values and never shown. Sync REPLACES each client's stage variables, release
-        variable groups and other stage settings with the release template's; each step's
-        ``changes`` lists, by name only, the variables, variable groups and settings
-        that change. Returns the plan id, one summary per step, the unchanged clients
-        and the next step.
+        Makes a BATCH: one saved change plan per client (sync only), at most PHR_BATCH_MAX
+        clients. For every client use batch_plan_sync_all. Each client keeps its own CI
+        artifact, trigger branch, values and secrets; stages the release template no longer
+        has are only removed with ``allow_stage_removal=True``. A client whose sync would drop
+        a stage secret variable (its value cannot be restored) or a release variable group is
+        refused unless ``allow_sync_loss=True``; other losses are warnings. Any refused client
+        (a template, missing, errors, a refused loss) refuses the whole batch, naming each
+        client, and nothing is saved. Sync REPLACES each client's stage variables, release
+        variable groups and other stage settings with the release template's. Secrets are
+        never accepted as values and never shown. Returns the batch review (batch_id, count,
+        grouped changes, client lines, warnings). Show it to the user and ask them to type
+        "<batch id> <count>"; never fill that in yourself. Only apply writes.
         """
         s = get_settings()
-        return _with_next(run_tool(
-            lambda: plans.plan_sync(get_ado(s), s, clients, all_clients, allow_stage_removal,
-                            allow_sync_loss)[1]))
+        return with_batch_next(run_tool(
+            lambda: plans.plan_sync(get_ado(s), s, clients, allow_stage_removal=allow_stage_removal,
+                                    allow_sync_loss=allow_sync_loss)[1]))
 
     @mcp.tool(annotations=READ_ONLY)
     def release_plan_update(client: str, deployment_group: Optional[Union[int, str]] = None,

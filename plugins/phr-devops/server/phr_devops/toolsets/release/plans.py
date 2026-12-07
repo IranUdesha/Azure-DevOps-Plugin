@@ -3,9 +3,10 @@
 This is the only code path that writes release definitions. Every target is
 PRODUCTION, so:
 
-* Plan builders (``plan_create``/``plan_sync``/``plan_update``/``plan_rollback``)
-  only read Azure DevOps and save a plan under ``settings.plans_dir``. The collectors
-  (``collect_release_create``/``collect_release_change``) read only and return a
+* Plan builders (``plan_create``/``plan_update``/``plan_rollback``) only read Azure DevOps
+  and save a plan under ``settings.plans_dir``; ``plan_sync`` saves a batch of one change
+  plan per client (``toolsets.batch``). The collectors (``collect_release_create``/
+  ``collect_release_change``/``collect_release_rollback``) read only and return a
   ``core.plans.StepSet`` for a larger composed plan (Phase 6).
 * A create step may be planned before the client CI definition exists (an earlier step
   of the same plan creates it): it is ``pending`` then, its hash (``create_hash``)
@@ -46,6 +47,7 @@ from .transform import Plan as RenderPlan
 __all__ = ["KINDS", "PERMISSION", "ROUTE", "ROUTE_REASON", "MAX_SUMMARY", "REQUIRED_PARAMS",
            "EXISTS_DETAIL", "CHANGE_KEYS", "body_hash", "create_hash", "describe_changes", "plan_create",
            "plan_sync", "plan_update", "plan_rollback", "collect_release_create", "collect_release_change",
+           "collect_release_rollback",
            "ReleaseEnsurer", "registry", "apply_plan_id"]
 
 KINDS = ("ensure_release_created", "ensure_release_synced",
@@ -519,67 +521,17 @@ def plan_update(ado: Any, settings: Settings, inputs: Mapping[str, Any]) -> Tupl
     return _finish(settings, "update", [step], {name: r.plan.warnings}, [], {})
 
 
-def plan_sync(ado: Any, settings: Settings, clients: Optional[List[str]], all_clients: bool,
-              allow_stage_removal: bool, allow_sync_loss: bool = False) -> Tuple[Plan, Dict[str, Any]]:
-    """Plan to push the release template onto clients. Continue-on-error: a client that fails
-    the write guard or has errors is listed in ``step_errors`` and gets no step. A client
-    whose sync would drop a stage secret variable or a release variable group
-    (``losses.sync_losses``) is refused the same way unless ``allow_sync_loss``; the other
-    losses, and the refused ones when allowed, are warnings."""
-    if bool(all_clients) == bool(clients):
-        raise ValueError("give either a list of clients or all_clients, not both or neither")
-    _load_release_template(ado, settings)   # fail fast: nothing can sync without it
-    if all_clients:
-        tname = settings.release_template.strip().upper()
-        raw = sorted({d["name"] for d in ado.list_release_definitions()
-                      if CLIENT_RE.match(d.get("name") or "") and d["name"].upper() != tname})
-    else:
-        raw = list(clients or [])
-
-    steps: List[Step] = []
-    warnings: Dict[str, List[str]] = {}
-    unchanged: List[str] = []
-    step_errors: Dict[str, List[str]] = {}
-    seen = set()
-    for item in raw:
-        key = str(item)
-        try:
-            name = client_name(key)
-            key = name if not all_clients else key
-            if name in seen:
-                continue
-            seen.add(name)
-            _guard_or_value_error(settings, name)
-            target = ado.find_release_definition(name)
-            if not target:
-                raise ValueError(f"release definition {name!r} does not exist; use create")
-            if target.get("name") != name:
-                key = target.get("name") or key
-                raise ValueError(_non_canonical(target.get("name"), name))
-            sync_inputs, extra = _sync_inputs(target, name)
-            params: Dict[str, Any] = {**_base_params(settings, name), "inputs": sync_inputs,
-                                      "allow_stage_removal": bool(allow_stage_removal)}
-            r = _render(ado, settings, SYNC, params)
-            if r.plan.errors:
-                step_errors[key] = list(r.plan.errors)
-                continue
-            refused, warned = sync_losses(r.plan.current or {}, r.plan.body)
-            if refused and not allow_sync_loss:
-                step_errors[key] = [f"the sync would drop what cannot be restored: {'; '.join(refused)}. "
-                                    "Set allow_sync_loss to accept these losses"]
-                continue
-            w = _sync_warnings(r, sync_inputs, extra) + refused + warned
-            if w:
-                warnings[name] = w
-            if not r.changes:
-                unchanged.append(name)
-                continue
-            params.update(release_template_revision=r.release_template_revision,
-                          target_revision=r.target_revision, body_hash=r.hash, changes=r.changes)
-            steps.append(_step(len(steps) + 1, SYNC, name, _changes_summary("sync", name, r.changes), params))
-        except (ValueError, AdoError) as e:
-            step_errors[key] = [scrub(str(e))]
-    return _finish(settings, "sync", steps, warnings, unchanged, step_errors)
+def plan_sync(ado: Any, settings: Settings, clients: List[str], *, allow_stage_removal: bool = False,
+              allow_sync_loss: bool = False) -> Tuple[Any, Dict[str, Any]]:
+    """Plan to push the release template onto the listed clients as a BATCH (Phase 6): one
+    saved change plan per client (sync only), approved once with ``"<batch id> <count>"``.
+    Every client is planned first; any refusal (the write guard, a missing or non-canonical
+    definition, render errors, or a sync loss that ``allow_sync_loss`` does not accept)
+    refuses the whole batch and saves nothing. Returns ``(Batch, batch_show result)``.
+    Every client at once is ``toolsets.batch.batches.plan_batch_sync_all``."""
+    from ..batch.batches import plan_batch_sync   # import here: batch imports this module
+    return plan_batch_sync(ado, settings, clients, allow_stage_removal=allow_stage_removal,
+                           allow_sync_loss=allow_sync_loss)
 
 
 def plan_rollback(ado: Any, settings: Settings, client: str,
@@ -587,20 +539,8 @@ def plan_rollback(ado: Any, settings: Settings, client: str,
     """Plan to restore a client definition from a backup in ``backup_dir/<name>/``
     (the newest one when ``backup_file`` is None). Raises ValueError on errors."""
     name = client_name(client)
-    _guard_or_value_error(settings, name)
-    path = _backup_path(settings, name, backup_file)
-    params: Dict[str, Any] = {**_base_params(settings, name), "backup_file": str(path)}
-    try:
-        r = _render(ado, settings, RESTORE, params)
-    except AdoError as e:
-        raise ValueError(f"{name}: {scrub(str(e))}") from None
-    _raise_errors(name, r.plan.errors)
-    if not r.changes:
-        return _finish(settings, "rollback", [], {name: r.plan.warnings}, [name], {})
-    params.update(backup_sha256=r.backup_sha256, target_revision=r.target_revision, body_hash=r.hash,
-                  changes=r.changes)
-    step = _step(1, RESTORE, name, _changes_summary("rollback", name, r.changes, f" to {path.name}"), params)
-    return _finish(settings, "rollback", [step], {name: r.plan.warnings}, [], {})
+    part = collect_release_rollback(ado, settings, name, backup_file)
+    return _finish(settings, "rollback", part.steps, {name: part.warnings}, part.unchanged, {})
 
 
 # ---------------------------------------------------------------- collectors
@@ -633,6 +573,33 @@ def collect_release_create(ado: Any, settings: Settings, inputs: Mapping[str, An
         state = f"pending: {pending}"
     step = _step(first_id, CREATE, name, summary, params)
     return StepSet([step], [scrub(w) for w in r.plan.warnings], {step.id: state})
+
+
+def collect_release_rollback(ado: Any, settings: Settings, client: str, backup_file: Optional[str], *,
+                             first_id: int = 1) -> StepSet:
+    """The restore step for one client from a backup in ``backup_dir/<name>/`` (the newest
+    when ``backup_file`` is None), as a ``StepSet``. Nothing to change: no step and the
+    client in ``unchanged``. Reads only; ValueError on the write guard, a backup outside
+    the client's folder or any render error."""
+    name = client_name(client)
+    _guard_or_value_error(settings, name)
+    path = _backup_path(settings, name, backup_file)
+    params: Dict[str, Any] = {**_base_params(settings, name), "backup_file": str(path)}
+    try:
+        r = _render(ado, settings, RESTORE, params)
+    except AdoError as e:
+        raise ValueError(f"{name}: {scrub(str(e))}") from None
+    _raise_errors(name, r.plan.errors)
+    out = StepSet([], [scrub(w) for w in r.plan.warnings])
+    if not r.changes:
+        out.unchanged.append(name)
+        return out
+    params.update(backup_sha256=r.backup_sha256, target_revision=r.target_revision, body_hash=r.hash,
+                  changes=r.changes)
+    step = _step(first_id, RESTORE, name, _changes_summary("rollback", name, r.changes, f" to {path.name}"), params)
+    out.steps.append(step)
+    out.states[step.id] = "would_change"
+    return out
 
 
 def _overlay(base: Mapping[str, Any], given: Mapping[str, Any]) -> Dict[str, Any]:

@@ -17,7 +17,12 @@ Help the user connect the phr-devops plugin to Azure DevOps, then check the conn
 | Azure DevOps project (`ado_project`) | `Production-Customizations` | The project that holds the client repos and release pipelines. |
 | Template release pipeline (`phr_release_template`) | `PHR-ABC` | The release definition that client release pipelines are built from (`release_plan_*`). It is never written. |
 | Template repository (`phr_repo_template`) | `PHR-ABC` | The repo that new client repos, CI, branch policies, groups and permissions are copied from (`repo_plan_create`, `group_plan_create`, `permissions_plan_apply`, `ci_plan_create`, `policy_plan_apply`); later `PHR-TEMPLATE`. It is never written. |
+| Most clients in one batch (`batch_max`, `PHR_BATCH_MAX`) | `100` | The largest sheet or batch. A bigger sheet is refused: split it. Leave the default. |
+| Clients applied at once (`apply_workers`, `PHR_APPLY_WORKERS`) | `4` | How many clients a batch applies in parallel, 1 to 8. Leave the default. |
+| Most clients in one batch run from Claude Code (`mcp_batch_max`, `PHR_MCP_BATCH_MAX`) | `20` | A bigger batch is applied with the `phr-devops` command line in the user's own terminal. Leave the default. |
 | Personal access token (`ado_pat`) | none | Signs every Azure DevOps call as the user. Stored by Claude Code as a sensitive value. |
+
+There is no write allowlist. `PHR_WRITE_TARGETS` is no longer used (ADR-0020): if it is still set, it is ignored with a notice, and no option for it exists. Every apply instead needs the user to type the plan or batch id and the number of clients it changes. The two templates are never written.
 
 ## Create the PAT
 
@@ -50,7 +55,7 @@ Help the user connect the phr-devops plugin to Azure DevOps, then check the conn
    | Pipeline Resources | Use & manage | `ci_plan_create`: authorize the CI definition to check out `PHR-Pipelines` |
    | Graph | Read & manage | `group_plan_create`: create security groups |
    | Security | Manage | `permissions_plan_apply` and `access_plan_apply`: set repo, project, CI and release permissions |
-   | Release | Read, write & execute | `release_plan_*`: create, update, sync, rollback release definitions |
+   | Release | Read, write & execute | `release_plan_*`, `client_plan_*`, `batch_plan_*`: create, update, sync, rollback release definitions |
 
 5. Click **Create** and **copy the token immediately**: Azure DevOps shows it only once.
 
@@ -63,6 +68,7 @@ Help the user connect the phr-devops plugin to Azure DevOps, then check the conn
 
   Then **restart Claude Code** so the MCP server starts with the new values.
 - **Upgrading from 0.4.0 or earlier:** if you set `ADO_ORG`, `ADO_PROJECT`, the template variable or `ADO_PAT` as environment variables, fill in the dialog once. The MCP server no longer reads those variables, but the `phr-devops` CLI still does. The CLI now needs `PHR_RELEASE_TEMPLATE` (the template variable's new name) and `PHR_REPO_TEMPLATE`.
+- **Upgrading from 0.7.0 or earlier:** the three batch options are new and optional; the defaults are fine. `PHR_WRITE_TARGETS` is ignored. A release create plan saved before 0.8.0 is refused at apply: create it again.
 - **Upgrading from 0.5.0:** the `phr_template` option is now `phr_release_template`, and `phr_repo_template` is new. Re-enter both template options once (both default to `PHR-ABC`), then restart Claude Code. Plans saved by 0.5.0 cannot be applied: create them again.
 
 **Where the PAT is stored:** Claude Code keeps sensitive options in the macOS Keychain, and elsewhere in `~/.claude/.credentials.json`. Anthropic does not document the Windows behaviour; it is most likely that file, so keep your Windows user profile protected and do not share or sync it.

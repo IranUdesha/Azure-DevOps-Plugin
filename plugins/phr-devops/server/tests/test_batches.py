@@ -238,3 +238,45 @@ def test_store_load_malformed_record_is_a_value_error(settings, content):
     (settings.batches_dir / f"{bid}.json").write_text(content.replace("%s", bid), encoding="utf-8")
     with pytest.raises(ValueError, match=f"batch record {bid} is malformed"):
         bt.BatchStore(settings.batches_dir).load(bid)
+
+
+# ------------------------------------------------------------------ final review I-5
+def test_sheet_reports_every_client_that_cannot_be_planned(settings, world, tmp_path):
+    world["fail"] = {"PHR-AAA": "PHR-AAA has no release definition", "PHR-CCC": "PHR-CCC deployment group gone"}
+    with pytest.raises(ValueError) as ei:
+        bt.plan_batch_from_sheet(object(), settings, three(tmp_path))
+    msg = str(ei.value)
+    assert "2 client(s) cannot be planned; no batch was saved" in msg
+    assert "Clients row 2: PHR-AAA" in msg and "no release definition" in msg
+    assert "Clients row 4: PHR-CCC" in msg and "deployment group gone" in msg
+    assert "PHR-BBB" not in msg
+    assert {c[1]["client"] for c in world["calls"]} == {"PHR-AAA", "PHR-BBB", "PHR-CCC"}   # all planned
+    assert snapshot(settings) == set()
+
+
+def test_sheet_ado_error_names_the_client(settings, world, monkeypatch, tmp_path):
+    from phr_devops.core.ado import AdoError
+
+    def change(ado, s, inputs, **kw):
+        if inputs["client"] == "PHR-BBB":
+            raise AdoError(503, "Service unavailable", "https://dev.azure.com/o/x")
+        return [StepSet([Step("1", "ensure_release_synced", inputs["client"], "s", "p", {"t": 1})])]
+    monkeypatch.setattr(bt, "collect_client_change", change)
+    with pytest.raises(ValueError) as ei:
+        bt.plan_batch_from_sheet(object(), settings, three(tmp_path))
+    assert "Clients row 3: PHR-BBB: HTTP 503: Service unavailable" in str(ei.value)
+    assert snapshot(settings) == set()
+
+
+def test_replace_ado_error_names_the_client(settings, world, monkeypatch, tmp_path):
+    from phr_devops.core.ado import AdoError
+    old, _ = bt.plan_batch_from_sheet(object(), settings, three(tmp_path))
+    n = len(snapshot(settings))
+
+    def change(ado, s, inputs, **kw):
+        raise AdoError(500, "boom", "https://dev.azure.com/o/x")
+    monkeypatch.setattr(bt, "collect_client_change", change)
+    with pytest.raises(AdoError) as ei:
+        bt.plan_batch_replace(object(), settings, old.id, "aaa")
+    assert str(ei.value).startswith("PHR-AAA: HTTP 500: boom") and ei.value.status == 500
+    assert len(snapshot(settings)) == n

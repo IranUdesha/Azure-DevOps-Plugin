@@ -181,8 +181,17 @@ def _collect(ado: Any, settings: Settings, stored: Mapping[str, Any]) -> Tuple[P
             raise ValueError(f"unknown action {action!r}")
     except ValueError as e:
         raise ValueError(f"{name}: {scrub(str(e))}") from None
+    except AdoError as e:
+        raise _named_ado_error(name, e) from None
     plan, _ = build_client_plan(title, name, parts)
     return plan, parts
+
+
+def _named_ado_error(name: str, e: AdoError) -> AdoError:
+    """The same Azure DevOps error (status kept), its message prefixed with the client."""
+    named = AdoError(e.status, "")
+    named.args = (f"{name}: {scrub(str(e))}",)
+    return named
 
 
 def _collect_each(ado: Any, settings: Settings,
@@ -230,9 +239,12 @@ def _refuse(errors: List[SheetError]) -> ValueError:
     return ValueError("The sheet has errors; no batch was saved:\n" + "\n".join(lines))
 
 
-def _refuse_clients(refused: Mapping[str, List[str]]) -> ValueError:
+def _refuse_clients(refused: Mapping[str, List[str]], rows: Optional[Mapping[str, int]] = None) -> ValueError:
+    """Every refused client in one error; ``rows`` (client -> sheet row) adds the row."""
     items = list(refused.items())
-    lines = [r if r.startswith(f"{c}:") else f"{c}: {r}" for c, rs in items[:MAX_ERRORS] for r in rs]
+    rows = rows or {}
+    lines = [(f"Clients row {rows[c]}: " if c in rows else "") + (r if r.startswith(f"{c}:") else f"{c}: {r}")
+             for c, rs in items[:MAX_ERRORS] for r in rs]
     if len(items) > MAX_ERRORS:
         lines.append(f"... and {len(items) - MAX_ERRORS} more")
     return ValueError(f"{len(items)} client(s) cannot be planned; no batch was saved:\n" + "\n".join(lines))
@@ -268,12 +280,13 @@ def plan_batch_from_sheet(ado: Any, settings: Settings, path: Any) -> Tuple[Batc
         raise _refuse(errors)
     if not sheet.rows:
         raise ValueError("The sheet has no client rows; no batch was saved")
-    planned = [(_collect(ado, settings, stored), stored) for stored in (_row_inputs(r) for r in sheet.rows)]
-    entries = [_save_entry(settings, plan, stored) for (plan, _), stored in planned]
+    # Every client is planned (nothing saved) so that ALL refusals are reported at once.
+    planned, refused = _collect_each(ado, settings, [_row_inputs(r) for r in sheet.rows])
+    if refused:
+        raise _refuse_clients(refused, {r.client: r.row for r in sheet.rows})
     notes = ["Groups are created EMPTY and secret variables EMPTY: set members and secret values "
-             "in Azure DevOps."] if any(e.steps for e in entries) else []
-    batch = _new_batch(settings, path.name, sheet.sha256, entries, notes)
-    BatchStore(settings.batches_dir).save(batch)
+             "in Azure DevOps."] if any(plan.steps for plan, _ in planned) else []
+    batch = _save_batch(settings, planned, path.name, sheet.sha256, notes)
     return batch, batch_show(settings, batch.id)
 
 

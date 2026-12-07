@@ -296,8 +296,24 @@ def _run(settings: Settings, batch: Batch, plans: Mapping[str, Plan], ado_factor
     finally:
         # On an interrupt, clients not started yet never start; running ones finish (threads
         # cannot be stopped mid-step); applying the batch again resumes the rest.
-        pool.shutdown(wait=True, cancel_futures=True)
+        _wait_for_workers(pool)
     return outcomes
+
+
+def _wait_for_workers(pool: ThreadPoolExecutor) -> None:
+    """Return only once every worker thread has finished: the caller then releases the lock,
+    which must never happen while a client is still writing. An interrupt (another Ctrl-C)
+    while waiting does not stop the wait; the first one is raised after the workers are done.
+    A process killed outright leaves its lock, which is stale once the process is gone."""
+    interrupted: Optional[BaseException] = None
+    while True:
+        try:
+            pool.shutdown(wait=True, cancel_futures=True)
+            break
+        except BaseException as e:   # KeyboardInterrupt during the join: keep waiting
+            interrupted = interrupted or e
+    if interrupted is not None:
+        raise interrupted
 
 
 def _result_path(settings: Settings, batch_id: str, t: datetime) -> Path:

@@ -6,7 +6,9 @@ Fakes and tmp_path only: no network. The fake ensurer runs through the real ``ex
 import hashlib
 import json
 import os
+import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -38,6 +40,7 @@ class Live:
         self.applied = []           # (client, step id) actually written
         self.ados = {}              # client -> set of id(ado) it saw
         self.barrier = None
+        self.gates = {}             # client -> Event its step 1 waits for (a worker still running)
 
 
 class FakeEnsurer:
@@ -55,6 +58,9 @@ class FakeEnsurer:
     def apply(self, step, ado):
         if self.live.barrier is not None and step.id == "1":
             self.live.barrier.wait()   # proves two clients run at once (BrokenBarrierError otherwise)
+        gate = self.live.gates.get(step.target)
+        if gate is not None and step.id == "1" and not gate.wait(timeout=30):
+            raise RuntimeError("gate never opened")
         with self.live.lock:
             if (step.target, step.id) in self.live.fail_once:
                 self.live.fail_once.discard((step.target, step.id))
@@ -406,6 +412,39 @@ def test_lock_released_after_interrupt(settings, live):
     assert not (settings.batches_dir / f"{batch.id}.lock").exists()
 
 
+def test_lock_outlives_workers_when_interrupted_while_waiting(settings, live, monkeypatch):
+    """Ctrl-C during the batch, then again while waiting for the workers: the lock stays
+    until the still-running client has finished, so no second apply can start on it."""
+    batch = make_batch(settings, [two_steps("PHR-AAA"), two_steps("PHR-BBB")])
+    lock = settings.batches_dir / f"{batch.id}.lock"
+    gate = live.gates["PHR-BBB"] = threading.Event()
+    seen = []
+
+    class Pool(ThreadPoolExecutor):
+        calls = 0
+
+        def shutdown(self, wait=True, *, cancel_futures=False):
+            Pool.calls += 1
+            if Pool.calls == 1:
+                raise KeyboardInterrupt            # a second Ctrl-C while joining the workers
+            seen.append((lock.exists(), ("PHR-BBB", "1") in live.applied))
+            gate.set()                             # only now may the running worker finish
+            super().shutdown(wait=wait, cancel_futures=cancel_futures)
+    monkeypatch.setattr(bapply, "ThreadPoolExecutor", Pool)
+
+    def stop(client, status):                      # the first Ctrl-C, as PHR-AAA finishes
+        raise KeyboardInterrupt
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            bapply.apply_batch(settings, batch.id, confirm(batch), ado_factory=Factory(), workers=2,
+                               on_progress=stop)
+    finally:
+        gate.set()                                 # never leave a thread blocked
+    assert seen == [(True, False)]                 # lock held while PHR-BBB still ran
+    assert ("PHR-BBB", "2") in live.applied        # the running client finished its steps
+    assert not lock.exists()                       # released once every worker was done
+
+
 def test_progress_callback_error_does_not_stop_the_batch(settings, live):
     batch = make_batch(settings, [two_steps(c) for c in FIVE[:3]])
 
@@ -490,8 +529,14 @@ def test_mcp_refuses_large_batch_with_cli_command(settings, live, monkeypatch):
     monkeypatch.setattr(core_tools, "get_ado", lambda s=None: pytest.fail("must not connect"))
     with pytest.raises(ToolError) as ei:
         core_tools._apply(settings, batch.id, f"{batch.id} 3", False)
-    assert f'phr-devops apply {batch.id} --confirm "{batch.id} 3"' in str(ei.value)
+    msg = str(ei.value)
+    assert f"phr-devops apply {batch.id}" in msg and '"<batch id> <count>"' in msg
+    assert "--confirm" not in msg                                   # never a runnable, pre-confirmed write
+    assert re.search(r"\b3\b", msg.replace(batch.id, "")) is None   # the real count is not given
     assert live.applied == [] and not list(settings.batches_dir.glob("*-result-*"))
+    from phr_devops import server
+    assert "Never run phr-devops apply yourself" in server.INSTRUCTIONS
+    assert "their own terminal" in server.INSTRUCTIONS
 
 
 def test_mcp_applies_a_batch(settings, live, monkeypatch):
@@ -549,6 +594,18 @@ def test_cli_apply_batch_prompt(env_settings, live, monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", lambda prompt="": asked.append(prompt) or f"{batch.id} 1")
     assert cli.main(["apply", batch.id]) == 0
     assert "1 client(s)" in asked[0] and "PHR-AAA" in asked[0]
+
+
+def test_cli_apply_batch_non_interactive_without_confirm_applies_nothing(env_settings, live, monkeypatch, capsys):
+    batch = make_batch(env_settings, [two_steps("PHR-AAA")])
+
+    def no_tty(prompt=""):
+        raise EOFError                              # stdin is not a terminal (e.g. run by a tool)
+    monkeypatch.setattr("builtins.input", no_tty)
+    assert cli.main(["apply", batch.id]) == 1
+    assert "Aborted" in capsys.readouterr().out
+    assert live.applied == [] and not list(env_settings.batches_dir.glob("*-result-*"))
+    assert not (env_settings.batches_dir / f"{batch.id}.lock").exists()
 
 
 @pytest.mark.parametrize("typed", ["{id} 2", "yes", ""])

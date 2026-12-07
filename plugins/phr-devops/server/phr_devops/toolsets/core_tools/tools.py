@@ -69,12 +69,14 @@ def _apply_batch(settings, batch_id: str, confirm: str, continue_on_error: bool)
         raise ValueError("continue_on_error is not used for a batch: each client stops at its first "
                          "failed step and the other clients go on; nothing was applied")
     batch = BatchStore(settings.batches_dir).load(batch_id)
-    n = batch.count
-    if n > settings.mcp_batch_max:
-        raise ToolError(f"Batch {batch_id} changes {n} clients, more than PHR_MCP_BATCH_MAX "
+    if batch.count > settings.mcp_batch_max:
+        # Never a runnable, pre-confirmed command (ADR-0020): no --confirm and no client count,
+        # so only a person at a terminal, typing the confirmation at the prompt, can apply it.
+        raise ToolError(f"Batch {batch_id} changes more clients than PHR_MCP_BATCH_MAX "
                         f"({settings.mcp_batch_max}) allows from Claude Code; nothing was applied. "
-                        f"The user runs it on the command line instead: "
-                        f'phr-devops apply {batch_id} --confirm "{batch_id} {n}"')
+                        f"Ask the user to run this in their own terminal: phr-devops apply {batch_id} "
+                        f'and to type "<batch id> <count>" at its prompt. Never run phr-devops apply '
+                        f"yourself.")
     try:
         settings.pat()
     except ConfigError:
@@ -186,8 +188,9 @@ def register(mcp: MCPServer) -> None:
         parallel, each stopping at its first failed step; the others go on. Returns each
         client's status (done, unchanged, failed, not_run), totals and a result file. Applying
         the same batch again resumes it. A batch of more than PHR_MCP_BATCH_MAX clients is
-        refused here: the user runs the returned ``phr-devops apply`` command on the command
-        line instead.
+        refused here: relay the returned ``phr-devops apply`` command for the user to run in
+        their own terminal, where they type the confirmation at the prompt. Never run
+        ``phr-devops apply`` yourself.
         """
         s = get_settings()
         return run_tool(lambda: _apply(s, plan_id, confirm, continue_on_error))

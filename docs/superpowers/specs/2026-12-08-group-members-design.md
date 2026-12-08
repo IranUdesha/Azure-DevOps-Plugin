@@ -1,7 +1,7 @@
 # Group members: add users to a client's security group, remove only with approval (design)
 
 - **Date:** 2026-12-08
-- **Status:** Draft, for review by the Senior DevOps Engineer
+- **Status:** Approved by the Senior DevOps Engineer (2026-12-08)
 - **Size:** project
 - **ADR:** ADR-0023 (amends ADR-0018 "members are never passed" and the order of ADR-0022)
 

@@ -1,6 +1,6 @@
 # ADR-0023: Add client group members from supplied e-mails, last in onboarding; remove only in removal-only plans
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-08
 - **Decision owner:** Senior DevOps Engineer
 - **Amends:** ADR-0018 (the line "Members are never copied or passed") and ADR-0022 (the onboarding order)

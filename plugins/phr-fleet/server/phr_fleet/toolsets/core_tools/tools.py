@@ -30,7 +30,7 @@ SHOWN_PARAMS = ("changes", "pending", "planned_action")
 WARNINGS_SAVED_NOTE = ("warnings and states are the ones saved when this plan was made (plan-time; "
                        "apply re-checks every step against live Azure DevOps).")
 WARNINGS_NOTE = ("Warnings and step states are not saved in the plan file of a per-area plan (release, "
-                 "repo, CI, groups, permissions, policies, access): make the plan again to see them. "
+                 "repo, CI, groups, permissions, policies, access, members): make the plan again to see them. "
                  "Client and batch plans save theirs.")
 # The server folder (its pyproject.toml) of this install, where the CLI runs with ``uv run``.
 SERVER_DIR = Path(__file__).resolve().parents[3]

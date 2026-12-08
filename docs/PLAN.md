@@ -135,7 +135,7 @@ Every write tool only produces a plan; nothing changes until `apply` runs that p
 | repos | `repo_show`, `repo_plan_create` | Read / write | Inspect a repo; create `PHR-<CLIENT>` and import it from `PHR-TEMPLATE` |
 | pipelines | `ci_show`, `ci_plan_create` | Read / write | Create the YAML CI in `\PHR-<CLIENT>` and authorize it to check out `PHR-Pipelines` |
 | policies | `policy_show`, `policy_plan_apply` | Read / write | Apply the branch policies from `standards/` to `main`: reviewers, squash-only merge, build validation |
-| security | `group_show`, `group_plan_create`, `permissions_plan_apply` | Read / write | Create the client's security groups and members; set repo permissions from `standards/` |
+| security | `group_show`, `group_plan_create`, `permissions_plan_apply`, `group_plan_add_members`, `group_plan_remove_members` | Read / write | Create the client's security groups; set repo permissions from `standards/`; add users to the client's group by e-mail (onboarding step 8, ADR-0023); remove them only in a removal-only plan the user explicitly approved |
 | clients | `client_inspect`, `client_plan_onboard`, `client_plan_change` | Read / write | Show a client's state; one plan to onboard a new client (every step in order) or change an existing one |
 | batch | `batch_sheet_template`, `batch_plan_from_sheet`, `batch_show`, `batch_plan_replace`, `batch_plan_sync_all`, `batch_plan_rollback` | Read / write (plan) | Spreadsheet batches, template-wide sync in rounds, batch rollback |
 
@@ -146,6 +146,7 @@ Every write tool only produces a plan; nothing changes until `apply` runs that p
 | `client-onboard` | A developer asks for a new client; maps the prompt, asks for missing values, shows one plan, applies after confirmation |
 | `client-inspect` | Someone asks what a client looks like or whether it drifted from the standards |
 | `client-change` | One existing client: template sync and/or new values |
+| `client-members` | Add users to, or remove users from, one client's group by e-mail; asks for explicit approval before any removal plan |
 | `bulk-change` | Many clients at once: a sheet, a list sync or a sync of every client, reviewed and approved as one batch |
 | `setup` | First-time settings and PAT scopes |
 
@@ -303,6 +304,7 @@ Done when: `PHR-ZZTEST`, created from v2, deploys end to end with values from Ap
 - [x] policies: branch policies copied from the template repo (`standards/` from 4b later) (code-complete; live check pending)
 - [x] security: client groups created empty from the template's, and repo permissions copied from the template repo (code-complete; live check pending)
 - [x] access: client groups get a fixed read-only standard on the project, CI and release (`access_plan_apply`, ADR-0019) (code-complete; live check pending)
+- [x] group members: `group_plan_add_members` and `group_plan_remove_members`, onboarding step 8 of 8, the sheet `members` column and action, skill `client-members`, plugin 0.10.0 (ADR-0023) (code-complete; live check pending)
 
 Done when: each tool creates on its first run and changes nothing on a second run.
 

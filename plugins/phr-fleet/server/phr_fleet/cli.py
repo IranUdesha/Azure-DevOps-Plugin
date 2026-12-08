@@ -153,7 +153,7 @@ def cmd_plan_show(args, settings):
                 print(f"  {client}: {scrub(str(w), cap=500)}")
     if not (plan.states or plan.warnings):
         print("\nWarnings are not saved in the plan file of a per-area plan (release, repo, groups, "
-              "permissions, CI, policies, access); make the plan again to see them. Client and batch "
+              "permissions, CI, policies, access, members); make the plan again to see them. Client and batch "
               "plans save theirs.")
     return 0
 

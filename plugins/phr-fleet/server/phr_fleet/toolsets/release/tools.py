@@ -76,7 +76,7 @@ def register(mcp: MCPServer) -> None:
                             variable_groups: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Plan a new client release pipeline from the release template (PRODUCTION). This tool changes nothing.
 
-        Onboarding step 3 of 7 (order: repo -> CI -> release -> groups -> permissions -> policies -> access).
+        Onboarding step 3 of 8 (order: repo -> CI -> release -> groups -> permissions -> policies -> access -> members).
         It reads Azure DevOps, renders the new definition and saves a plan; nothing
         is created until the user approves the plan id and ``apply`` runs it.
         ``client`` is a code (RIL) or name (PHR-RIL). ``deployment_group`` (a name

@@ -152,6 +152,18 @@ def new_plan(title: str, steps: List[Step], *, route: Optional[str] = None,
                 steps=list(steps), route=route, route_reason=route_reason)
 
 
+class NotInOrgError(ValueError):
+    """Some e-mail addresses are not users of the Azure DevOps organization. ``emails`` lists
+    EVERY one; the message names them all and must never be truncated (callers re-raise it
+    unchanged and the MCP layer gives it a large cap)."""
+
+    def __init__(self, emails: List[str], org: str):
+        self.emails = list(emails)
+        super().__init__(f"{len(self.emails)} e-mail(s) are not users in the Azure DevOps organization "
+                         f"{org}: {', '.join(self.emails)}. Invite them with the appropriate access "
+                         "level first, then plan again.")
+
+
 @dataclass
 class StepSet:
     """What one toolset's ``collect_*`` builder returns: its steps plus the plan-time
@@ -318,6 +330,16 @@ def _audit(audit_dir: Path, plan: Plan, step: Step, status: str) -> None:
                             "target": step.target, "status": status})
 
 
+PRIOR_FAILED = ("an earlier step did not succeed; members are added only after every earlier step "
+                "succeeds")
+
+
+def _needs_prior_success(ensurer: Any) -> bool:
+    """An ensurer sets ``requires_prior_success = True`` when its step may run only if every
+    earlier step of the plan succeeded."""
+    return bool(getattr(ensurer, "requires_prior_success", False))
+
+
 def execute(plan: Plan, registry: Mapping[str, Ensurer], ado: Any, *, apply: bool = False,
             continue_on_error: bool = False, audit_dir: Optional[Path] = None) -> List[StepResult]:
     """Run every step: dry run (check only) unless ``apply=True``.
@@ -325,7 +347,9 @@ def execute(plan: Plan, registry: Mapping[str, Ensurer], ado: Any, *, apply: boo
     Status per step: unchanged (already right), would_change (dry run), pending
     (dry run: needs something an earlier step creates), changed (applied), failed
     (unknown kind, an exception, or still pending at apply), skipped (after a
-    failure, unless ``continue_on_error``). With ``apply=True``, one JSON line per step goes
+    failure, unless ``continue_on_error``; a step whose ensurer sets
+    ``requires_prior_success`` is skipped after ANY earlier failed or skipped step, even
+    with ``continue_on_error``). With ``apply=True``, one JSON line per step goes
     to ``audit_dir/audit-YYYYMMDD.jsonl`` (no param values).
 
     Audit safety: every apply is logged, so ``apply=True`` without ``audit_dir``
@@ -348,6 +372,9 @@ def execute(plan: Plan, registry: Mapping[str, Ensurer], ado: Any, *, apply: boo
     for step in plan.steps:
         if stop_reason:
             res = StepResult(step.id, "skipped", stop_reason)
+        elif _needs_prior_success(registry.get(step.kind)) and any(
+                r.status in ("failed", "skipped") for r in results):
+            res = StepResult(step.id, "skipped", PRIOR_FAILED)   # whatever continue_on_error says
         else:
             res = _run_step(step, registry, ado, apply)
             if res.status == "failed" and not continue_on_error:

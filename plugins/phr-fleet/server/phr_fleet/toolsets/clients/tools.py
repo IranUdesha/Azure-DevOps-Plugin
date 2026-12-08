@@ -21,10 +21,13 @@ def register(mcp: MCPServer) -> None:
                             secrets: Optional[List[str]] = None,
                             approvals: Optional[Dict[str, Any]] = None,
                             variable_groups: Optional[Dict[str, Any]] = None,
-                            path: Optional[str] = None) -> Dict[str, Any]:
+                            path: Optional[str] = None,
+                            members: Optional[List[str]] = None) -> Dict[str, Any]:
         """Plan onboarding one new client in ONE plan (PRODUCTION). This tool changes nothing.
 
-        The preferred way to onboard a single client. Order: repo -> CI -> release -> groups -> permissions -> policies -> access.
+        The preferred way to onboard a single client. Order: repo -> CI -> release -> groups -> permissions -> policies -> access -> members.
+        Members are added last, only from the e-mails in ``members`` (a list; users who are already in the
+        Azure DevOps organization); none given, the client group stays empty.
         Everything is copied from the repo template and the release template; what the client
         already has is left out and listed in ``unchanged``, so a client whose onboarding
         stopped before the release plans only what is missing. Refused when the client already
@@ -40,7 +43,7 @@ def register(mcp: MCPServer) -> None:
         s = get_settings()
         inputs = _given(client=client, deployment_group=deployment_group, trigger_branch=trigger_branch,
                         variables=variables, secrets=secrets, approvals=approvals,
-                        variable_groups=variable_groups, path=path)
+                        variable_groups=variable_groups, path=path, members=members)
         return with_next(cap_lists(run_tool(lambda: plans.plan_client_onboard(get_ado(s), s, inputs)[1])))
 
     @mcp.tool(annotations=READ_ONLY)
@@ -56,7 +59,7 @@ def register(mcp: MCPServer) -> None:
         """Plan a release change for one existing client (PRODUCTION). This tool changes nothing.
 
         The preferred way to change a single client's release pipeline (onboarding order, for
-        new clients: repo -> CI -> release -> groups -> permissions -> policies -> access; use
+        new clients: repo -> CI -> release -> groups -> permissions -> policies -> access -> members; use
         client_plan_onboard for those). ``sync=True`` (default) syncs the client with the release
         template, keeping its CI, trigger branch and secrets, then sets the given values;
         ``sync=False`` only sets the given values. A sync that would drop stage secret variables

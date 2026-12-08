@@ -64,6 +64,14 @@ def world(monkeypatch):
             raise ValueError(w["fail"][inputs["client"]])
         return steps(inputs, "sync adds stage 'UAT'" if sync else "{c} variables change")
 
+    def members(ado, settings, client, emails, **kw):
+        w["calls"].append(("members", client, list(emails)))
+        if client in w["fail"]:
+            raise ValueError(w["fail"][client])
+        return StepSet([Step("1", "ensure_group_member", client, f"add {e} to group {client}", "perm",
+                             {"email": e}) for e in emails], [], {})
+
+    monkeypatch.setattr(bt, "collect_members_add", members)
     monkeypatch.setattr(bt, "collect_client_onboard", onboard)
     monkeypatch.setattr(bt, "collect_client_change", change)
     monkeypatch.setattr(bt, "check_sheet_live", lambda ado, s, sheet: list(w["live"]))
@@ -333,3 +341,128 @@ def test_show_puts_blocked_first_and_keeps_the_mcp_result_small(settings, world,
     assert len(json.dumps(shown)) < 30_000
     review = (settings.batches_dir / f"{batch.id}-review.txt").read_text(encoding="utf-8")
     assert "step 1 pending: needs CI definition PHR-C000 (created by an earlier step)" in review   # complete
+
+
+# ------------------------------------------------------------ group members (Task 6)
+def mbook(path, rows):
+    """Clients tab with the full header (``members`` included); rows are dicts by column."""
+    from phr_fleet.toolsets.batch import sheet as sh
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "Clients"
+    ws.append(sh.CLIENTS_COLUMNS)
+    for r in rows:
+        ws.append([r.get(c) for c in sh.CLIENTS_COLUMNS])
+    wb.save(path)
+    return path
+
+
+def members_batch(settings, tmp_path):
+    return bt.plan_batch_from_sheet(object(), settings, mbook(tmp_path / "m.xlsx", [
+        {"client": "aaa", "action": "members", "members": "b@x.com;a@x.com"},
+        {"client": "bbb", "action": "change"},
+        {"client": "ccc", "action": "onboard", "deployment_group": "DG", "members": "c@x.com"},
+    ]))
+
+
+def test_members_row_makes_one_entry_with_only_member_steps(settings, world, tmp_path):
+    batch, shown = members_batch(settings, tmp_path)
+    e = batch.entries[0]
+    assert (e.client, e.action, e.steps) == ("PHR-AAA", "members", 2)
+    plan = PlanStore(settings.plans_dir).load(e.plan_id)
+    assert plan.title == "Add members: PHR-AAA"
+    assert {s.kind for s in plan.steps} == {"ensure_group_member"}
+    assert e.inputs["members"] == ["b@x.com", "a@x.com"] and e.inputs["action"] == "members"
+    assert ("members", "PHR-AAA", ["b@x.com", "a@x.com"]) in world["calls"]
+    assert shown["members"] == 1 and shown["new"] == 1 and shown["existing"] == 1
+    assert any(ln.startswith("PHR-AAA: members, 2 steps") for ln in shown["client_lines"])
+    review = (settings.batches_dir / f"{batch.id}-review.txt").read_text(encoding="utf-8")
+    assert "members 1" in review
+
+
+def test_onboard_row_passes_members_through_inputs(settings, world, tmp_path):
+    members_batch(settings, tmp_path)
+    onboard = [c for c in world["calls"] if c[0] == "onboard"][0]
+    assert onboard[1] == {"client": "PHR-CCC", "deployment_group": "DG", "members": ["c@x.com"]}
+
+
+def test_replace_replans_a_members_entry(settings, world, tmp_path):
+    old, _ = members_batch(settings, tmp_path)
+    world["calls"].clear()
+    new, shown = bt.plan_batch_replace(object(), settings, old.id, "aaa")
+    assert world["calls"] == [("members", "PHR-AAA", ["b@x.com", "a@x.com"])]
+    assert new.supersedes == old.id and new.entries[0].action == "members" and new.entries[0].plan_id != old.entries[0].plan_id
+    assert shown["members"] == 1
+
+
+def _long_not_in_org(monkeypatch):
+    from phr_fleet.core.plans import NotInOrgError
+    emails = [f"{'x' * 60}{n:03d}@example.com" for n in range(40)]
+
+    def members(ado, settings, client, addresses, **kw):
+        raise NotInOrgError(emails, "o")
+    monkeypatch.setattr(bt, "collect_members_add", members)
+    return emails
+
+
+def test_replace_keeps_every_not_in_org_email_uncapped(settings, world, tmp_path, monkeypatch):
+    from phr_fleet.core.plans import NotInOrgError
+    old, _ = members_batch(settings, tmp_path)
+    emails = _long_not_in_org(monkeypatch)
+    with pytest.raises(NotInOrgError) as ei:
+        bt.plan_batch_replace(object(), settings, old.id, "aaa")
+    text = str(ei.value)
+    assert len(text) > 500 and text.startswith("PHR-AAA: ") and ei.value.emails == emails
+    assert all(e in text for e in emails)
+
+
+def test_refused_not_in_org_reason_is_uncapped(settings, world, monkeypatch):
+    emails = _long_not_in_org(monkeypatch)
+    planned, refused = bt._collect_each(object(), settings, [
+        {"client": "PHR-AAA", "action": "members", "members": ["a@x.com"]}])
+    assert planned == [] and len(refused["PHR-AAA"][0]) > 500
+    assert all(e in refused["PHR-AAA"][0] for e in emails)
+
+
+def test_members_entry_refused_names_the_client(settings, world, tmp_path):
+    world["fail"] = {"PHR-AAA": "ghost@x.com is not a user in the Azure DevOps organization o"}
+    with pytest.raises(ValueError, match=r"Clients row 2: PHR-AAA: ghost@x.com is not a user") as ei:
+        members_batch(settings, tmp_path)
+    assert "no batch was saved" in str(ei.value) and snapshot(settings) == set()
+
+
+def _onboard_steps(*kinds):
+    def onboard(ado, s, inputs):
+        name = inputs["client"]
+        return [StepSet([Step(str(i), k, name, f"{k} {name}", "p", {"t": 1}) for i, k in enumerate(kinds, 1)])]
+    return onboard
+
+
+def test_empty_group_note_only_for_entries_without_members(settings, world, monkeypatch, tmp_path):
+    def onboard(ado, s, inputs):
+        kinds = ("ensure_group", "ensure_group_member") if inputs.get("members") else ("ensure_group",)
+        return _onboard_steps(*kinds)(ado, s, inputs)
+    monkeypatch.setattr(bt, "collect_client_onboard", onboard)
+    batch, shown = bt.plan_batch_from_sheet(object(), settings, mbook(tmp_path / "n.xlsx", [
+        {"client": "aaa", "action": "onboard", "deployment_group": "DG"},
+        {"client": "bbb", "action": "onboard", "deployment_group": "DG", "members": "b@x.com"},
+    ]))
+    empty = [n for n in batch.notes if "created empty" in n]
+    assert len(empty) == 1 and "PHR-AAA" in empty[0] and "PHR-BBB" not in empty[0]
+    assert "group_plan_add_members" in empty[0]
+    assert not any("Groups are created EMPTY" in n for n in batch.notes)
+    assert any("Secret variables are created EMPTY" in n for n in batch.notes)
+    assert shown["notes"] == batch.notes
+
+
+def test_no_empty_group_note_when_every_onboard_has_members(settings, world, monkeypatch, tmp_path):
+    monkeypatch.setattr(bt, "collect_client_onboard", _onboard_steps("ensure_group", "ensure_group_member"))
+    batch, _ = bt.plan_batch_from_sheet(object(), settings, mbook(tmp_path / "n.xlsx", [
+        {"client": "bbb", "action": "onboard", "deployment_group": "DG", "members": "b@x.com"}]))
+    assert not any("created empty" in n for n in batch.notes)
+
+
+def test_members_only_batch_has_no_secret_note(settings, world, tmp_path):
+    batch, _ = bt.plan_batch_from_sheet(object(), settings, mbook(tmp_path / "n.xlsx", [
+        {"client": "aaa", "action": "members", "members": "a@x.com"}]))
+    assert batch.notes == []

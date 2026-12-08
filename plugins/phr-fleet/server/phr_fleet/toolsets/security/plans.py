@@ -9,7 +9,8 @@ Two plans, both copied from the repo template (``settings.repo_template``, e.g.
   display name holds the template code as a token ``swap_template`` renames
   (``core.naming.is_template_token``). Loose mentions (any case, or another client
   such as ``PHR-ABC-UK``) are reported as warnings and never copied. The client group gets the swapped
-  display name and description and is created EMPTY: members are never copied.
+  display name and description and is created EMPTY: members are added only from e-mails the
+  user gives (``group_plan_add_members``, onboarding step 8); never copied.
   A group that already exists is left alone (``check`` reports it unchanged; a
   different description is only a warning).
 * ``plan_permissions_apply`` (``permissions_plan_apply``): one
@@ -60,7 +61,8 @@ from ...core.ado import (GRAPH_API_VERSION, READBACK_ATTEMPTS, AdoError, Revisio
 from ...core.guard import TARGET_PARAM, guard_not_template, guard_step, guard_target
 from ...core.naming import (client_code, client_name, is_template_token, mentions_template,
                            swap_template)
-from ...core.plans import Pending, Plan, PlanStore, Step, StepSet, new_plan, pending_note
+from ...core.plans import (NotInOrgError, Pending, Plan, PlanStore, Step, StepSet, new_plan,
+                           pending_note)
 from ...core.redact import scrub
 from ...core.settings import Settings
 
@@ -271,13 +273,18 @@ def _base_params(settings: Settings, name: str) -> Dict[str, Any]:
             "repo_template": settings.repo_template}
 
 
-def _verify(step: Step, settings: Settings) -> None:
-    """Fail closed: every key present, same client, same org/project/repo template."""
+def _verify(step: Step, settings: Settings, required: Optional[Tuple[str, ...]] = None,
+            non_empty: Tuple[str, ...] = ()) -> None:
+    """Fail closed: every key present, same client, same org/project/repo template.
+
+    ``required`` defaults to ``REQUIRED_PARAMS[step.kind]``; a key listed in ``non_empty``
+    also counts as missing when it is an empty string."""
     p = step.params
-    required = REQUIRED_PARAMS.get(step.kind)
+    if required is None:
+        required = REQUIRED_PARAMS.get(step.kind)
     if required is None:
         raise ValueError(f"unknown security step kind {step.kind!r}")
-    missing = [k for k in required if p.get(k) is None]
+    missing = [k for k in required if p.get(k) is None or (k in non_empty and p.get(k) == "")]
     if missing:
         raise ValueError(f"plan step {step.id} is missing {missing}; create a new plan")
     if p["client"] != step.target or p[TARGET_PARAM] != step.target:
@@ -339,6 +346,8 @@ def _build(fn: Any, ado: Any, settings: Settings, name: str, first_id: int) -> T
         return fn(ado, settings, name, first_id)
     except AdoError as e:
         raise ValueError(f"{name}: {scrub(str(e))}") from None
+    except NotInOrgError:
+        raise   # names every e-mail: never re-scrubbed to the 500-character cap
     except ValueError as e:
         raise ValueError(scrub(str(e))) from None
 
@@ -380,7 +389,8 @@ def _group_steps(ado: Any, settings: Settings, name: str, first_id: int) -> Tupl
                                         f"the template's (renamed); it is not changed")
         else:
             summary = (f"create group {r['group_name']} in {settings.project} from {r['source_group']}, "
-                       "EMPTY (members are never copied)")
+                       "EMPTY (members are added only from e-mails the user gives (group_plan_add_members, "
+                       "onboarding step 8); never copied)")
             state = "create"
         params = {**_base_params(settings, name), "source_group": r["source_group"],
                   "group_name": r["group_name"], "group_hash": _group_hash(r)}
@@ -414,7 +424,8 @@ def plan_group_create(ado: Any, settings: Settings, client: str) -> Tuple[Plan, 
     name = client_name(client)
     _guard_or_value_error(settings, name)
     steps, info = _build(_group_steps, ado, settings, name, 1)
-    notes = ["Groups are created EMPTY: members are never copied. Add members in Azure DevOps."]
+    notes = ["Groups are created EMPTY: members are added only from e-mails the user gives "
+             "(group_plan_add_members, onboarding step 8); never copied."]
     return _finish(settings, f"Security groups for {name}: {len(steps)} group(s)", steps, name, info, notes)
 
 

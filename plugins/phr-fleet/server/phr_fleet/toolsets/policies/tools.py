@@ -27,7 +27,7 @@ def register(mcp: MCPServer) -> None:
     def policy_plan_apply(client: str) -> Dict[str, Any]:
         """Plan the client repo's main-branch policies, copied from the repo template's (PRODUCTION). This tool changes nothing.
 
-        Onboarding step 6 of 7 (order: repo -> CI -> release -> groups -> permissions -> policies -> access).
+        Onboarding step 6 of 8 (order: repo -> CI -> release -> groups -> permissions -> policies -> access -> members).
         ``client`` is a code (RIL) or name (PHR-RIL); it is
         never the repo template. Copied from the repo template (the PHR_REPO_TEMPLATE
         setting, e.g. PHR-ABC): every branch policy on its main branch (reviewers, build

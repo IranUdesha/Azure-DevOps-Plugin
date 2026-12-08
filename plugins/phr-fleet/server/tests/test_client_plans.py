@@ -19,13 +19,14 @@ from phr_fleet.core.settings import Settings
 from phr_fleet.mcp_support import READ_ONLY, with_next
 from phr_fleet.toolsets.clients import plans as cp
 from phr_fleet.toolsets.clients import tools as client_tools
+from test_members import FakeAdo as MembersFakeAdo
 
 CLIENT = "PHR-ZZTEST"
 SECRET = "S3cret-value-never-shown-0123"
 KINDS = [("repo", "ensure_repo"), ("ci", "ensure_build_folder"), ("release", "ensure_release_created"),
          ("groups", "ensure_group"), ("permissions", "ensure_repo_permissions"),
          ("policies", "ensure_branch_policy"), ("access", "ensure_project_access")]
-ORDER = "repo -> CI -> release -> groups -> permissions -> policies -> access"
+ORDER = "repo -> CI -> release -> groups -> permissions -> policies -> access -> members"
 
 
 @pytest.fixture
@@ -71,7 +72,7 @@ def _patch_parts(monkeypatch, present=()):
 def test_onboard_composes_all_stages_in_order(settings, monkeypatch):
     calls = _patch_parts(monkeypatch)
     plan, result = cp.plan_client_onboard(FakeAdo(), settings, {"client": "zztest", "deployment_group": "dg"})
-    assert sorted(calls) == sorted(cp.ONBOARD_ORDER)
+    assert sorted(calls) == sorted(cp.ONBOARD_ORDER[:-1])   # no members given: no members part
     assert [s.kind for s in plan.steps] == [k for _, k in KINDS]
     assert [s["id"] for s in result["steps"]] == [str(n) for n in range(1, 8)]
     assert all(s["state"] == "would_change" for s in result["steps"])
@@ -82,7 +83,12 @@ def test_onboard_composes_all_stages_in_order(settings, monkeypatch):
 
 
 def test_onboard_order_puts_groups_after_release():
-    assert cp.ONBOARD_ORDER == ("repo", "ci", "release", "groups", "permissions", "policies", "access")
+    assert cp.ONBOARD_ORDER[:7] == ("repo", "ci", "release", "groups", "permissions", "policies", "access")
+
+
+def test_onboard_order_puts_members_last():
+    assert cp.ONBOARD_ORDER[-1] == "members"
+    assert cp.ONBOARD_ORDER == ("repo", "ci", "release", "groups", "permissions", "policies", "access", "members")
 
 
 def test_onboard_refusal_after_release_names_the_way_out(settings, monkeypatch):
@@ -93,8 +99,15 @@ def test_onboard_refusal_after_release_names_the_way_out(settings, monkeypatch):
         cp.plan_client_onboard(FakeAdo({"name": CLIENT}), settings, {"client": "ZZTEST", "deployment_group": "dg"})
     msg = " ".join(str(e.value).split())
     assert "apply the same onboarding plan id again" in msg
-    assert "group_plan_create, permissions_plan_apply, policy_plan_apply and access_plan_apply, in that order" in msg
+    assert ("group_plan_create, permissions_plan_apply, policy_plan_apply and access_plan_apply, "
+            "then group_plan_add_members if it had members, in that order") in msg
     assert calls == []
+
+
+def test_stopped_onboarding_names_add_members():
+    text = " ".join(cp.STOPPED_ONBOARDING.split())
+    assert text.endswith("then group_plan_add_members if it had members, in that order")
+    assert "onboarding plan id" in text   # batch/sheet.py rewrites this phrase to "batch id"
 
 
 def test_onboard_refused_when_release_exists(settings, monkeypatch):
@@ -182,6 +195,144 @@ def test_plan_file_has_secret_names_only(settings, monkeypatch):
     assert "DB_PASSWORD" in text and SECRET not in text
 
 
+# ---------------------------------------------------------------- members (step 8)
+class OnboardAdo(MembersFakeAdo):
+    """The members fake, plus the release lookup onboarding makes first."""
+
+    def find_release_definition(self, name):
+        self.reads.append(("find_release_definition", name))
+        return None
+
+
+class _NoReadAdo:
+    def __getattr__(self, name):
+        raise AssertionError(f"Azure DevOps touched: {name}")
+
+
+def test_onboard_without_members_has_no_member_step(settings, monkeypatch):
+    calls = _patch_parts(monkeypatch)
+    monkeypatch.setattr(cp, "collect_members_add",
+                        lambda *a, **k: pytest.fail("members part without members"))
+    for given in ({}, {"members": None}, {"members": []}):
+        plan, result = cp.plan_client_onboard(FakeAdo(), settings,
+                                              {"client": "zztest", "deployment_group": "dg", **given})
+        assert [s.kind for s in plan.steps] == [k for _, k in KINDS]
+        assert len(result["steps"]) == 7
+    assert "members" not in calls
+
+
+def test_onboard_with_members_appends_member_steps_last_pending(settings, monkeypatch):
+    _patch_parts(monkeypatch)
+    ado = OnboardAdo(client_group=False)
+    ado.add_user("b@x.com", "Bee")
+    ado.add_user("A@x.com", "Ay")
+    plan, result = cp.plan_client_onboard(
+        ado, settings, {"client": "zztest", "deployment_group": "dg", "members": [" b@x.com ", "A@x.com", "a@X.com"]})
+    kinds = [s.kind for s in plan.steps]
+    assert kinds[:7] == [k for _, k in KINDS] and kinds[7:] == ["ensure_group_member"] * 2
+    assert [s["id"] for s in result["steps"]] == [str(n) for n in range(1, 10)]
+    tail = result["steps"][7:]
+    assert [t["state"].split(" (")[0] for t in tail] == ["pending: needs group PHR-ZZTEST"] * 2
+    assert [plan.steps[7].params["email"], plan.steps[8].params["email"]] == ["A@x.com", "b@x.com"]
+    assert ado.writes == []
+
+
+def test_onboard_plans_members_pending_though_main_has_no_policies_yet(settings, monkeypatch):
+    """Policies arrive at step 6 of the same plan: no plan-time branch-policy check here."""
+    _patch_parts(monkeypatch)
+    ado = OnboardAdo(client_group=False, repo=False)
+    ado.add_user("a@x.com", "Ay")
+    plan, result = cp.plan_client_onboard(
+        ado, settings, {"client": "zztest", "deployment_group": "dg", "members": ["a@x.com"]})
+    assert plan.steps[-1].kind == "ensure_group_member"
+    assert result["steps"][-1]["state"].startswith("pending: needs group PHR-ZZTEST")
+
+
+def test_onboard_with_existing_group_leaves_present_member_out(settings, monkeypatch):
+    _patch_parts(monkeypatch)
+    ado = OnboardAdo()
+    here = ado.add_user("here@x.com", "Here")
+    ado.add_user("new@x.com", "New")
+    ado.memberships[ado.group("PHR-ZZTEST")["descriptor"]].add(here)
+    plan, result = cp.plan_client_onboard(
+        ado, settings, {"client": "zztest", "deployment_group": "dg", "members": ["here@x.com", "new@x.com"]})
+    assert [s.params["email"] for s in plan.steps if s.kind == "ensure_group_member"] == ["new@x.com"]
+    assert any("here@x.com is already a member" in u for u in result["unchanged"])
+
+
+@pytest.mark.parametrize("bad", ["a@x.com;b@x.com", ["not-an-email"], 5])
+def test_onboard_bad_members_refused_before_any_read(settings, monkeypatch, bad):
+    calls = _patch_parts(monkeypatch)
+    with pytest.raises(ValueError, match="e-mail"):
+        cp.plan_client_onboard(_NoReadAdo(), settings,
+                               {"client": "zztest", "deployment_group": "dg", "members": bad})
+    assert calls == [] and not settings.plans_dir.exists()
+
+
+def test_onboard_not_in_org_member_refuses_whole_plan(settings, monkeypatch):
+    _patch_parts(monkeypatch)
+    ado = OnboardAdo(client_group=False)
+    with pytest.raises(ValueError, match="not users in the Azure DevOps organization o: ghost@x.com"):
+        cp.plan_client_onboard(ado, settings,
+                               {"client": "zztest", "deployment_group": "dg", "members": ["ghost@x.com"]})
+    assert not settings.plans_dir.exists() and ado.writes == []
+
+
+def test_onboard_never_contains_removal_steps(settings, monkeypatch):
+    _patch_parts(monkeypatch)
+    ado = OnboardAdo()
+    ado.add_user("a@x.com", "Ay")
+    plan, _ = cp.plan_client_onboard(
+        ado, settings, {"client": "zztest", "deployment_group": "dg", "members": ["a@x.com"]})
+    assert plan.steps and all(s.kind != "ensure_group_member_removed" for s in plan.steps)
+    from phr_fleet.toolsets.security import members as members_mod
+    monkeypatch.setattr(members_mod, "collect_members_remove",
+                        lambda *a, **k: pytest.fail("the remove collector must never run"))
+    cp.plan_client_onboard(ado, settings,
+                           {"client": "zztest", "deployment_group": "dg", "members": ["a@x.com"]})
+
+
+def test_change_plan_has_no_members_parameter():
+    import inspect
+    assert "members" not in _tools()["client_plan_change"].input_schema["properties"]
+    assert "members" in _tools()["client_plan_onboard"].input_schema["properties"]
+    assert "members" not in inspect.signature(cp.collect_client_change).parameters
+    assert "members" not in inspect.signature(cp.plan_client_change).parameters
+
+
+def test_note_says_group_empty_when_no_member_step(settings, monkeypatch):
+    _patch_parts(monkeypatch)
+    _, result = cp.plan_client_onboard(FakeAdo(), settings, {"client": "zztest", "deployment_group": "dg"})
+    assert result["notes"] == [
+        "The client group is created empty (no members were given): add people later with "
+        "group_plan_add_members. Secret variables are created EMPTY: set their values in Azure DevOps."]
+
+
+def test_note_has_no_empty_group_claim_with_member_step(settings, monkeypatch):
+    _patch_parts(monkeypatch)
+    ado = OnboardAdo(client_group=False)
+    ado.add_user("a@x.com", "Ay")
+    _, result = cp.plan_client_onboard(
+        ado, settings, {"client": "zztest", "deployment_group": "dg", "members": ["a@x.com"]})
+    assert result["notes"] == ["Secret variables are created EMPTY: set their values in Azure DevOps."]
+
+
+def test_members_only_plan_has_no_secrets_note(settings):
+    ado = MembersFakeAdo()
+    ado.add_user("a@x.com", "Ay")
+    ss = cp.collect_members_add(ado, settings, "zztest", ["a@x.com"])
+    plan, result = cp.build_client_plan("Add members: PHR-ZZTEST", "PHR-ZZTEST", [ss])
+    assert [s.kind for s in plan.steps] == ["ensure_group_member"]
+    assert result["notes"] == [] and cp._notes(plan) == []
+
+
+def test_note_for_change_plan_is_secrets_only(settings, monkeypatch):
+    monkeypatch.setattr(cp, "collect_release_change", lambda *a, **k: StepSet(
+        [_step("ensure_release_sync")], [], {"1": "would_change"}))
+    _, result = cp.plan_client_change(FakeAdo({"name": CLIENT}), settings, {"client": "ZZTEST"})
+    assert result["notes"] == ["Secret variables are created EMPTY: set their values in Azure DevOps."]
+
+
 # ---------------------------------------------------------- reduced end-to-end
 class World:
     """In-memory Azure DevOps: which of the seven areas exist for the client."""
@@ -257,7 +408,7 @@ def test_tools_registered_read_only():
         assert "apply(plan_id, confirm)" in doc and "<plan id> <n>" in doc
     assert set(tools["client_plan_onboard"].input_schema["properties"]) == {
         "client", "deployment_group", "trigger_branch", "variables", "secrets", "approvals",
-        "variable_groups", "path"}
+        "variable_groups", "path", "members"}
     assert set(tools["client_plan_change"].input_schema["properties"]) == {
         "client", "sync", "variables", "secrets", "approvals", "deployment_group", "trigger_branch",
         "variable_groups", "allow_stage_removal", "allow_sync_loss"}

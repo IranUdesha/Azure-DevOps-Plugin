@@ -24,11 +24,13 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from ...core.ado import AdoError
 from ...core.naming import client_name
-from ...core.plans import PLAN_ID_RE, Plan, PlanStore, StepSet, new_plan_id
+from ...core.plans import PLAN_ID_RE, NotInOrgError, Plan, PlanStore, StepSet, new_plan_id
 from ...core.redact import scrub
 from ...core.settings import Settings
-from ..clients.plans import build_client_plan, collect_client_change, collect_client_onboard
+from ..clients.plans import (EMPTY_GROUP_NOTE, SECRETS_NOTE, build_client_plan, collect_client_change,
+                             collect_client_onboard)
 from ..release.plans import CLIENT_RE, _load_release_template, _non_canonical, collect_release_rollback
+from ..security.members import ADD as MEMBER_STEP, collect_members_add
 from .sheet import ClientRow, SheetError, check_sheet_live, read_sheet
 
 __all__ = ["BATCH_ID_RE", "CONFIRM_FORMAT", "BatchEntry", "Batch", "BatchStore", "SheetError",
@@ -45,6 +47,7 @@ MAX_CLIENT_WARNINGS = 50   # warnings per client in the batch_show result (the r
 _FLAGS = ("action", "sync", "allow_stage_removal", "allow_sync_loss")
 # ``core.backup.save`` names a backup ``<local time>_rev<revision>.json``.
 _BACKUP_NAME = re.compile(r"(\d{8}-\d{6})_rev(\d+)\.json")
+MEMBERS_STAY = "Rollback restores release definitions only: group members added by the batch stay."
 SECRETS_NOT_RESTORED = ("Secret values are not restored: backups hold none. Secret values lost by a sync "
                         "must be set again in Azure DevOps.")
 
@@ -150,7 +153,7 @@ def _row_inputs(row: ClientRow) -> Dict[str, Any]:
     """The release inputs of a sheet row, plus its action and flags (for ``replace``)."""
     raw = {"client": row.client, "deployment_group": row.deployment_group, "trigger_branch": row.trigger_branch,
            "secrets": row.secrets, "variables": row.variables, "approvals": row.approvals,
-           "variable_groups": row.variable_groups}
+           "variable_groups": row.variable_groups, "members": row.members}
     inputs: Dict[str, Any] = {k: v for k, v in raw.items() if v is not None and v != "" and v != [] and v != {}}
     inputs.update(action=row.action, sync=row.sync, allow_stage_removal=row.allow_stage_removal,
                   allow_sync_loss=row.allow_sync_loss)
@@ -159,7 +162,8 @@ def _row_inputs(row: ClientRow) -> Dict[str, Any]:
 
 def _collect(ado: Any, settings: Settings, stored: Mapping[str, Any]) -> Tuple[Plan, List[StepSet]]:
     """Plan one client from stored inputs, saving nothing. ValueError names the client.
-    ``action`` is ``onboard``, ``change`` (``sync`` and the allow flags) or ``rollback``
+    ``action`` is ``onboard`` (``members`` optional), ``change`` (``sync`` and the allow flags),
+    ``members`` (``members``: add those users to the client group) or ``rollback``
     (``backup_file``, the exact backup to restore)."""
     inputs = {k: v for k, v in stored.items() if k not in _FLAGS}
     name = client_name(inputs["client"])
@@ -173,6 +177,11 @@ def _collect(ado: Any, settings: Settings, stored: Mapping[str, Any]) -> Tuple[P
                                           allow_stage_removal=stored["allow_stage_removal"],
                                           allow_sync_loss=stored["allow_sync_loss"])
             title = f"Change client: {name}"
+        elif action == "members":
+            if not inputs.get("members"):
+                raise ValueError("a members entry needs its e-mail addresses")
+            parts = [collect_members_add(ado, settings, name, inputs["members"])]
+            title = f"Add members: {name}"
         elif action == "rollback":
             if not inputs.get("backup_file"):   # never "the newest": the batch names its backup
                 raise ValueError("a rollback entry needs its backup file")
@@ -180,12 +189,21 @@ def _collect(ado: Any, settings: Settings, stored: Mapping[str, Any]) -> Tuple[P
             title = f"Roll back client: {name}"
         else:
             raise ValueError(f"unknown action {action!r}")
+    except NotInOrgError as e:   # names every e-mail: only the PAT is masked, never truncated
+        named = NotInOrgError(e.emails, "")
+        named.args = (_uncapped(f"{name}: {e}"),)
+        raise named from None
     except ValueError as e:
         raise ValueError(f"{name}: {scrub(str(e))}") from None
     except AdoError as e:
         raise _named_ado_error(name, e) from None
     plan, _ = build_client_plan(title, name, parts)
     return plan, parts
+
+
+def _uncapped(text: str) -> str:
+    """``scrub`` (masks the PAT) without its length cap."""
+    return scrub(text, cap=len(text) + 3)
 
 
 def _named_ado_error(name: str, e: AdoError) -> AdoError:
@@ -206,7 +224,8 @@ def _collect_each(ado: Any, settings: Settings,
         try:
             planned.append((_collect(ado, settings, stored)[0], stored))
         except (ValueError, AdoError) as e:
-            refused[client_name(stored["client"])] = [scrub(str(e))]
+            refused[client_name(stored["client"])] = [_uncapped(str(e)) if isinstance(e, NotInOrgError)
+                                                      else scrub(str(e))]
     return planned, refused
 
 
@@ -269,6 +288,21 @@ def _named(names: List[str]) -> str:
     return text + (f" and {len(names) - MAX_NAMED} more" if len(names) > MAX_NAMED else "")
 
 
+def _plan_notes(planned: List[Tuple[Plan, Mapping[str, Any]]]) -> List[str]:
+    """Batch notes, per entry as for one client (``clients.plans._notes``): the empty-group
+    note names the entries whose plan creates a group and adds no member to it; the secrets
+    note applies unless every plan only adds members."""
+    kinds = {plan.id: {s.kind for s in plan.steps} for plan, _ in planned}
+    empty = sorted({client_name(stored["client"]) for plan, stored in planned
+                    if "ensure_group" in kinds[plan.id] and MEMBER_STEP not in kinds[plan.id]})
+    notes: List[str] = []
+    if empty:
+        notes.append(f"{_named(empty)}: {EMPTY_GROUP_NOTE.strip()}")
+    if any(k - {MEMBER_STEP} for k in kinds.values()):
+        notes.append(SECRETS_NOTE)
+    return notes
+
+
 def plan_batch_from_sheet(ado: Any, settings: Settings, path: Any) -> Tuple[Batch, Dict[str, Any]]:
     """Check the sheet, plan every client, then save the plans and the batch record. Any
     error (sheet, live check, or one client's plan) refuses the whole batch and saves nothing."""
@@ -285,8 +319,7 @@ def plan_batch_from_sheet(ado: Any, settings: Settings, path: Any) -> Tuple[Batc
     planned, refused = _collect_each(ado, settings, [_row_inputs(r) for r in sheet.rows])
     if refused:
         raise _refuse_clients(refused, {r.client: r.row for r in sheet.rows})
-    notes = ["Groups are created EMPTY and secret variables EMPTY: set members and secret values "
-             "in Azure DevOps."] if any(plan.steps for plan, _ in planned) else []
+    notes = _plan_notes(planned)
     batch = _save_batch(settings, planned, path.name, sheet.sha256, notes)
     return batch, batch_show(settings, batch.id)
 
@@ -466,7 +499,8 @@ def plan_batch_rollback(ado: Any, settings: Settings, batch_id: str) -> Tuple[Ba
     (read from their result files), i.e. the definition before the batch first touched it. A backup path
     outside ``backup_dir/<client>/`` or a missing backup refuses the whole rollback. It
     restores release definitions only; the notes list clients onboarded by the batch (their
-    created resources are not deleted) and say secret values are not restored."""
+    created resources are not deleted), say secret values are not restored and, when the chain
+    added group members, that they stay."""
     store = BatchStore(settings.batches_dir)
     chain = _chain(store, batch_id)
     found, statuses, refused = _read_results(settings, chain)
@@ -474,6 +508,8 @@ def plan_batch_rollback(ado: Any, settings: Settings, batch_id: str) -> Tuple[Ba
         raise _refuse_clients(refused)
     onboarded = sorted({e.client for b in chain for e in b.entries if e.action == "onboard"
                         and statuses.get(e.client, set()) & {"done", "failed"}})
+    adds_members = any(e.action == "members" or (e.action == "onboard" and e.inputs.get("members"))
+                       for b in chain for e in b.entries)
     if not found:
         why = (f"batch {batch_id}: nothing to roll back: no apply of it (or of a batch it superseded) "
                "wrote a release definition backup")
@@ -481,6 +517,8 @@ def plan_batch_rollback(ado: Any, settings: Settings, batch_id: str) -> Tuple[Ba
             why += (f". {_named(onboarded)} were onboarded by this batch: the repo, groups, CI pipeline, branch "
                     "policies and release pipeline created for them are not deleted (no-delete rule). Decide in "
                     "Azure DevOps whether to remove them")
+        if adds_members:
+            why += ". " + MEMBERS_STAY
         raise ValueError(why)
     stored = [{"client": c, "action": "rollback", "backup_file": str(min(found[c])[2])} for c in sorted(found)]
     planned, refused = _collect_each(ado, settings, stored)
@@ -491,6 +529,8 @@ def plan_batch_rollback(ado: Any, settings: Settings, batch_id: str) -> Tuple[Ba
         notes.append(f"Only release definitions are restored. {_named(onboarded)} were onboarded by this batch: "
                      "the repo, groups, CI pipeline, branch policies and release pipeline created for them are "
                      "not deleted (no-delete rule). Decide in Azure DevOps whether to remove them.")
+    if adds_members:
+        notes.append(MEMBERS_STAY)
     raw = (settings.batches_dir / f"{batch_id}.json").read_bytes()
     batch = _save_batch(settings, planned, f"rollback of {batch_id}", hashlib.sha256(raw).hexdigest(), notes)
     return batch, batch_show(settings, batch.id)
@@ -558,6 +598,7 @@ def batch_show(settings: Settings, batch_id: str) -> Dict[str, Any]:
               "existing": sum(e.action == "change" for e in batch.entries),
               "syncs": sum(e.action == "change" and bool(e.inputs.get("sync")) for e in batch.entries),
               "updates": sum(e.action == "change" and not e.inputs.get("sync") for e in batch.entries),
+              "members": sum(e.action == "members" for e in batch.entries),
               "clients": len(batch.entries), "count": batch.count, "blocked": len(blocked_clients)}
     text = [f"Batch {batch.id}: {batch.source_name}", f"Created: {batch.created}",
             f"Target: {batch.org}/{batch.project}; templates {batch.release_template}, {batch.repo_template}"]

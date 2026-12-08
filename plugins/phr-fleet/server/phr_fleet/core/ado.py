@@ -152,7 +152,7 @@ class AdoClient:
     # -------------------------------------------------------- generic writes
     # Only ensurers call these, inside apply, after the write guard. POST and PATCH
     # are never retried (a timeout after the server accepted the call would repeat
-    # it); PUT is retried because it replaces the whole object.
+    # it); PUT is retried because it replaces the whole object. DELETE is never retried.
     def post_json(self, url: str, body: Any, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """WRITE: POST ``body`` and return the JSON object response. Not retried."""
         return _write_result(self._req("POST", url, params=params, json=body), url)
@@ -164,6 +164,10 @@ class AdoClient:
     def patch_json(self, url: str, body: Any, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """WRITE: PATCH ``body`` and return the JSON object response. Not retried."""
         return _write_result(self._req("PATCH", url, params=params, json=body), url)
+
+    def delete_json(self, url: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """WRITE: DELETE ``url``; ``{}`` for 204 or an empty body. Not retried."""
+        return _write_result(self._req("DELETE", url, params=params), url)
 
     # ---------------------------------------------------- release definitions
     def list_release_definitions(self, search: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -255,7 +259,7 @@ def scope_hint(method: str, url: str) -> Optional[tuple]:
             return "reading identities", SCOPE_IDENTITY_READ
         if "/_apis/graph" in u:
             if write:
-                return "creating security groups (Graph)", SCOPE_GRAPH_MANAGE
+                return "creating security groups or changing group members (Graph)", SCOPE_GRAPH_MANAGE
             return "reading security groups (Graph)", SCOPE_GRAPH_READ
     if "/_apis/build" in u:
         if write:

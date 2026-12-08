@@ -17,7 +17,7 @@ Created by Iran Udesha, Senior DevOps Engineer.
 
 ## MCP server
 
-`phr-fleet-mcp` is a stdio MCP server that the plugin's `.mcp.json` starts with `uv`. It gives Claude Code 30 tools for the PRODUCTION Azure DevOps organization and project set in the plugin's options. Twenty-nine are read-only or only save a plan (the one local file write is `batch_sheet_template`); `apply` is the one tool that writes. Clients may be named `RIL`, `ril` or `PHR-RIL`.
+`phr-fleet-mcp` is a stdio MCP server that the plugin's `.mcp.json` starts with `uv`. It gives Claude Code 32 tools for the PRODUCTION Azure DevOps organization and project set in the plugin's options. Thirty-one are read-only or only save a plan (the one local file write is `batch_sheet_template`); `apply` is the one tool that writes. Clients may be named `RIL`, `ril` or `PHR-RIL`.
 
 | Tool | What it does |
 |---|---|
@@ -39,9 +39,11 @@ Created by Iran Udesha, Senior DevOps Engineer.
 | `group_plan_create` | Plans the client's security groups: the repo template's client-specific groups, renamed and created empty. |
 | `permissions_plan_apply` | Plans the client repo's permissions, copied from the repo template's repo permissions with client groups swapped in. |
 | `access_plan_apply` | Plans read access for the client groups on the project, the client CI and the client release: a fixed standard (ADR-0019), not copied. |
+| `group_plan_add_members` | Plans adding users, by e-mail, to the client's security group (onboarding step 8 of 8). Users only; a user who is not in the Azure DevOps organization refuses the plan and is never added to it. Needs an enabled, blocking branch policy on the client repo's `main` first (refused with "apply policy_plan_apply first" otherwise). Already a member: unchanged. Never removes anyone. |
+| `group_plan_remove_members` | Plans REMOVING users from the client's security group. A removal-only plan, made only after the user explicitly approved removing these people. Not a member: unchanged. |
 | `ci_plan_create` | Plans the client CI definition in `\PHR-<CODE>`, cloned from the repo template's, and its authorization to check out `PHR-Pipelines`. |
 | `policy_plan_apply` | Plans the branch policies on the client repo's `main`, copied from the repo template's. |
-| `client_plan_onboard` | Plans onboarding ONE new client in one plan: repo, CI, release, groups, permissions, policies, access. What the client already has is left out. |
+| `client_plan_onboard` | Plans onboarding ONE new client in one plan: repo, CI, release, groups, permissions, policies, access, and members when `members` e-mails are given. What the client already has is left out. |
 | `client_plan_change` | Plans a release change for ONE existing client: sync with the release template and/or set values, in one step. Refuses a sync that would drop a stage secret variable or a release variable group unless `allow_sync_loss`. |
 | `batch_sheet_template` | Writes a blank batch sheet (`.xlsx`) at a new local path. Changes nothing in Azure DevOps. |
 | `batch_plan_from_sheet` | Plans a batch from a filled-in sheet (`.xlsx` or `.csv`): one client plan per row. Any error in any row saves nothing. |
@@ -57,7 +59,7 @@ Created by Iran Udesha, Senior DevOps Engineer.
 1. Ask for a plan tool (`client_plan_*`, `release_plan_*`, a provisioning plan tool: see "Provisioning a new client"; or a batch tool: see "Batches"). It saves a plan in `~/.phr-fleet/plans/` and returns the plan id and a one-line summary per step (names only, never values). It changes nothing.
 2. Review the plan in the plan tool's own result: its warnings, errors and per-step state are shown there. `plan_show` shows the saved steps (summary, changes, pending). A client plan (`client_plan_*`, and every plan of a batch) also saves its warnings and plan-time step states (for example `blocked: ...`), and `plan_show` shows them. A plan made by a per-area plan tool (`release_plan_*` for one client, the provisioning plan tools) does **not** save its warnings in the plan file: to see them again, make the plan again. `batch_show` lists, per client, its plan id, the `allow_stage_removal` / `allow_sync_loss` flags set and any blocked or pending step; clients with a blocked step are counted and listed first.
 3. Call `apply` with `plan_id` and `confirm` set to what you typed: the plan id, a space, and the number of clients the plan changes (for example `20261207-093000-a1b2c3 2`). Claude must ask you first and must not apply a plan you did not approve. A wrong `confirm` stops the call after the plan file is read and before any Azure DevOps access.
-4. `apply` re-renders each step and refuses it as stale if the target or release template changed since the plan. A create then POSTs the new definition (there is nothing to back up, so no backup is made). A sync, update or rollback saves a backup of the current definition and then PUTs. A 409 revision conflict fails that step and is never forced. Pass `continue_on_error` to carry on after a failed step in a bulk run. Provisioning steps follow the same pattern; their checks are described under "Provisioning a new client".
+4. `apply` re-renders each step and refuses it as stale if the target or release template changed since the plan. A create then POSTs the new definition (there is nothing to back up, so no backup is made). A sync, update or rollback saves a backup of the current definition and then PUTs. A 409 revision conflict fails that step and is never forced. Pass `continue_on_error` to carry on after a failed step in a bulk run; a group-member step still never runs after an earlier failed or skipped step of its plan (it comes back `skipped`), so members are added only once every earlier step succeeded. Provisioning steps follow the same pattern; their checks are described under "Provisioning a new client".
 
 The result lists each step as `changed`, `unchanged`, `failed` or `skipped`, with the backup paths and the audit log folder. Re-running a finished plan changes nothing. See ADR-0015.
 
@@ -71,8 +73,8 @@ Tools return compact summaries because Claude Code limits MCP output to 25,000 t
 
 ### Client plans
 
-- `client_plan_onboard` makes one plan for a new client, in the order repo, CI, release, groups, permissions, policies, access. Its release inputs are those of `release_plan_create` (`deployment_group` is required). A client that already has a release definition is refused: it is an existing client. A repo or CI that already exists comes back `unchanged`, so a client whose onboarding stopped before the release plans only what is missing. If it stopped after the release step (at groups, permissions, policies or access), the client now has a release and is refused: apply the same plan id again (finished steps come back unchanged), or, if that plan is out of date, plan the rest with `group_plan_create`, `permissions_plan_apply`, `policy_plan_apply` and `access_plan_apply`, in that order.
-- `client_plan_change` makes one release step: sync with the release template (default), then set the values given. It is one PUT per client, with a backup first; a 409 revision conflict aborts that client. `sync=False` only sets values. A client with no release definition is refused.
+- `client_plan_onboard` makes one plan for a new client, in the order repo, CI, release, groups, permissions, policies, access, members. Its release inputs are those of `release_plan_create` (`deployment_group` is required); it also takes an optional `members` list of e-mails (see "Group members"). With no `members` there is no member step and the group stays empty. A client that already has a release definition is refused: it is an existing client. A repo or CI that already exists comes back `unchanged`, so a client whose onboarding stopped before the release plans only what is missing. If it stopped after the release step (at groups, permissions, policies, access or members), the client now has a release and is refused: apply the same plan id again (finished steps come back unchanged), or, if that plan is out of date, plan the rest with `group_plan_create`, `permissions_plan_apply`, `policy_plan_apply` and `access_plan_apply`, then `group_plan_add_members` if it had members, in that order.
+- `client_plan_change` takes no members: it makes one release step: sync with the release template (default), then set the values given. It is one PUT per client, with a backup first; a 409 revision conflict aborts that client. `sync=False` only sets values. A client with no release definition is refused. Members of an existing client are added with `group_plan_add_members` and removed with `group_plan_remove_members`.
 - **What a sync would drop** is listed by name. Refused unless `allow_sync_loss`: stage **secret** variables (their value is lost for good; backups hold no secrets) and release-level variable groups. Warnings only: non-secret stage variables, stage gates, conditions and schedules. Stages the release template no longer has are removed only with `allow_stage_removal`.
 
 ### Batches
@@ -82,7 +84,7 @@ A batch is many client plans approved and applied together. Each client keeps it
 1. **Sheet.** `batch_sheet_template` (MCP) or `phr-fleet sheet-template PATH` (CLI) writes a blank `.xlsx`. Fill it in (see "The sheet").
 2. **Plan.** `batch_plan_from_sheet` (or `phr-fleet batch-plan SHEET`) checks every row, plans one client per row, saves the plans and the batch, and returns the review. Any error in any row refuses the whole sheet and saves nothing; the errors are listed by tab and row, and every client that cannot be planned is listed with its sheet row. For a large sheet, plan it with the CLI, `phr-fleet batch-plan SHEET`: planning a 100-row onboarding sheet in one MCP call can be slow. Then review the batch with `batch_show` in Claude Code or `phr-fleet batch-show ID`.
 3. **Review.** `batch_show` (or `phr-fleet batch-show ID`): counts, grouped changes (for example "30 clients: sync adds stage UAT"), one line per client, warnings. The full review is written to a file under `~/.phr-fleet/batches/`. For one client's detail use `plan_show` with its plan id.
-4. **Fix one client.** `batch_plan_replace` (or `phr-fleet batch-replace ID CLIENT`) re-plans that client into a NEW batch; approve the new batch. An `onboard` client whose release definition now exists (an earlier apply created it) is refused, because onboarding refuses an existing client: finish it with the per-area plan tools (`repo_plan_create`, `group_plan_create`, `permissions_plan_apply`, `ci_plan_create`, `policy_plan_apply`, `access_plan_apply`), each of which plans only what is missing.
+4. **Fix one client.** `batch_plan_replace` (or `phr-fleet batch-replace ID CLIENT`) re-plans that client into a NEW batch; approve the new batch. An `onboard` client whose release definition now exists (an earlier apply created it) is refused, because onboarding refuses an existing client: finish it with the per-area plan tools (`repo_plan_create`, `group_plan_create`, `permissions_plan_apply`, `ci_plan_create`, `policy_plan_apply`, `access_plan_apply`, `group_plan_add_members`), each of which plans only what is missing.
 5. **Apply.** `apply` with the batch id and `confirm` = `<batch id> <count>`, typed by you. Up to `PHR_APPLY_WORKERS` clients run at once; within a client, steps run in order and stop at the first failure; one failed client never stops the others. The result lists each client as done, unchanged, failed (step and reason) or not run, with totals and a result file. One apply of a batch runs at a time (a lock file).
 6. **Resume.** Apply the same batch id again with the same confirmation. Finished steps are unchanged; failed and not-run clients continue.
 
@@ -99,7 +101,7 @@ You run this; Claude never runs it, and never hands you a command with the confi
 **Template sync to every client.** `batch_plan_sync_all` lists every `PHR-*` release definition except the templates, in name order, and splits them into batches of at most `PHR_BATCH_MAX`. `first_batch_size` (for example 2) makes a small first batch to look at first. Each batch is approved and applied on its own. A batch holding a refused client (for example a sync loss not allowed) is not saved; the refused clients are listed (over MCP the first 50, with a count of the rest). A definition whose name is not canonical (for example lowercase `phr-x`, or `PHR-ZzTest`) is listed as refused: rename it in Azure DevOps first. `release_plan_sync` no longer has `all_clients`; for a list of clients it makes one batch.
 
 **Batch rollback.** `batch_plan_rollback` (or `phr-fleet batch-rollback ID`) makes a batch that restores the release definitions the batch changed, from the oldest backup that batch's applies wrote (including those of a batch it superseded). Approve and apply it like any batch.
-- It restores **release definitions only**. Repos, groups, CI definitions and policies created by onboarding are not deleted (nothing in the plugin deletes); the plan lists them so a person can decide.
+- It restores **release definitions only**. Repos, groups, CI definitions and policies created by onboarding are not deleted (the only removal the plugin ever makes is a group member, and only in a removal-only plan the user explicitly approved (see "Group members")); the plan lists them so a person can decide. Group members added by an onboarding batch are left in place, and the rollback result says so.
 - It **cannot restore secret values**: backups hold none. Set them again in Azure DevOps.
 
 ### The sheet
@@ -108,14 +110,15 @@ A workbook (`.xlsx`) or a `.csv` (the `Clients` tab only, comma-separated). `.xl
 
 | Tab | Columns | Notes |
 |---|---|---|
-| `Clients` | `client`, `action` (`onboard` or `change`), `sync` (`yes`/`no`; default `yes` for `change`), `deployment_group`, `trigger_branch`, `secrets` (names, `;`-separated), `allow_stage_removal` (`yes`/`no`), `allow_sync_loss` (`yes`/`no`, default `no`), `notes` (ignored) | One row per client. `deployment_group` is required for `onboard`. |
+| `Clients` | `client`, `action` (`onboard`, `change` or `members`), `sync` (`yes`/`no`; default `yes` for `change`), `deployment_group`, `trigger_branch`, `secrets` (names, `;`-separated), `members` (e-mails, `;`-separated), `allow_stage_removal` (`yes`/`no`), `allow_sync_loss` (`yes`/`no`, default `no`), `notes` (ignored) | One row per client. `deployment_group` is required for `onboard`. `members` is allowed on `onboard` rows (added as the last onboarding step) and on `members` rows, which add people to an existing client's group and read only `client` and `members` (no other tab may name that client). A `change` row with members is an error. The sheet never removes anyone. |
 | `Variables` | `client`, `name`, `value` | One release-level variable value per row. |
 | `Approvals` | `client`, `stage`, `pre`, `post`, `mode` | Optional. `pre` and `post` are approver e-mails, `;`-separated. `mode` is `all`, `any` or `sequence`. |
 | `VariableGroups` | `client`, `stage`, `group_ids` | Optional. Group ids, `;`-separated. |
 
 The checks, before any plan is made:
 - client names are valid, unique in `Clients`, and never a template; every `Variables`, `Approvals` and `VariableGroups` row names a client listed in `Clients`;
-- `onboard` needs no release definition; `change` needs an existing one;
+- `onboard` needs no release definition; `change` needs an existing one; `members` needs the client's group to exist (else: finish onboarding first);
+- every `members` e-mail is a user already in the Azure DevOps organization (an address that is not is an error on its row; invite them first);
 - the deployment group exists, every approver e-mail resolves, variable group ids exist and stage names exist in the template;
 - **secrets are names only**: a variable name that looks like a credential, a variable that is both a value and a secret, and a cell value that looks like a credential are all refused (the value is never repeated in the error);
 - a `deployment_group`, `trigger_branch` or variable name that looks like a credential is refused too;
@@ -125,7 +128,7 @@ Not a sheet check but a **plan-time warning**, shown in the review: for `onboard
 
 ### Provisioning a new client
 
-`client_plan_onboard` composes the seven tools below into one plan. Seven plan tools build a client: six copy from the templates (ADR-0018), the seventh applies a fixed read-only standard (ADR-0019). Each one reads the live template, swaps the template code for the client code, and saves a plan. Nothing is written until you `apply` that plan.
+`client_plan_onboard` composes the tools below into one plan. Seven plan tools build a client: six copy from the templates (ADR-0018), the seventh applies a fixed read-only standard (ADR-0019). An eighth step, adding members, is in the plan only when e-mails are given (ADR-0023). Each one reads the live template, swaps the template code for the client code, and saves a plan. Nothing is written until you `apply` that plan.
 
 | Order | Tool | Creates | Copied from the template |
 |---|---|---|---|
@@ -136,16 +139,17 @@ Not a sheet check but a **plan-time warning**, shown in the review: for `onboard
 | 5 | `permissions_plan_apply` | the client repo's explicit permissions | the template repo's explicit ACEs; client-specific groups are swapped for the client's, other identities are kept as they are |
 | 6 | `policy_plan_apply` | the branch policies on the client repo's `main` | every policy on the template repo's `main`; the repo, the build-validation definition (template CI → client CI) and client-specific reviewer groups are remapped |
 | 7 | `access_plan_apply` | Allow for every client group: "View project-level information" on the project; "View builds" and "View build pipeline" on the client CI; "View release pipeline" and "View releases" on the client release | nothing: a fixed standard (ADR-0019). Only Allow bits are added; other permissions and every Deny are kept, and an explicit Deny on a required permission fails the step |
+| 8 | `group_plan_add_members` | the members of the client group, one step per user | nothing: only the e-mails the user supplies, and only users already in the Azure DevOps organization (ADR-0023). No e-mails, no step |
 
 The template for the repo, CI, groups, permissions and policies steps is `PHR_REPO_TEMPLATE` (plugin option `phr_repo_template`, default `PHR-ABC`).
 
-**Order matters.** Run them as repo → CI → release → groups → permissions → policies → access (ADR-0022). CI comes before the release and the policies, because the release artifact and the build-validation policy point at the client's CI definition. The groups come before permissions, policies and access, which grant to them or name them as reviewers.
+**Order matters.** Run them as repo → CI → release → groups → permissions → policies → access → members (ADR-0022, ADR-0023). CI comes before the release and the policies, because the release artifact and the build-validation policy point at the client's CI definition. The groups come before permissions, policies and access, which grant to them or name them as reviewers. Members come last, so nobody has access to the repo before the branch policies are on `main`.
 - A step that needs something an earlier step creates (the repo, a group, the CI definition) shows as `pending: needs ... (created by an earlier step)`.
 - Apply the earlier plan first. The pending step looks the resource up by name when it runs, so a plan made before the dependency existed still works once it does.
 - If the dependency is still missing at apply, that step fails and writes nothing.
 
 **Never copied:**
-- **Group members.** Groups are created empty; members are never copied or passed.
+- **Group members.** Groups are created empty. Members are never copied from the template's group; they come only from e-mails the user supplies (`members` or `group_plan_add_members`), as the last step, and only for users who are already in the Azure DevOps organization. The plugin never adds a user to the organization: such an e-mail refuses the whole plan and the plan says to invite them with the appropriate access level first. Members get repo rights, so they are added only to a client whose `main` already has an enabled, blocking branch policy: a standalone `group_plan_add_members` and a sheet `members` row are refused until `policy_plan_apply` has been applied, and in an onboarding plan the member steps are `pending` until the policies step has run. A member step never runs after an earlier step of its plan failed or was skipped, even with `continue_on_error` (it comes back `skipped`); apply the same plan again once the problem is fixed. The only removal is `group_plan_remove_members`: a plan that holds only removals, never mixed with other steps, made only after the user explicitly approved removing exactly these people, and applied with the usual typed `<plan id> <n>`. No onboarding, sheet, batch or sync ever removes a member.
 - **Secret values.** CI secret variables are created with no value (`null`). Set them in Azure DevOps afterwards.
 - **History.** The repo gets one fresh commit, "Initial commit from template <repo template>", with no template history.
 - Also not copied: Git LFS objects (pointer files only) and the executable bit (`100755` files). The plan warns about both.
@@ -163,7 +167,7 @@ The template for the repo, CI, groups, permissions and policies steps is `PHR_RE
 - **Templates are never writable.** Neither the release template nor the repo template can be a target. Each step checks again, on the resolved repo, definition or folder name, right before it writes.
 - **Stale template refused.** Apply re-reads the template. If it changed since the plan (the branch tip, the CI definition's revision or rendering, a policy, a group or the template ACL), the step fails with "template changed: create a new plan".
 - **Client changed refused.** If the client changed since the plan, the step fails with "client changed: create a new plan" or "client permissions changed: create a new plan". Examples: a policy the plan would update was edited; a policy the plan would create now exists; a managed permission entry changed.
-- **Nothing is ever deleted.** No repo, branch, definition, group, member, policy or permission entry is removed. Two writes replace rather than merge:
+- **Nothing is deleted, except a group member in a removal-only plan.** No repo, branch, definition, group, policy or permission entry is removed. A member is removed only by `group_plan_remove_members` (see "Group members"). Two writes replace rather than merge:
   - A policy update is a full PUT of that policy, so a settings key only the client's copy has is dropped. The plan lists it as `(absent)`.
   - A managed permission entry (an identity the template has an ACE for) is set to the template's allow and deny (`merge: false`). Entries for other identities are never sent.
 - **Pending fails at apply.** A dependency still missing at apply fails that step; nothing is written for it.
@@ -380,8 +384,8 @@ Use an organization-scoped PAT (organization `PeoplesHR`) with an expiry as shor
 | Code (Read) | `vso.code` | `repo_show`, `policy_show`, `ci_show`, `client_inspect`; reading the template repo, its files and policies in `repo_plan_create` and `policy_plan_apply` |
 | Build (Read) | `vso.build` | `ci_show` (definitions, pipeline permissions); CI lookup in release plans; `ci_plan_create`, `policy_plan_apply` |
 | Release (Read) | `vso.release` | `release_list`, `release_show`, `release_diff`, `release_plan_*` |
-| Graph (Read) | `vso.graph` | security groups and members (`group_show`, `group_plan_create`, `permissions_plan_apply`, `policy_plan_apply`). Privileged read. |
-| Identity (Read) | `vso.identity` | approver e-mails to identities; identities behind ACEs and policy reviewers |
+| Graph (Read) | `vso.graph` | security groups and members (`group_show`, `group_plan_create`, `permissions_plan_apply`, `policy_plan_apply`); member lookups in `group_plan_add_members` and `group_plan_remove_members`. Privileged read. |
+| Identity (Read) | `vso.identity` | approver e-mails to identities; identities behind ACEs and policy reviewers; member e-mails to users |
 | Project and Team (Read) | `vso.project` | project lookups (`group_show`, `whoami`, the provisioning plans) |
 | Deployment Group (Read & manage) | `vso.machinegroup_manage` | deployment group lookups. Microsoft documents no read-only scope: high privilege. |
 | Variable Groups (Read) | `vso.variablegroups_read` | `batch_plan_from_sheet`: reading each variable group id of the sheet's `VariableGroups` tab; the `check_connection` probe |
@@ -396,13 +400,13 @@ Use an organization-scoped PAT (organization `PeoplesHR`) with an expiry as shor
 | Code (Read & write) | `vso.code_write` | `apply` of `policy_plan_apply`: creating and updating branch policies (covered by Code (Read, write & manage)) |
 | Build (Read & execute) | `vso.build_execute` | `apply` of `ci_plan_create`: creating the CI definition and its folder |
 | Pipeline Resources (Use & manage) | `vso.pipelineresources_manage` | `apply` of `ci_plan_create`: authorizing the CI definition to check out `PHR-Pipelines` |
-| Graph (Read & manage) | `vso.graph_manage` | `apply` of `group_plan_create`: creating security groups |
+| Graph (Read & manage) | `vso.graph_manage` | `apply` of `group_plan_create`: creating security groups; `apply` of `group_plan_add_members` and `group_plan_remove_members`: adding and removing group members |
 | Security (Manage) | `vso.security_manage` | `apply` of `permissions_plan_apply` and `access_plan_apply`: setting repo, project, CI and release permissions |
 | Release (Read, write & execute) | `vso.release_execute` | `apply` of `release_plan_*`: create, update, sync, rollback release definitions |
 
 A 403 on a write names the operation and the scope it most likely needs. The `PHR-Onboarding` pipeline (Phase 7) will also need Build (Read & execute) to queue it.
 
-Not needed: `vso.release_manage` (only adds deleting release artifacts), Full access.
+Not needed: `vso.release_manage` (only adds deleting release artifacts), Full access. Group members need no new scope: the developer PAT plans with Identity (Read) and Graph (Read), and the admin PAT already carries Graph (Read & manage). Identity (Manage membership, `vso.identity_manage`) is not expected to be needed; the live check under "Group members" confirms it.
 
 The permission-evaluation probe in `whoami` (`POST _apis/security/permissionevaluationbatch`) has no documented scope; `check_connection` reports it for information only.
 
@@ -434,6 +438,7 @@ phr_fleet/
     pipelines/              ci_show, ci_plan_create (plans.py: folder, CI definition, PHR-Pipelines authorization)
     policies/               policy_show, policy_plan_apply (plans.py: ensure_branch_policy)
     security/               group_show, group_plan_create, permissions_plan_apply (plans.py: ensure_group, ensure_repo_permissions),
+                            group_plan_add_members, group_plan_remove_members (members.py: ensure_group_member, ensure_group_member_removed),
                             access_plan_apply (access.py: ensure_project_access, ensure_ci_access, ensure_release_access)
     onboarding/             client_inspect
     clients/                client_plan_onboard, client_plan_change (plans.py: compose the per-client plan)
@@ -453,7 +458,7 @@ tests/                      pytest; fixtures hold no real secrets
 - **Read-back after a permission write:** Azure DevOps can show new permission entries a few seconds late, so `ensure_repo_permissions` reads the ACL up to 5 times, 3 s apart. If it still differs, the step fails with "was accepted, but ... still read back different": create a new permissions plan to confirm (it shows unchanged if the write landed).
 - **Pending notes:** a step planned before its dependency existed carries ` [pending: needs ...]` in its summary. Once the step is applied, the note is dropped from its detail.
 - **Secrets:** the PAT comes only from `ADO_PAT`. Tokens and secret variable values are masked in output and never committed. Secrets are passed as names only and are created empty, in release pipelines and in CI definitions.
-- **Nothing deleted:** no provisioning tool deletes a repo, branch, definition, group, member, policy or permission entry. A policy update can still drop a client-only settings key (see "Provisioning a new client"), and release sync replaces stage variables (see "What sync replaces").
+- **Nothing deleted, except one thing:** no provisioning tool deletes a repo, branch, definition, group, policy or permission entry. The only removal is a group member, and only in a plan made by `group_plan_remove_members` after the user explicitly approved it. A policy update can still drop a client-only settings key (see "Provisioning a new client"), and release sync replaces stage variables (see "What sync replaces").
 - **Empty machine tags:** the plan fails if a machine-tag variable such as `$(db_server_name)` is empty, because that stage would deploy to no servers.
 - **Leftover release template name:** you get a warning if the release template name is still referenced after rendering.
 
@@ -469,11 +474,11 @@ The code is tested against fakes only. Some REST behaviour is not documented by 
 
 Some plans refuse with a message asking for a change to the template, for example stale permission entries for deleted identities, a group name the tool cannot classify, or a reviewer that cannot be resolved. Such a change is a template edit: only the DevOps Engineer makes it, deliberately and outside the test, and then the plan is made again. Never work around a refusal by editing the plan file.
 
-**Pre-flight (read-only):** run `check_connection`, then `repo_show`, `ci_show`, `policy_show` and `group_show` for `PHR-ABC`. Confirm: the default branch is `main` (branch policies are copied for `refs/heads/main` only); the repo is under 50 MB and 2,000 files; the CI definition is named `PHR-ABC` in a folder whose name contains `ABC`; which variable groups the CI uses (they are linked to the client CI as-is: check none of them is client-specific). Then run all five plan tools for `PHR-ZZTEST` before any apply: they only read, pending steps are expected, and every refusal shows up before `PHR-ZZTEST` is half-built. Write down how to remove each created object by hand (repo, CI definition and folder, groups, policies, the `PHR-Pipelines` permission) before the first apply: nothing in the plugin deletes.
+**Pre-flight (read-only):** run `check_connection`, then `repo_show`, `ci_show`, `policy_show` and `group_show` for `PHR-ABC`. Confirm: the default branch is `main` (branch policies are copied for `refs/heads/main` only); the repo is under 50 MB and 2,000 files; the CI definition is named `PHR-ABC` in a folder whose name contains `ABC`; which variable groups the CI uses (they are linked to the client CI as-is: check none of them is client-specific). Then run all five plan tools for `PHR-ZZTEST` before any apply: they only read, pending steps are expected, and every refusal shows up before `PHR-ZZTEST` is half-built. Write down how to remove each created object by hand (repo, CI definition and folder, groups, policies, the `PHR-Pipelines` permission) before the first apply: the only removal the plugin ever makes is a group member, and only in a removal-only plan the user explicitly approved (see "Group members").
 
 **Policy re-plans:** if the re-plan after applying branch policies shows updates, do **not** apply them. Azure DevOps may add settings keys of its own; record the keys and the policy type so they can be added to `SERVER_DEFAULT_KEYS`.
 
-**Required reviewers:** client groups are created empty, so a required-reviewer policy that names one blocks pull requests into `PHR-ZZTEST` `main` until members are added.
+**Required reviewers:** a client group is created empty unless the onboarding plan had `members`, so a required-reviewer policy that names it blocks pull requests into `PHR-ZZTEST` `main` until it has members. Onboard with `members` (or run `group_plan_add_members`) and the manual step in Azure DevOps goes away.
 
 ### Order
 
@@ -482,7 +487,7 @@ Plan, read, apply, then re-plan each step before going on. Every re-plan must sh
 1. `repo_plan_create PHR-ZZTEST` → apply. Read `files_mentioning_template` and the warnings.
 2. `ci_plan_create PHR-ZZTEST` → apply. `ci_show PHR-ZZTEST` should show the folder `\PHR-ZZTEST`, the client repo, the YAML path and `pipelines_repo_authorized: true`.
 3. Release create (Phase 2): plan and apply `release_plan_create` with an explicit `deployment_group` and the ZZTEST server-name variables. Check it in the Azure DevOps UI. Then plan `release_plan_sync` and expect it to be unchanged; if it never is, Azure DevOps returns fields that differ from what was sent, and the step's `changes` list names them.
-4. `group_plan_create PHR-ZZTEST` → apply. The groups are empty.
+4. `group_plan_create PHR-ZZTEST` → apply. The groups are empty (members are added in step 10 below).
 5. `permissions_plan_apply PHR-ZZTEST` → apply.
 6. `policy_plan_apply PHR-ZZTEST` → apply. `policy_show PHR-ZZTEST` should match the template's policies.
 7. Re-plan the repo, CI, group, permissions and policy steps: everything is unchanged. The repo, CI and policy plans come back with no steps. The group and permissions plans still list their steps, each with state `unchanged`; applying them writes nothing.
@@ -491,6 +496,7 @@ Plan, read, apply, then re-plan each step before going on. Every re-plan must sh
    2. **Sync:** plan and apply `release_plan_sync`. It writes, saves a backup and restores the release template's structure. Plan the sync again and expect unchanged. Run a release and confirm the secret still works: sync sends `null` for secrets and relies on Azure DevOps keeping the stored value. Optionally, apply a `release_plan_update` of one variable (or of approvals, then re-plan and expect unchanged).
    3. **Rollback:** run `plan-rollback` (or `release_plan_rollback`) and `apply`, and confirm the definition is restored. A rollback needs a backup, and a backup exists only after a PUT that changed something, which is why it comes after the sync.
 9. `access_plan_apply PHR-ZZTEST` → apply. Re-plan: every step `unchanged`. Add a test user to `PHR-ZZTEST` and confirm they can open the project, the `PHR-ZZTEST` CI pipeline and its builds, and the `PHR-ZZTEST` release pipeline and its releases, and nothing more.
+10. `group_plan_add_members PHR-ZZTEST` with the test user's e-mail → apply, then re-plan: unchanged. See "Group members" below.
 
 ### What to check
 
@@ -543,15 +549,42 @@ Note each answer. A "no" means a code change before production use.
 **PAT scopes**
 - Confirm each write scope in "PAT scopes" against the 403 messages, and whether `permissions_plan_apply` plans with a developer PAT.
 
+### Group members
+
+Live check for `group_plan_add_members`, `group_plan_remove_members` and the members step of onboarding (ADR-0023). Run by the DevOps Engineer on `PHR-ZZTEST` only, with a PAT that has Graph (Read & manage), and never on the templates. Member steps are applied only on the test client until every answer below is a yes: the organization check fails closed, and if Graph cannot tell an outside directory user from an organization user, the fallback is a new ADR. Use a test user who is in the organization, and a second directory user who is NOT. Everything below is marked UNVERIFIED in `toolsets/security/members.py` until then. Note each answer; a "no" means a code change before production use.
+
+**Resolving an e-mail**
+- Identities search (`identities?searchFilter=General&filterValue=<email>`): does it return `subjectDescriptor` and `isContainer`? Does it return directory (Entra) users who are NOT in the organization?
+- Graph Users - Get: does it return 404 (or a deleted or inactive flag) for a directory user who was never added to the organization? This is the organization check.
+
+**Adding**
+- Memberships - Add (`PUT graph/memberships/{subject}/{container}`): does it add a directory user to the organization as a side effect? The plan's organization check must stop this before the call: confirm the plan is refused for the outside user and nothing is written.
+- Memberships - Check (`HEAD`): does it report direct or transitive membership? (The code uses the group's down list until this is known.)
+- Does the PUT succeed with Graph (Read & manage) alone? Identity (Manage membership) is not expected to be needed; a 403 on the PUT is the sign that it is.
+- Graph delay between creating the group (step 4) and adding members (step 8) in one onboarding run, and between the PUT and the member showing in the down list (apply reads back up to 5 times).
+- One page of the memberships list (`direction=down`): does it hold all members of a group, or is there a continuation token?
+- Branch-policy precondition: a standalone add (and a sheet `members` row) is refused unless `main` of the client repo has an enabled, blocking branch policy, and a member step in an onboarding plan is `pending` or refused until then. Can the policy list (`git/policy/configurations`) lag just after step 6 (`policy_plan_apply`) of the same onboarding run? If it does, the member step fails closed ("needs branch policies on main") and applying the same plan again adds the members.
+- A member step is skipped (never run) after any earlier step of its plan failed, even with `continue_on_error`: confirm by applying an onboarding plan with a deliberately failing earlier step on `PHR-ZZTEST` and check no member was added.
+
+**Removing**
+- Memberships - Remove (`DELETE`): the response shape, and whether removing a non-member is a 404 (the code treats a non-member as unchanged before it writes).
+- A member whose Graph user record returns 404 (for example a user who left the organization) is skipped by removal, so that e-mail reads as "not a member". Does that happen, and is it acceptable?
+- A member that is not a user (a descriptor that does not start with `vssgp.` or `aadgp.` is read as a user): Graph Users may answer such a descriptor with a 400 or 403, which would abort a removal plan. Check a group that holds a non-user member.
+- Does a removed user's Graph user record keep `mailAddress` and `principalName`, so a user who left the organization can still be removed by e-mail?
+
+**After apply**
+- A member can see the client repo, CI and release (ADR-0019), and a required-reviewer policy that names the group no longer blocks pull requests into `main`.
+- Re-plan the add: every user is `unchanged`. Re-plan the removal: nothing to change.
+
 ## Live check for Phase 6 (batches)
 
-Run by the DevOps Engineer after Phase 6 is merged, with a PAT that has the admin-only apply scopes, on throwaway clients. The code is tested against fakes only. The plugin never writes the templates; the one template change in step 2 is a manual, deliberate step outside the plugin. Write down how to remove each created object by hand before the first apply: nothing in the plugin deletes.
+Run by the DevOps Engineer after Phase 6 is merged, with a PAT that has the admin-only apply scopes, on throwaway clients. The code is tested against fakes only. The plugin never writes the templates; the one template change in step 2 is a manual, deliberate step outside the plugin. Write down how to remove each created object by hand before the first apply: the only removal the plugin ever makes is a group member, and only in a removal-only plan the user explicitly approved (see "Group members").
 
 1. **Make test clients.** A sheet with two throwaway `onboard` rows (for example `PHR-ZZTEST2` and `PHR-ZZTEST3`). Run `batch_plan_from_sheet`, review, then apply by typing `<batch id> 2`.
 2. **Change both.** The DevOps Engineer makes one small change to the release template **by hand in Azure DevOps**, deliberately, and writes down how to revert it (or points `PHR_RELEASE_TEMPLATE`, the `phr_release_template` option, at a throwaway copy of the release template and changes that copy). Then run a `change` sheet for the same two clients with one variable. Expect "sync adds ..." and the variable in the review. Apply.
 3. **Resume.** Force a failure (for example remove an approver identity), then apply the same batch again.
 4. **Roll back.** `batch_plan_rollback`, then apply it. Confirm the release definitions are restored.
-5. **Re-plan.** After the onboarding (step 1), the per-area plan tools (`repo_plan_create`, `group_plan_create`, `permissions_plan_apply`, `ci_plan_create`, `policy_plan_apply`, `access_plan_apply`) and `client_plan_change` with `sync=False` come back unchanged for both clients (`client_plan_onboard` refuses them: they have a release). After the rollback (step 4), `client_plan_change` (a sync) shows the step-2 change again. Then revert the step-2 template change by hand (or drop the throwaway copy and point `PHR_RELEASE_TEMPLATE` back).
+5. **Re-plan.** After the onboarding (step 1), the per-area plan tools (`repo_plan_create`, `group_plan_create`, `permissions_plan_apply`, `ci_plan_create`, `policy_plan_apply`, `access_plan_apply`, `group_plan_add_members`) and `client_plan_change` with `sync=False` come back unchanged for both clients (`client_plan_onboard` refuses them: they have a release). After the rollback (step 4), `client_plan_change` (a sync) shows the step-2 change again. Then revert the step-2 template change by hand (or drop the throwaway copy and point `PHR_RELEASE_TEMPLATE` back).
 6. **Report what Azure DevOps actually did on:**
    - creating the release without its CI at plan time (the release create step resolves the CI at apply);
    - the Graph delay between creating a group and the permissions step in one plan;

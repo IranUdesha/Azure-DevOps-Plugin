@@ -413,6 +413,19 @@ def test_rollback_notes_no_delete_and_no_secrets(ado, settings, monkeypatch):
     assert shown["notes"] == rb.notes
 
 
+@pytest.mark.parametrize("entry", [{"action": "members"}, {"action": "onboard", "inputs": {"members": ["a@x.com"]}}])
+def test_rollback_notes_group_members_stay(ado, settings, entry):
+    batch, _ = _sync_batch_applied(ado, settings, ("zztest",))
+    record = json.loads((settings.batches_dir / f"{batch.id}.json").read_text(encoding="utf-8"))
+    record["entries"].append(dict(record["entries"][0], client="PHR-NEWCO", **entry))
+    (settings.batches_dir / f"{batch.id}.json").write_text(json.dumps(record), encoding="utf-8")
+    rb, shown = bt.plan_batch_rollback(ado, settings, batch.id)
+    note = "Rollback restores release definitions only: group members added by the batch stay."
+    assert note in rb.notes and note in shown["notes"]
+    plain, _ = _sync_batch_applied(ado, settings, ("zzb",))
+    assert note not in bt.plan_batch_rollback(ado, settings, plain.id)[0].notes
+
+
 def test_rollback_replace_replans_from_the_same_backup(ado, settings):
     batch, _ = _sync_batch_applied(ado, settings, ("zztest",))
     rb, _ = bt.plan_batch_rollback(ado, settings, batch.id)

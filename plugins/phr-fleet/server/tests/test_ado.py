@@ -311,6 +311,37 @@ def test_403_on_graph_group_create_names_graph_manage():
     assert "Graph (Read & manage)" in forbidden_message("POST", "https://vssps.dev.azure.com/O/_apis/graph/groups")
 
 
+def test_scope_hint_graph_delete_names_graph_manage():
+    from phr_fleet.core.ado import SCOPE_GRAPH_MANAGE, scope_hint
+    expected = ("creating security groups or changing group members (Graph)", SCOPE_GRAPH_MANAGE)
+    for method in ("DELETE", "PUT", "POST"):
+        assert scope_hint(method, "https://vssps.dev.azure.com/O/_apis/graph/memberships/u/g") == expected
+    assert scope_hint("GET", "https://vssps.dev.azure.com/O/_apis/graph/groups")[1] == "Graph (Read)"
+
+
+def test_delete_json_not_retried_and_returns_empty_on_204(monkeypatch):
+    monkeypatch.setattr("phr_fleet.core.ado.time.sleep", lambda s: None)
+    c = client([FakeResponse(status=204)])
+    url = "https://vssps.dev.azure.com/O/_apis/graph/memberships/u/g"
+    assert c.delete_json(url, {"api-version": "7.1-preview.1"}) == {}
+    assert c.s.calls == [{"method": "DELETE", "url": url, "json": None,
+                          "params": {"api-version": "7.1-preview.1"}}]
+    busy = client([FakeResponse(status=503, body={"message": "busy"}), FakeResponse(status=204)])
+    with pytest.raises(AdoError):
+        busy.delete_json(url)
+    assert len(busy.s.calls) == 1 and busy.s.calls[0]["params"] == {"api-version": "7.1"}
+    dropped = client([DROP, FakeResponse(status=204)])
+    with pytest.raises(requests.ConnectionError):
+        dropped.delete_json(url)
+    assert len(dropped.s.calls) == 1
+
+
+def test_delete_json_returns_object_body_and_raises_on_errors():
+    assert client([FakeResponse(body={"ok": 1})]).delete_json("https://x/d") == {"ok": 1}
+    with pytest.raises(AdoError):
+        client([FakeResponse(status=404, body={"message": "no"})]).delete_json("https://x/d")
+
+
 # ------------------------------------------- dropped connections (no status)
 DROP = requests.ConnectionError("Remote end closed connection without response")
 

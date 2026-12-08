@@ -19,7 +19,7 @@ Optionally run `client_inspect` and `release_diff` first to show what differs fr
 
 ## 2. Plan
 
-Call `client_plan_change`. It makes one release step: sync, then set the values, with one backup and one write. It is refused when the client has no release definition: use the `client-onboard` skill.
+Call `client_plan_change`. It makes one release step: sync, then set the values, with one backup and one write. It is refused when the client has no release definition: use the `client-onboard` skill. Change plans never add members and take no e-mails: to add or remove people in the client's group, use the `client-members` skill.
 
 Explain what a sync replaces: the client's stage variables, release-level variable groups and other stage settings come from the release template. The plan lists what only the client has and the sync would drop:
 - stage secret variables (lost for good) and release-level variable groups: **refused** unless `allow_sync_loss` is set. Set it only if the user understands the loss;

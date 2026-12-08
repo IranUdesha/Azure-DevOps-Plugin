@@ -22,7 +22,7 @@ at plan time, stored in the plan, and checked again at apply (fail closed when a
 is missing or a value changed).
 
 Run order: last, after the release and the groups (repo -> CI -> release -> groups
--> permissions -> policies -> access; ADR-0022). Groups, the CI and the release are resolved BY NAME when a step
+-> permissions -> policies -> access -> members; ADR-0022). Groups, the CI and the release are resolved BY NAME when a step
 runs; one that does not exist yet makes the step pending.
 
 REST (learn.microsoft.com, azure-devops-rest-7.1, and "Security namespace and
@@ -356,7 +356,8 @@ def plan_access_apply(ado: Any, settings: Settings, client: str) -> Tuple[Plan, 
     steps, info = sp._build(_access_steps, ado, settings, name, 1)
     notes = ["A fixed read-only standard (ADR-0019), not copied from the template: only Allow bits are "
              "added; other permissions and every Deny are kept.",
-             "Groups stay EMPTY until members are added in Azure DevOps."]
+             "Groups stay EMPTY: members are added only from e-mails the user gives "
+             "(group_plan_add_members, onboarding step 8); never copied."]
     return sp._finish(settings, f"Pipeline read access for {name}", steps, name, info, notes)
 
 

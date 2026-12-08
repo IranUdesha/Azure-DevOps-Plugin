@@ -199,6 +199,47 @@ def test_failure_stops_unless_continue_on_error():
     assert [r.status for r in res] == ["failed", "would_change", "would_change"]
 
 
+class NeedsPrior(FlipEnsurer):
+    requires_prior_success = True
+
+
+def test_requires_prior_success_skipped_after_failure_despite_continue_on_error(tmp_path):
+    reg = {"ensure_bad": FailingCheck(), "ensure_thing": FlipEnsurer(), "ensure_late": NeedsPrior()}
+    p = new_plan("t", [_step(1, kind="ensure_bad"), _step(2), _step(3, kind="ensure_late"), _step(4)])
+    res = execute(p, reg, ado=None, apply=True, continue_on_error=True, audit_dir=tmp_path)
+    assert [r.status for r in res] == ["failed", "changed", "skipped", "changed"]
+    assert res[2].detail == ("an earlier step did not succeed; members are added only after every "
+                             "earlier step succeeds")
+    assert reg["ensure_late"].apply_calls == 0 and reg["ensure_late"].check_calls == 0
+
+
+def test_requires_prior_success_skipped_after_a_skipped_step(tmp_path):
+    reg = {"ensure_bad": FailingCheck(), "ensure_thing": FlipEnsurer(), "ensure_late": NeedsPrior()}
+    p = new_plan("t", [_step(1, kind="ensure_bad"), _step(2), _step(3, kind="ensure_late")])
+    res = execute(p, reg, ado=None, apply=True, audit_dir=tmp_path)   # stop at first failure
+    assert [r.status for r in res] == ["failed", "skipped", "skipped"]
+
+
+def test_requires_prior_success_runs_when_all_earlier_steps_succeed(tmp_path):
+    reg = {"ensure_thing": FlipEnsurer(), "ensure_late": NeedsPrior()}
+    p = new_plan("t", [_step(1), _step(2, kind="ensure_late")])
+    res = execute(p, reg, ado=None, apply=True, continue_on_error=True, audit_dir=tmp_path)
+    assert [r.status for r in res] == ["changed", "changed"]
+
+
+def test_requires_prior_success_failure_after_it_does_not_skip_it(tmp_path):
+    reg = {"ensure_bad": FailingCheck(), "ensure_late": NeedsPrior()}
+    p = new_plan("t", [_step(1, kind="ensure_late"), _step(2, kind="ensure_bad")])
+    res = execute(p, reg, ado=None, continue_on_error=True)
+    assert [r.status for r in res] == ["would_change", "failed"]
+
+
+def test_guarded_ensurer_passes_requires_prior_success_through():
+    from phr_fleet.toolsets.registry import GuardedEnsurer
+    assert GuardedEnsurer(NeedsPrior(), None).requires_prior_success is True
+    assert GuardedEnsurer(FlipEnsurer(), None).requires_prior_success is False
+
+
 def test_audit_written_only_on_apply(tmp_path):
     audit = tmp_path / "audit"
     p = new_plan("t", [_step(1, name="very-distinct-param-value"), _step(2, kind="ensure_bad")

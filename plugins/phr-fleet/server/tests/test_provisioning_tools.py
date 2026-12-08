@@ -26,6 +26,7 @@ from phr_fleet.toolsets.policies import tools as policy_tools
 from phr_fleet.toolsets.repos import plans as repo_plans
 from phr_fleet.toolsets.repos import tools as repo_tools
 from phr_fleet.toolsets.security import access as security_access
+from phr_fleet.toolsets.security import members as security_members
 from phr_fleet.toolsets.security import plans as security_plans
 from phr_fleet.toolsets.security import tools as security_tools
 from test_repos_plans import FakeAdo as RepoFakeAdo
@@ -43,10 +44,11 @@ TOOLS = {
     "policy_plan_apply": (policy_tools, policy_plans, "plan_policy_apply"),
     "access_plan_apply": (security_tools, security_access, "plan_access_apply"),
 }
-ORDER = "repo -> CI -> release -> groups -> permissions -> policies -> access"
+ORDER = "repo -> CI -> release -> groups -> permissions -> policies -> access -> members"
 STEP = {"repo_plan_create": "repo", "ci_plan_create": "ci", "release_plan_create": "release",
         "group_plan_create": "groups", "permissions_plan_apply": "permissions",
-        "policy_plan_apply": "policies", "access_plan_apply": "access"}
+        "policy_plan_apply": "policies", "access_plan_apply": "access",
+        "group_plan_add_members": "members"}
 
 
 class _NoAdo:
@@ -239,7 +241,10 @@ def test_instructions_list_tools_order_and_apply_rule():
     assert "apply is the only tool that changes PRODUCTION" in text
     assert '"<plan id> <n>"' in text and "typing it" in text
     assert "pending" in text and "earlier step" in text
-    assert "EMPTY" in text and "members are never copied" in text
+    assert "EMPTY" in text and "never copied" in text
+    assert "group_plan_add_members" in text and "last onboarding step" in text
+    assert "repo -> CI -> release -> groups -> permissions -> policies -> access -> members" in text
+    assert "add members in Azure DevOps" not in text
 
 
 # ---------------------------------------------- end to end: repo plan
@@ -542,9 +547,82 @@ def test_docstring_step_numbers_follow_onboard_order():
              for t in anyio.run(server.build_server().list_tools)}
     for name, area in STEP.items():
         n = ONBOARD_ORDER.index(area) + 1
-        assert f"Onboarding step {n} of 7 (order: {ORDER})" in tools[name], name
+        assert f"Onboarding step {n} of 8 (order: {ORDER})" in tools[name], name
 
 
 def test_pending_note_states_new_order():
     from phr_fleet.mcp_support import PENDING_NOTE
     assert ORDER in " ".join(PENDING_NOTE.split())
+
+
+# ------------------------------------------------------------ group member plan tools
+# Not in TOOLS/STEP above: they take ``emails`` as well as ``client``, and the "of 8" step
+# numbers of the older tools are Task 5 of the members work.
+
+MEMBER_TOOLS = {"group_plan_add_members": "plan_group_add_members",
+                "group_plan_remove_members": "plan_group_remove_members"}
+ORDER8 = ORDER   # already ends with "-> members"
+
+
+def test_member_tools_registered_read_only_with_client_and_emails():
+    tools = {t.name: t for t in anyio.run(server.build_server().list_tools)}
+    for name in MEMBER_TOOLS:
+        assert tools[name].annotations == READ_ONLY, name
+        assert tools[name].annotations.read_only_hint is True
+        assert set(tools[name].input_schema["properties"]) == {"client", "emails"}, name
+        assert set(tools[name].input_schema["required"]) == {"client", "emails"}, name
+        assert tools[name].input_schema["properties"]["emails"]["type"] == "array", name
+
+
+def test_member_tool_docstrings():
+    tools = {t.name: " ".join((t.description or "").split())
+             for t in anyio.run(server.build_server().list_tools)}
+    add = tools["group_plan_add_members"]
+    assert add.startswith("Plan adding users (by e-mail) to the client's security group (PRODUCTION). "
+                          "This tool changes nothing.")
+    assert f"Onboarding step 8 of 8 (order: {ORDER8})" in add
+    assert "never adds anyone to the Azure DevOps organization" in add.replace("Never adds", "never adds")
+    assert "invite" in add and "plan again" in add and "unchanged" in add
+    assert "never removes anyone" in add.lower() and "100" in add
+    assert "apply(plan_id, confirm)" in add and '"<plan id> <n>"' in add and "never fill confirm" in add.lower()
+    rem = tools["group_plan_remove_members"]
+    assert rem.startswith("Plan REMOVING users from the client's security group (PRODUCTION). "
+                          "This tool changes nothing.")
+    assert "explicitly approved" in rem and "never on your own initiative" in rem
+    assert "onboarding" in rem and "sync" in rem and "100" in rem
+    assert "only removals" in rem and "unchanged" in rem
+    assert "apply(plan_id, confirm)" in rem and '"<plan id> <n>"' in rem
+    assert "Onboarding step" not in rem
+
+
+@pytest.mark.parametrize("tool, builder", sorted(MEMBER_TOOLS.items()))
+def test_member_tool_forwards_args_and_adds_next(srv, monkeypatch, tool, builder):
+    seen = {}
+
+    def fake(ado, settings, client, emails):
+        seen.update(ado=ado, settings=settings, client=client, emails=emails)
+        return None, _result()
+    monkeypatch.setattr(security_members, builder, fake)
+    out = _data(_call(srv, tool, {"client": "zztest", "emails": ["a@x.com", "b@x.com"]}))
+    assert seen["client"] == "zztest" and seen["emails"] == ["a@x.com", "b@x.com"]
+    assert isinstance(seen["ado"], _NoAdo) and isinstance(seen["settings"], Settings)
+    assert out["plan_id"] == PLAN_ID and PLAN_ID in out["next"] and "approves" in out["next"]
+    assert "truncated" not in out
+
+
+@pytest.mark.parametrize("tool, builder", sorted(MEMBER_TOOLS.items()))
+def test_member_tool_no_steps_and_refusals(srv, monkeypatch, tool, builder):
+    monkeypatch.setattr(security_members, builder, lambda *a: (None, _result(steps=0, unchanged=["a@x.com"])))
+    assert _data(_call(srv, tool, {"client": "zztest", "emails": ["a@x.com"]}))["next"] == NO_STEPS
+
+    def boom(*a):
+        raise ValueError("a@x.com is not a user in the Azure DevOps organization o: invite them first")
+    monkeypatch.setattr(security_members, builder, boom)
+    assert "is not a user" in _err(srv, tool, {"client": "zztest", "emails": ["a@x.com"]})
+
+
+@pytest.mark.parametrize("tool", sorted(MEMBER_TOOLS))
+def test_member_tool_emails_as_one_string_is_refused_before_any_read(srv, tool):
+    with pytest.raises(Exception) as ei:   # schema validation: emails must be a list
+        _call(srv, tool, {"client": "zztest", "emails": "a@x.com;b@x.com"})
+    assert "list" in str(ei.value).lower()   # _NoAdo would have raised AssertionError on any read

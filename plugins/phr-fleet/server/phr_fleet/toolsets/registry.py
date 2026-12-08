@@ -45,21 +45,27 @@ from .policies import plans as policies_plans
 from .release import plans as release_plans
 from .repos import plans as repos_plans
 from .security import access as security_access
+from .security import members as security_members
 from .security import plans as security_plans
 
 __all__ = ["TOOLSET_PLANS", "GuardedEnsurer", "build_registry", "apply_plan", "apply_plan_id"]
 
 # Apply order is the plan's step order; this tuple only lists who owns which kinds.
 TOOLSET_PLANS = (release_plans, repos_plans, security_plans, pipelines_plans, policies_plans,
-                 security_access)
+                 security_access, security_members)
 
 
 class GuardedEnsurer:
-    """Wraps an ensurer: ``check`` unchanged, ``apply`` only after ``guard_step``."""
+    """Wraps an ensurer: ``check`` unchanged, ``apply`` only after ``guard_step``;
+    ``requires_prior_success`` is passed through."""
 
     def __init__(self, inner: Any, settings: Settings):
         self.inner = inner
         self.settings = settings
+
+    @property
+    def requires_prior_success(self) -> bool:
+        return bool(getattr(self.inner, "requires_prior_success", False))
 
     def check(self, step: Step, ado: Any) -> Any:
         return self.inner.check(step, ado)

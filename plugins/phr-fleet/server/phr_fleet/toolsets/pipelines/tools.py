@@ -23,7 +23,7 @@ def register(mcp: MCPServer) -> None:
     def ci_plan_create(client: str) -> Dict[str, Any]:
         """Plan the client CI build pipeline PHR-<CODE>, cloned from the repo template's CI pipeline (PRODUCTION). This tool changes nothing.
 
-        Onboarding step 2 of 7 (order: repo -> CI -> release -> groups -> permissions -> policies -> access).
+        Onboarding step 2 of 8 (order: repo -> CI -> release -> groups -> permissions -> policies -> access -> members).
         ``client`` is a code (RIL) or name (PHR-RIL); it is
         never the repo template. Copied from the CI pipeline of the repo template (the
         PHR_REPO_TEMPLATE setting, e.g. PHR-ABC): YAML path, agent pool, triggers, tags and

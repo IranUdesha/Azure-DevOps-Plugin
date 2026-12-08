@@ -272,13 +272,18 @@ def _base_params(settings: Settings, name: str) -> Dict[str, Any]:
             "repo_template": settings.repo_template}
 
 
-def _verify(step: Step, settings: Settings) -> None:
-    """Fail closed: every key present, same client, same org/project/repo template."""
+def _verify(step: Step, settings: Settings, required: Optional[Tuple[str, ...]] = None,
+            non_empty: Tuple[str, ...] = ()) -> None:
+    """Fail closed: every key present, same client, same org/project/repo template.
+
+    ``required`` defaults to ``REQUIRED_PARAMS[step.kind]``; a key listed in ``non_empty``
+    also counts as missing when it is an empty string."""
     p = step.params
-    required = REQUIRED_PARAMS.get(step.kind)
+    if required is None:
+        required = REQUIRED_PARAMS.get(step.kind)
     if required is None:
         raise ValueError(f"unknown security step kind {step.kind!r}")
-    missing = [k for k in required if p.get(k) is None]
+    missing = [k for k in required if p.get(k) is None or (k in non_empty and p.get(k) == "")]
     if missing:
         raise ValueError(f"plan step {step.id} is missing {missing}; create a new plan")
     if p["client"] != step.target or p[TARGET_PARAM] != step.target:

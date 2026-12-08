@@ -52,7 +52,7 @@ from . import plans as sp
 __all__ = ["NotInOrgError", "ADD", "REMOVE", "MAX_EMAILS", "PERMISSION_MEMBERS", "normalise_emails", "ClientGroup",
            "client_group", "OrgUser", "org_user", "not_in_org_message", "resolve_org_users",
            "group_members", "group_hash", "collect_members_add", "plan_group_add_members",
-           "KINDS", "MemberEnsurer", "registry"]
+           "KINDS", "MemberEnsurer", "registry", "TemplateGroupError"]
 
 ADD = "ensure_group_member"
 REMOVE = "ensure_group_member_removed"
@@ -87,6 +87,10 @@ def normalise_emails(emails: Any) -> List[str]:
 
 
 # ----------------------------------------------------------------- client group
+class TemplateGroupError(ValueError):
+    """The repo template has zero or several client-specific groups."""
+
+
 @dataclass
 class ClientGroup:
     scope: str
@@ -104,8 +108,8 @@ def client_group(ado: Any, settings: Settings, name: str) -> ClientGroup:
     found = sp._template_groups(groups, settings)
     if len(found) != 1:
         names = ", ".join(str(g.get("displayName")) for g in found) or "none"
-        raise ValueError(f"the repo template {settings.repo_template} must have exactly one "
-                         f"client-specific group; found {len(found)}: {names}")
+        raise TemplateGroupError(f"the repo template {settings.repo_template} must have exactly one "
+                                 f"client-specific group; found {len(found)}: {names}")
     tpl = found[0]
     source = str(tpl.get("displayName") or "")
     group_name = sp._renamed(settings, source, name)
@@ -264,32 +268,17 @@ def plan_group_add_members(ado: Any, settings: Settings, client: str,
 
 # ------------------------------------------------------------------ add apply
 def _verify_member_step(step: Step, settings: Settings) -> None:
-    """Fail closed: every key present, same client, same org/project/repo template."""
-    p = step.params
-    missing = [k for k in _REQUIRED if p.get(k) is None]
-    if missing:
-        raise ValueError(f"plan step {step.id} is missing {missing}; create a new plan")
-    if p["client"] != step.target or p[sp.TARGET_PARAM] != step.target:
-        raise ValueError(f"step params name {p['client']!r} / target {p[sp.TARGET_PARAM]!r}, "
-                         f"not {step.target}")
-    if settings.is_template(step.target):
-        raise PermissionError(f"write guard: {step.target} is a template, never a write target; "
-                              "create a new plan")
-    now = {"org": settings.org, "project": settings.project, "repo_template": settings.repo_template}
-    diff = [f"{k} {p[k]!r} (now {now[k]!r})" for k in ("org", "project", "repo_template") if p[k] != now[k]]
-    if diff:
-        raise ValueError("plan was made for a different target: " + ", ".join(diff)
-                         + "; create a new plan with the current settings")
+    """The shared fail-closed gate (``plans._verify``) with this kind's keys; the e-mail,
+    user descriptor and group hash must also be non-empty."""
+    sp._verify(step, settings, _REQUIRED, non_empty=("email", "user_descriptor", "group_hash"))
 
 
 def _live(step: Step, ado: Any, settings: Settings) -> ClientGroup:
     """The client group as it is now; ``template changed`` when it differs from the plan."""
     try:
         cg = client_group(ado, settings, step.target)
-    except ValueError as e:
-        if str(e).startswith("the repo template"):   # the template's group was renamed or removed
-            raise ValueError(f"{STALE} ({e})") from None
-        raise
+    except TemplateGroupError as e:
+        raise ValueError(f"{STALE} ({e})") from None   # the template's group was renamed or removed
     if cg.group_name != step.params["group_name"] or group_hash(cg) != step.params["group_hash"]:
         raise ValueError(STALE)
     return cg

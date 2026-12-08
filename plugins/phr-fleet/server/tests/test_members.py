@@ -377,7 +377,7 @@ def run(plan, settings, ado, apply=False):
     return execute(plan, combined.build_registry(settings), ado, apply=apply, audit_dir=settings.audit_dir)
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def no_sleep(monkeypatch):
     monkeypatch.setattr("phr_fleet.core.ado.time.sleep", lambda s: None)
 
@@ -393,7 +393,7 @@ def put_url(ado, user, group="PHR-ZZTEST"):
     return f"{V}/graph/memberships/{user}/{ado.group(group)['descriptor']}"
 
 
-def test_add_apply_puts_membership_then_reapply_unchanged(settings, ado, planned):
+def test_add_apply_puts_membership_then_reapply_unchanged(settings, ado, planned, no_sleep):
     plan, d = planned
     assert [r.status for r in run(plan, settings, ado)] == ["would_change"] and ado.writes == []
     res = run(plan, settings, ado, apply=True)
@@ -406,7 +406,7 @@ def test_add_apply_puts_membership_then_reapply_unchanged(settings, ado, planned
     assert len(ado.writes) == 1
 
 
-def test_add_apply_user_left_org_writes_nothing(settings, ado, planned):
+def test_add_apply_user_left_org_writes_nothing(settings, ado, planned, no_sleep):
     plan, _ = planned
     del ado.users["jane@x.com"]
     res = run(plan, settings, ado, apply=True)
@@ -414,7 +414,7 @@ def test_add_apply_user_left_org_writes_nothing(settings, ado, planned):
     assert "nothing was written" in res[0].detail and ado.writes == []
 
 
-def test_add_apply_email_now_other_user_refused(settings, ado, planned):
+def test_add_apply_email_now_other_user_refused(settings, ado, planned, no_sleep):
     plan, _ = planned
     del ado.users["jane@x.com"]
     ado.add_user("jane@x.com", "Other Jane", descriptor="aad.someone-else")
@@ -424,7 +424,7 @@ def test_add_apply_email_now_other_user_refused(settings, ado, planned):
 
 
 @pytest.mark.parametrize("new_name", ["PHR-ABC Renamed", "Renamed template"])
-def test_add_apply_template_group_renamed_refused(settings, ado, planned, new_name):
+def test_add_apply_template_group_renamed_refused(settings, ado, planned, new_name, no_sleep):
     plan, _ = planned
     ado.group("PHR-ABC")["displayName"] = new_name
     res = run(plan, settings, ado, apply=True)
@@ -432,7 +432,7 @@ def test_add_apply_template_group_renamed_refused(settings, ado, planned, new_na
     assert ado.writes == []
 
 
-def test_add_apply_group_gone_writes_nothing(settings, ado, planned):
+def test_add_apply_group_gone_writes_nothing(settings, ado, planned, no_sleep):
     plan, _ = planned
     ado.groups.remove(ado.group("PHR-ZZTEST"))
     res = run(plan, settings, ado, apply=True)          # check says pending, so execute fails the step
@@ -444,7 +444,7 @@ def test_add_apply_group_gone_writes_nothing(settings, ado, planned):
     assert ado.writes == []
 
 
-def test_onboard_style_pending_then_applies_after_group_exists(settings):
+def test_onboard_style_pending_then_applies_after_group_exists(settings, no_sleep):
     fake = FakeAdo(client_group=False)
     fake.add_user("jane@x.com", "Jane")
     plan, _ = members.plan_group_add_members(fake, settings, "zztest", ["jane@x.com"])
@@ -455,13 +455,13 @@ def test_onboard_style_pending_then_applies_after_group_exists(settings):
     assert len(fake.writes) == 1
 
 
-def test_add_apply_readback_delay(settings, ado, planned):
+def test_add_apply_readback_delay(settings, ado, planned, no_sleep):
     plan, _ = planned
     ado.hide_reads = 2                                 # shown on the 3rd read after the write
     assert [r.status for r in run(plan, settings, ado, apply=True)] == ["changed"]
 
 
-def test_add_apply_readback_never_shows_says_slow(settings, ado, planned):
+def test_add_apply_readback_never_shows_says_slow(settings, ado, planned, no_sleep):
     plan, _ = planned
     ado.hide_reads = 99
     res = run(plan, settings, ado, apply=True)
@@ -471,7 +471,7 @@ def test_add_apply_readback_never_shows_says_slow(settings, ado, planned):
     assert len(ado.writes) == 1
 
 
-def test_apply_rechecks_org_user_right_before_the_write(settings, ado, planned):
+def test_apply_rechecks_org_user_right_before_the_write(settings, ado, planned, no_sleep):
     plan, _ = planned
     real, calls = ado.get_json, {"n": 0}
 
@@ -493,7 +493,7 @@ def test_registry_has_member_kind_once(settings):
     assert "ensure_group_member_removed" not in reg
 
 
-def test_never_writes_template_group(settings, ado, planned):
+def test_never_writes_template_group(settings, ado, planned, no_sleep):
     plan, _ = planned
     plan.steps[0].params["group_name"] = "PHR-ABC"
     res = run(plan, settings, ado, apply=True)
@@ -520,6 +520,14 @@ def test_apply_refuses_when_client_group_is_the_template_group(settings, ado, pl
     with pytest.raises(PermissionError, match="template"):
         members.MemberEnsurer(settings).apply(plan.steps[0], ado)
     assert ado.writes == []
+
+
+@pytest.mark.parametrize("empty", ["email", "user_descriptor", "group_hash"])
+def test_verify_empty_key_refused(settings, ado, planned, empty):
+    plan, _ = planned
+    plan.steps[0].params[empty] = ""
+    with pytest.raises(ValueError, match="is missing"):
+        members.MemberEnsurer(settings).check(plan.steps[0], ado)
 
 
 @pytest.mark.parametrize("drop", ["email", "user_descriptor", "group_hash", "org"])

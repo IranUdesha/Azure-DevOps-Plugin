@@ -57,14 +57,17 @@ from ...core.ado import GRAPH_API_VERSION, READBACK_ATTEMPTS, AdoError, read_bac
 from ...core.guard import guard_not_template, guard_step
 from ...core.naming import client_name
 from ...core.plans import NotInOrgError, Pending, Plan, Step, StepSet, pending_note
+from ...core.redact import scrub
 from ...core.settings import Settings
+from ..policies.service import show_policies
 from . import plans as sp
 
 __all__ = ["NotInOrgError", "ADD", "REMOVE", "MAX_EMAILS", "PERMISSION_MEMBERS", "normalise_emails", "ClientGroup",
            "client_group", "OrgUser", "org_user", "not_in_org_message", "resolve_org_users",
            "group_members", "group_hash", "collect_members_add", "plan_group_add_members",
            "member_by_email", "collect_members_remove", "plan_group_remove_members",
-           "KINDS", "MemberEnsurer", "MemberRemovedEnsurer", "registry", "TemplateGroupError"]
+           "KINDS", "MemberEnsurer", "MemberRemovedEnsurer", "registry", "TemplateGroupError",
+           "main_is_protected", "require_main_protected"]
 
 ADD = "ensure_group_member"
 REMOVE = "ensure_group_member_removed"
@@ -213,6 +216,38 @@ def group_members(ado: Any, group_descriptor: str) -> Set[str]:
     return {d.casefold() for d in _member_descriptors(ado, group_descriptor)}
 
 
+# ------------------------------------------------- branch-policy precondition
+NEEDS_POLICIES = "needs branch policies on main (created by an earlier step)"
+
+
+def main_is_protected(ado: Any, client: str) -> bool:
+    """True when the client repo's ``main`` has at least one ENABLED, BLOCKING branch policy
+    (the reader behind ``policy_show``). A missing repo is not protected. Reads only."""
+    try:
+        shown = show_policies(ado, client, "main")
+    except ValueError as e:
+        if "not found" in str(e):
+            return False
+        raise
+    return any(p.get("isEnabled") is True and p.get("isBlocking") is True for p in shown["policies"])
+
+
+def _no_policies_message(client: str) -> str:
+    return f"branch policies are not on main of {client} yet: apply policy_plan_apply first"
+
+
+def require_main_protected(ado: Any, client: str) -> None:
+    """Plan-time precondition of a standalone add (never of an onboarding plan, whose
+    policies arrive at an earlier step): ValueError unless ``main`` has a blocking policy."""
+    name = client_name(client)
+    try:
+        protected = main_is_protected(ado, name)
+    except AdoError as e:
+        raise ValueError(f"{name}: {scrub(str(e))}") from None
+    if not protected:
+        raise ValueError(_no_policies_message(name))
+
+
 # --------------------------------------------------------------------- add plan
 def _add_steps(ado: Any, settings: Settings, name: str, first_id: int,
                emails: List[str]) -> Tuple[List[Step], Dict[str, Any]]:
@@ -275,7 +310,11 @@ def collect_members_add(ado: Any, settings: Settings, client: str, emails: Any, 
 def plan_group_add_members(ado: Any, settings: Settings, client: str,
                            emails: Any) -> Tuple[Plan, Dict[str, Any]]:
     """Plan to add the given users (already in the organization) to the client's group.
-    Saves the plan; changes nothing in Azure DevOps."""
+    Saves the plan; changes nothing in Azure DevOps. ValueError unless the client repo's
+    ``main`` already has an enabled, blocking branch policy (members get repo rights, so
+    they are added only to a protected ``main``)."""
+    sp._guard_or_value_error(settings, client_name(client))
+    require_main_protected(ado, client)
     ss, name, group = _collect(ado, settings, client, emails, 1)
     info = {"warnings": ss.warnings, "unchanged": ss.unchanged,
             "extra": {s.id: {"state": ss.states[s.id], "email": s.params["email"], "group": group}
@@ -439,7 +478,12 @@ def _write_group(cg: ClientGroup, settings: Settings) -> str:
 
 
 class MemberEnsurer:
-    """``ensure_group_member``: the planned user is a direct member of the client group."""
+    """``ensure_group_member``: the planned user is a direct member of the client group.
+    ``requires_prior_success``: ``core.plans.execute`` skips the step after any earlier step
+    that failed or was skipped, even with ``continue_on_error``. It also needs an enabled,
+    blocking branch policy on the client's ``main`` (pending in a check, refused at apply)."""
+
+    requires_prior_success = True
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -450,6 +494,8 @@ class MemberEnsurer:
         user = _live_user(step, ado)
         if cg.group is None:
             return Pending(f"needs group {cg.group_name} (created by an earlier step)")
+        if not main_is_protected(ado, step.target):
+            return Pending(NEEDS_POLICIES)
         if user.descriptor.casefold() in group_members(ado, _group_descriptor(cg)):
             return f"{step.params['email']} is already a member of {cg.group_name}"
         return False
@@ -460,6 +506,8 @@ class MemberEnsurer:
         cg = _live(step, ado, self.settings)
         user = _live_user(step, ado)
         group = _write_group(cg, self.settings)
+        if not main_is_protected(ado, step.target):
+            raise ValueError(f"{_no_policies_message(step.target)}; nothing was written")
         email = str(step.params["email"])
         if user.descriptor.casefold() in group_members(ado, group):
             return {"group": cg.group_name, "email": email, "added": False}

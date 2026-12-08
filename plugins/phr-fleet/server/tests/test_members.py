@@ -4,7 +4,7 @@ import json
 import pytest
 
 from phr_fleet.core.ado import AdoError
-from phr_fleet.core.plans import NotInOrgError, PlanStore, execute
+from phr_fleet.core.plans import NotInOrgError, Pending, PlanStore, execute
 from phr_fleet.core.settings import Settings
 from phr_fleet.toolsets import registry as combined
 from phr_fleet.toolsets.security import members
@@ -26,8 +26,12 @@ class FakeAdo:
     core = "https://c"
     project = "Proj"
 
-    def __init__(self, client_group=True, extra_template_group=False):
+    def __init__(self, client_group=True, extra_template_group=False, repo=True, policies=True):
         self.n = 0
+        self.repos = {"PHR-ZZTEST": "repo-zz"} if repo else {}   # repo name -> id
+        self.policy_configs = {}   # repo id -> [policy configuration, ...] (branch policies on main)
+        if repo and policies:
+            self.set_main_policy("PHR-ZZTEST")
         self.reads = []
         self.writes = []
         self.groups = []
@@ -50,6 +54,14 @@ class FakeAdo:
         self.groups.append(g)
         self.memberships[g["descriptor"]] = set()
         return g
+
+    def set_main_policy(self, repo, *, enabled=True, blocking=True):
+        """Gives ``repo`` one branch policy on main (default: enabled and blocking)."""
+        rid = self.repos[repo]
+        self.policy_configs.setdefault(rid, []).append(
+            {"id": len(self.policy_configs.get(rid, [])) + 1, "isEnabled": enabled, "isBlocking": blocking,
+             "type": {"displayName": "Minimum number of reviewers"},
+             "settings": {"scope": [{"repositoryId": rid, "refName": "refs/heads/main", "matchKind": "Exact"}]}})
 
     def group(self, name):
         return next(g for g in self.groups if g["displayName"] == name)
@@ -86,6 +98,11 @@ class FakeAdo:
             assert params == {"searchFilter": "General", "filterValue": params["filterValue"],
                               "queryMembership": "None"}
             return {"count": 0, "value": list(self.users.get(params["filterValue"].casefold(), []))}
+        if url.startswith("https://c/git/repositories/"):
+            rid = self.repos.get(url.rsplit("/", 1)[1])
+            if rid is None:
+                raise AdoError(404, "no such repository", url)
+            return {"id": rid}
         if url.startswith(f"{V}/graph/descriptors/"):
             assert params["api-version"] == "7.1-preview.1"
             return {"value": self.by_id[url.rsplit("/", 1)[1]]}
@@ -111,6 +128,9 @@ class FakeAdo:
 
     def get_paged(self, url, params=None, key="value"):
         self.reads.append((url, params))
+        if url == "https://c/git/policy/configurations":
+            assert params["refName"] == "refs/heads/main"
+            return list(self.policy_configs.get(params["repositoryId"], []))
         assert url == f"{V}/graph/groups" and params["scopeDescriptor"] == SCOPE
         return list(self.groups)
 
@@ -464,6 +484,127 @@ def test_onboard_style_pending_then_applies_after_group_exists(settings, no_slee
     fake.add_group("PHR-ZZTEST")
     assert [r.status for r in run(plan, settings, fake, apply=True)] == ["changed"]
     assert len(fake.writes) == 1
+
+
+# ------------------------------------------------- branch-policy precondition
+NO_POLICY = "branch policies are not on main of PHR-ZZTEST yet: apply policy_plan_apply first"
+
+
+def _unprotected(kind):
+    if kind == "no_policy":
+        return FakeAdo(policies=False)
+    if kind == "no_repo":
+        return FakeAdo(repo=False)
+    fake = FakeAdo(policies=False)
+    fake.set_main_policy("PHR-ZZTEST", enabled=(kind != "disabled"), blocking=(kind != "not_blocking"))
+    return fake
+
+
+@pytest.mark.parametrize("kind", ["no_policy", "no_repo", "disabled", "not_blocking"])
+def test_standalone_add_plan_refused_without_blocking_policy_on_main(settings, kind):
+    fake = _unprotected(kind)
+    fake.add_user("jane@x.com", "Jane")
+    with pytest.raises(ValueError) as e:
+        members.plan_group_add_members(fake, settings, "zztest", ["jane@x.com"])
+    assert str(e.value) == NO_POLICY
+    assert fake.writes == [] and list(settings.plans_dir.glob("*.json")) == []
+
+
+def test_standalone_add_plan_accepted_with_a_blocking_policy(settings, ado):
+    ado.add_user("jane@x.com", "Jane")
+    plan, _ = members.plan_group_add_members(ado, settings, "zztest", ["jane@x.com"])
+    assert len(plan.steps) == 1
+
+
+def test_collect_members_add_has_no_plan_time_policy_check(settings):
+    """Onboarding composes collect_members_add: its policies arrive at an earlier step of the same plan."""
+    fake = FakeAdo(client_group=False, repo=False)
+    fake.add_user("jane@x.com", "Jane")
+    ss = members.collect_members_add(fake, settings, "zztest", ["jane@x.com"])
+    assert [ss.states[s.id] for s in ss.steps] == ["pending: needs group PHR-ZZTEST (created by an earlier step)"]
+
+
+@pytest.mark.parametrize("kind", ["no_policy", "no_repo", "disabled", "not_blocking"])
+def test_check_is_pending_without_blocking_policy_on_every_path(settings, kind, no_sleep):
+    fake = _unprotected(kind)
+    d = fake.add_user("jane@x.com", "Jane")
+    fake.add_user("amy@x.com", "Amy")
+    plan = members.collect_members_add(fake, settings, "zztest", ["jane@x.com", "amy@x.com"])
+    fake.memberships[fake.group("PHR-ZZTEST")["descriptor"]].add(d)    # one is already a member
+    ens = members.MemberEnsurer(settings)
+    for step in plan.steps:
+        got = ens.check(step, fake)
+        assert isinstance(got, Pending)
+        assert "needs branch policies on main (created by an earlier step)" in str(got)
+
+
+def test_apply_refuses_without_branch_policies_and_writes_nothing(settings, no_sleep):
+    ok = FakeAdo()
+    ok.add_user("jane@x.com", "Jane")
+    plan, _ = members.plan_group_add_members(ok, settings, "zztest", ["jane@x.com"])
+    fake = FakeAdo(policies=False)
+    fake.add_user("jane@x.com", "Jane", descriptor=ok.users["jane@x.com"][0]["subjectDescriptor"])
+    fake.groups, fake.memberships = ok.groups, ok.memberships
+    res = run(plan, settings, fake, apply=True)
+    assert res[0].status == "failed" and "needs branch policies on main" in res[0].detail
+    assert fake.writes == []
+    with pytest.raises(ValueError, match=r"branch policies are not on main of PHR-ZZTEST.*nothing was written"):
+        members.MemberEnsurer(settings).apply(plan.steps[0], fake)
+    assert fake.writes == []
+    fake.repos["PHR-ZZTEST"] = "repo-zz"
+    fake.set_main_policy("PHR-ZZTEST")
+    assert [r.status for r in run(plan, settings, fake, apply=True)] == ["changed"]
+
+
+def test_removal_never_needs_branch_policies(settings, no_sleep):
+    fake = FakeAdo(policies=False)
+    d = fake.add_user("jane@x.com", "Jane")
+    fake.memberships[fake.group("PHR-ZZTEST")["descriptor"]].add(d)
+    plan, _ = members.plan_group_remove_members(fake, settings, "zztest", ["jane@x.com"])
+    assert [r.status for r in run(plan, settings, fake, apply=True)] == ["changed"]
+
+
+class _FailingPolicies:
+    def check(self, step, ado):
+        raise RuntimeError("policy step broke")
+
+    def apply(self, step, ado):  # pragma: no cover
+        raise AssertionError
+
+
+def test_member_steps_skipped_after_failed_policies_step_even_with_continue_on_error(settings, no_sleep):
+    from phr_fleet.core.plans import Step, new_plan
+    fake = FakeAdo()
+    fake.add_user("jane@x.com", "Jane")
+    ss = members.collect_members_add(fake, settings, "zztest", ["jane@x.com"])
+    pol = Step(id="1", kind="ensure_branch_policy", target="PHR-ZZTEST", summary="policies", permission="p",
+               params={"target": "PHR-ZZTEST"})
+    for i, s in enumerate(ss.steps, 2):
+        s.id = str(i)
+    plan = new_plan("onboard-like", [pol, *ss.steps])
+    reg = combined.build_registry(settings)
+    reg["ensure_branch_policy"] = _FailingPolicies()
+    res = execute(plan, reg, fake, apply=True, continue_on_error=True, audit_dir=settings.audit_dir)
+    assert [r.status for r in res] == ["failed", "skipped"] and fake.writes == []
+    assert "every earlier step succeeds" in res[1].detail
+    # the policy problem is fixed: the same plan, applied again, adds the member
+    class Fixed:
+        def check(self, step, ado):
+            return "policies already right"
+
+        def apply(self, step, ado):  # pragma: no cover
+            raise AssertionError
+    reg["ensure_branch_policy"] = Fixed()
+    res = execute(plan, reg, fake, apply=True, continue_on_error=True, audit_dir=settings.audit_dir)
+    assert [r.status for r in res] == ["unchanged", "changed"] and len(fake.writes) == 1
+
+
+def test_member_ensurer_requires_prior_success_and_removal_does_not(settings):
+    assert members.MemberEnsurer.requires_prior_success is True
+    assert getattr(members.MemberRemovedEnsurer, "requires_prior_success", False) is False
+    reg = combined.build_registry(settings)
+    assert reg[members.ADD].requires_prior_success is True
+    assert reg[members.REMOVE].requires_prior_success is False
 
 
 def test_add_apply_readback_delay(settings, ado, planned, no_sleep):

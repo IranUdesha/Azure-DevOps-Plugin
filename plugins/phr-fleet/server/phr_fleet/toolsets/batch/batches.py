@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from ...core.ado import AdoError
 from ...core.naming import client_name
-from ...core.plans import PLAN_ID_RE, Plan, PlanStore, StepSet, new_plan_id
+from ...core.plans import PLAN_ID_RE, NotInOrgError, Plan, PlanStore, StepSet, new_plan_id
 from ...core.redact import scrub
 from ...core.settings import Settings
 from ..clients.plans import (EMPTY_GROUP_NOTE, SECRETS_NOTE, build_client_plan, collect_client_change,
@@ -189,12 +189,21 @@ def _collect(ado: Any, settings: Settings, stored: Mapping[str, Any]) -> Tuple[P
             title = f"Roll back client: {name}"
         else:
             raise ValueError(f"unknown action {action!r}")
+    except NotInOrgError as e:   # names every e-mail: only the PAT is masked, never truncated
+        named = NotInOrgError(e.emails, "")
+        named.args = (_uncapped(f"{name}: {e}"),)
+        raise named from None
     except ValueError as e:
         raise ValueError(f"{name}: {scrub(str(e))}") from None
     except AdoError as e:
         raise _named_ado_error(name, e) from None
     plan, _ = build_client_plan(title, name, parts)
     return plan, parts
+
+
+def _uncapped(text: str) -> str:
+    """``scrub`` (masks the PAT) without its length cap."""
+    return scrub(text, cap=len(text) + 3)
 
 
 def _named_ado_error(name: str, e: AdoError) -> AdoError:
@@ -215,7 +224,8 @@ def _collect_each(ado: Any, settings: Settings,
         try:
             planned.append((_collect(ado, settings, stored)[0], stored))
         except (ValueError, AdoError) as e:
-            refused[client_name(stored["client"])] = [scrub(str(e))]
+            refused[client_name(stored["client"])] = [_uncapped(str(e)) if isinstance(e, NotInOrgError)
+                                                      else scrub(str(e))]
     return planned, refused
 
 

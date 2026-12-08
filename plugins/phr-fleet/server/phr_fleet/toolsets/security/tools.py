@@ -92,7 +92,9 @@ def register(mcp: MCPServer) -> None:
         not truncated). Users only. This tool never adds anyone to the Azure DevOps
         organization: a user who is not in the organization is never added, the plan is
         refused and names them; they must be invited first with the right access level,
-        then plan again. Already a member: unchanged. It never removes anyone. Saves a
+        then plan again. The client repo's ``main`` must already have an enabled, blocking
+        branch policy (members get repo rights): otherwise the plan is refused with "apply
+        policy_plan_apply first". Already a member: unchanged. It never removes anyone. Saves a
         plan and returns its id, one step per user with its state, warnings, notes and
         the next step. Only ``apply(plan_id, confirm)`` writes, after the user types
         ``"<plan id> <n>"`` (the plan id and the number of clients); never fill confirm in yourself.

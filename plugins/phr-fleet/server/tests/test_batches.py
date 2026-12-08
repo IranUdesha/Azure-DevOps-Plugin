@@ -395,6 +395,35 @@ def test_replace_replans_a_members_entry(settings, world, tmp_path):
     assert shown["members"] == 1
 
 
+def _long_not_in_org(monkeypatch):
+    from phr_fleet.core.plans import NotInOrgError
+    emails = [f"{'x' * 60}{n:03d}@example.com" for n in range(40)]
+
+    def members(ado, settings, client, addresses, **kw):
+        raise NotInOrgError(emails, "o")
+    monkeypatch.setattr(bt, "collect_members_add", members)
+    return emails
+
+
+def test_replace_keeps_every_not_in_org_email_uncapped(settings, world, tmp_path, monkeypatch):
+    from phr_fleet.core.plans import NotInOrgError
+    old, _ = members_batch(settings, tmp_path)
+    emails = _long_not_in_org(monkeypatch)
+    with pytest.raises(NotInOrgError) as ei:
+        bt.plan_batch_replace(object(), settings, old.id, "aaa")
+    text = str(ei.value)
+    assert len(text) > 500 and text.startswith("PHR-AAA: ") and ei.value.emails == emails
+    assert all(e in text for e in emails)
+
+
+def test_refused_not_in_org_reason_is_uncapped(settings, world, monkeypatch):
+    emails = _long_not_in_org(monkeypatch)
+    planned, refused = bt._collect_each(object(), settings, [
+        {"client": "PHR-AAA", "action": "members", "members": ["a@x.com"]}])
+    assert planned == [] and len(refused["PHR-AAA"][0]) > 500
+    assert all(e in refused["PHR-AAA"][0] for e in emails)
+
+
 def test_members_entry_refused_names_the_client(settings, world, tmp_path):
     world["fail"] = {"PHR-AAA": "ghost@x.com is not a user in the Azure DevOps organization o"}
     with pytest.raises(ValueError, match=r"Clients row 2: PHR-AAA: ghost@x.com is not a user") as ei:

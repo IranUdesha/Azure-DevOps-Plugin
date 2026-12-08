@@ -27,7 +27,7 @@ from ...core.redact import SECRET_NAME_STRICT, looks_secret_value, scrub
 from ...core.settings import Settings
 from ..clients.plans import STOPPED_ONBOARDING
 from ..release.client_config import APPROVAL_MODES
-from ..security.members import MAX_EMAILS, client_group, not_in_org_message, org_user
+from ..security.members import MAX_EMAILS, client_group, main_is_protected, not_in_org_message, org_user
 
 MAX_BYTES = 5 * 1024 * 1024
 MAX_TAB_ROWS = 50_000          # non-blank data rows per tab: a runaway-sheet guard
@@ -390,6 +390,13 @@ def check_sheet_live(ado: AdoClient, settings: Settings, sheet: Sheet) -> List[S
                 add("Clients", r.row, f"could not check the group of {r.client}: {cg}")
             elif cg.group is None:
                 add("Clients", r.row, f"group {cg.group_name} not found: finish onboarding first (group_plan_create)")
+            else:   # members get repo rights: main must already be protected
+                ok, protected = look("protected", r.client, lambda r=r: main_is_protected(ado, r.client))
+                if not ok:
+                    add("Clients", r.row, f"could not check the branch policies of {r.client}: {protected}")
+                elif not protected:
+                    add("Clients", r.row, f"branch policies are not on main of {r.client} yet: "
+                                          "apply policy_plan_apply first")
         else:
             ok, rel = look("rel", r.client, lambda r=r: ado.find_release_definition(r.client))
             if not ok:

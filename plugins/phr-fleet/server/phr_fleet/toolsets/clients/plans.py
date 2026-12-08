@@ -100,6 +100,8 @@ EMPTY_GROUP_NOTE = ("The client group is created empty (no members were given): 
 
 def _notes(plan: Plan) -> List[str]:
     kinds = {s.kind for s in plan.steps}
+    if kinds <= {"ensure_group_member"}:   # a members-only plan creates no secret variable
+        return []
     if "ensure_group" in kinds and "ensure_group_member" not in kinds:
         return [EMPTY_GROUP_NOTE + SECRETS_NOTE]
     return [SECRETS_NOTE]

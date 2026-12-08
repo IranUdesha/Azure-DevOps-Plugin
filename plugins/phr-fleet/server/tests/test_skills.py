@@ -115,3 +115,21 @@ def test_client_change_points_to_members_skill():
     body = _text("client-change")
     assert "client-members" in body
     assert "never add members" in body.lower()
+
+
+@pytest.mark.parametrize("name", ["client-onboard", "bulk-change", "client-members"])
+def test_member_steps_only_on_zztest_until_live_check(name):
+    body = _text(name)
+    assert "PHR-ZZTEST" in body and "live check" in body
+
+
+def test_client_members_remove_names_the_group_and_compares_it():
+    remove = _text("client-members")
+    remove = remove[remove.index("## Remove"):]
+    assert remove.index("`group_show`") < remove.index("Only then call `group_plan_remove_members`")
+    assert "compare the group named in the plan" in remove
+
+
+def test_client_members_explains_the_branch_policy_precondition():
+    body = _text("client-members")
+    assert "policy_plan_apply" in body and "branch policy" in body

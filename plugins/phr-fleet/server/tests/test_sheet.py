@@ -439,6 +439,22 @@ def test_live_members_row_missing_group(tmp_path, settings):
         ("Clients", 2, "group PHR-ZZTEST not found: finish onboarding first (group_plan_create)")]
 
 
+@pytest.mark.parametrize("kw", [{"policies": False}, {"repo": False}])
+def test_live_members_row_needs_branch_policies_on_main(tmp_path, settings, kw):
+    ado = GraphAdo(**kw)
+    ado.add_user("jane@x.com")
+    errs = live(tmp_path, settings, ado, [mrow("zztest", "members", members="jane@x.com")])
+    assert [(e.tab, e.row, e.message) for e in errs] == [
+        ("Clients", 2, "branch policies are not on main of PHR-ZZTEST yet: apply policy_plan_apply first")]
+
+
+def test_live_onboard_row_does_not_need_branch_policies_yet(tmp_path, settings):
+    ado = GraphAdo(client_group=False, repo=False)
+    ado.add_user("jane@x.com")
+    errs = live(tmp_path, settings, ado, [mrow("zztest", "onboard", deployment_group="DG", members="jane@x.com")])
+    assert errs == []
+
+
 def test_live_not_in_org_names_the_email_and_how_to_fix(tmp_path, settings):
     ado = GraphAdo()
     ado.add_user("jane@x.com")
@@ -472,6 +488,8 @@ def test_live_same_member_is_looked_up_once(tmp_path, settings):
     ado.add_user("jane@x.com")
     rows = [mrow("zztest", "members", members="jane@x.com"), mrow("zzb", "members", members="jane@x.com")]
     ado.add_group("PHR-ZZB")
+    ado.repos["PHR-ZZB"] = "repo-zb"
+    ado.set_main_policy("PHR-ZZB")
     assert live(tmp_path, settings, ado, rows) == []
     searches = [r for r in ado.reads if r[0].endswith("/identities")]
     assert len(searches) == 1

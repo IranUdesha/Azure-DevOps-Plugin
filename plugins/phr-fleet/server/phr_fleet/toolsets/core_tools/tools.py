@@ -209,7 +209,9 @@ def register(mcp: MCPServer) -> None:
         release definition is backed up before every overwrite (other kinds have no
         backup). A step whose dependency an earlier step or plan creates (e.g. the repo)
         fails if that is still missing. Stops at the first failed step unless
-        ``continue_on_error``. Returns each step's status (changed, unchanged, failed,
+        ``continue_on_error``; even with it, a group-member step is never run after an
+        earlier step of the plan failed or was skipped (it comes back ``skipped``): members
+        are added only once every earlier step succeeded. Returns each step's status (changed, unchanged, failed,
         skipped) and detail, and the backup paths. Secrets are never accepted as values
         or shown.
 

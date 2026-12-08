@@ -237,6 +237,17 @@ def test_onboard_with_members_appends_member_steps_last_pending(settings, monkey
     assert ado.writes == []
 
 
+def test_onboard_plans_members_pending_though_main_has_no_policies_yet(settings, monkeypatch):
+    """Policies arrive at step 6 of the same plan: no plan-time branch-policy check here."""
+    _patch_parts(monkeypatch)
+    ado = OnboardAdo(client_group=False, repo=False)
+    ado.add_user("a@x.com", "Ay")
+    plan, result = cp.plan_client_onboard(
+        ado, settings, {"client": "zztest", "deployment_group": "dg", "members": ["a@x.com"]})
+    assert plan.steps[-1].kind == "ensure_group_member"
+    assert result["steps"][-1]["state"].startswith("pending: needs group PHR-ZZTEST")
+
+
 def test_onboard_with_existing_group_leaves_present_member_out(settings, monkeypatch):
     _patch_parts(monkeypatch)
     ado = OnboardAdo()
@@ -304,6 +315,15 @@ def test_note_has_no_empty_group_claim_with_member_step(settings, monkeypatch):
     _, result = cp.plan_client_onboard(
         ado, settings, {"client": "zztest", "deployment_group": "dg", "members": ["a@x.com"]})
     assert result["notes"] == ["Secret variables are created EMPTY: set their values in Azure DevOps."]
+
+
+def test_members_only_plan_has_no_secrets_note(settings):
+    ado = MembersFakeAdo()
+    ado.add_user("a@x.com", "Ay")
+    ss = cp.collect_members_add(ado, settings, "zztest", ["a@x.com"])
+    plan, result = cp.build_client_plan("Add members: PHR-ZZTEST", "PHR-ZZTEST", [ss])
+    assert [s.kind for s in plan.steps] == ["ensure_group_member"]
+    assert result["notes"] == [] and cp._notes(plan) == []
 
 
 def test_note_for_change_plan_is_secrets_only(settings, monkeypatch):

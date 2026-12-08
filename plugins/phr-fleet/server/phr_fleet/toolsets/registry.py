@@ -56,11 +56,16 @@ TOOLSET_PLANS = (release_plans, repos_plans, security_plans, pipelines_plans, po
 
 
 class GuardedEnsurer:
-    """Wraps an ensurer: ``check`` unchanged, ``apply`` only after ``guard_step``."""
+    """Wraps an ensurer: ``check`` unchanged, ``apply`` only after ``guard_step``;
+    ``requires_prior_success`` is passed through."""
 
     def __init__(self, inner: Any, settings: Settings):
         self.inner = inner
         self.settings = settings
+
+    @property
+    def requires_prior_success(self) -> bool:
+        return bool(getattr(self.inner, "requires_prior_success", False))
 
     def check(self, step: Step, ado: Any) -> Any:
         return self.inner.check(step, ado)

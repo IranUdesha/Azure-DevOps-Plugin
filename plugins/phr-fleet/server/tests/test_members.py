@@ -35,8 +35,8 @@ class FakeAdo:
         self.graph_users = {}   # descriptor -> user dict
         self.by_id = {}         # identity id -> descriptor (Graph descriptors fallback)
         self.memberships = {}   # group descriptor -> set of member descriptors
-        self.hide_reads = 0     # membership reads after a PUT that still do not show it
-        self._hidden = None     # (group descriptor, member descriptor) of the last PUT
+        self.hide_reads = 0     # membership reads after a PUT / DELETE that still show the old state
+        self._hidden = None     # (group descriptor, member descriptor, "PUT" | "DELETE") of the last write
         self.add_group("PHR-ABC")
         self.add_group("Contributors")
         if extra_template_group:
@@ -55,7 +55,7 @@ class FakeAdo:
         return next(g for g in self.groups if g["displayName"] == name)
 
     def add_user(self, email, display="Some User", *, descriptor=None, with_subject=True,
-                 graph=True, container=False, active=True, deleted=False):
+                 graph=True, container=False, active=True, deleted=False, principal=None, mail=True):
         """Registers an identity (and, with ``graph``, its Graph user)."""
         self.n += 1
         descriptor = descriptor or f"aad.user{self.n}"
@@ -67,7 +67,9 @@ class FakeAdo:
             self.by_id[ident["id"]] = descriptor
         self.users.setdefault(email.casefold(), []).append(ident)
         if graph:
-            u = {"descriptor": descriptor, "displayName": display, "mailAddress": email}
+            u = {"descriptor": descriptor, "displayName": display, "principalName": principal or email}
+            if mail:
+                u["mailAddress"] = email
             if deleted:
                 u["isDeletedInOrigin"] = True
             self.graph_users[descriptor] = u
@@ -99,7 +101,10 @@ class FakeAdo:
             shown = set(self.memberships.get(gd, ()))
             if self._hidden and self._hidden[0] == gd and self.hide_reads > 0:
                 self.hide_reads -= 1
-                shown.discard(self._hidden[1])
+                if self._hidden[2] == "PUT":
+                    shown.discard(self._hidden[1])
+                else:
+                    shown.add(self._hidden[1])
             return {"count": 0, "value": [{"memberDescriptor": m, "containerDescriptor": gd}
                                           for m in sorted(shown)]}
         raise AdoError(404, "nf", url)
@@ -120,12 +125,18 @@ class FakeAdo:
         assert url.startswith(prefix), url
         member, group = url[len(prefix):].split("/")
         self.memberships[group].add(member)
-        self._hidden = (group, member)
+        self._hidden = (group, member, "PUT")
         return {}
 
-    def delete(self, *a, **k):
-        self.writes.append(("DELETE", a))
-        raise AssertionError("plan time must not write")
+    def delete_json(self, url, params=None):
+        """Graph Memberships - Remove: DELETE .../graph/memberships/{member}/{group}."""
+        self.writes.append(("DELETE", (url, params)))
+        prefix = f"{V}/graph/memberships/"
+        assert url.startswith(prefix), url
+        member, group = url[len(prefix):].split("/")
+        self.memberships[group].discard(member)
+        self._hidden = (group, member, "DELETE")
+        return {}
 
 
 @pytest.fixture
@@ -488,9 +499,10 @@ def test_apply_rechecks_org_user_right_before_the_write(settings, ado, planned, 
 
 def test_registry_has_member_kind_once(settings):
     reg = combined.build_registry(settings)
-    assert "ensure_group_member" in reg and members.KINDS == ("ensure_group_member",)
+    assert members.KINDS == ("ensure_group_member", "ensure_group_member_removed")
+    assert members.KINDS == (members.ADD, members.REMOVE)
     assert set(members.registry(settings)) == set(members.KINDS)
-    assert "ensure_group_member_removed" not in reg
+    assert set(members.KINDS) <= set(reg)
 
 
 def test_never_writes_template_group(settings, ado, planned, no_sleep):
@@ -547,3 +559,229 @@ def test_verify_different_target_settings_refused(settings, ado, planned, tmp_pa
     plan.steps[0].params["client"] = "PHR-OTHER"
     with pytest.raises(ValueError, match="not PHR-ZZTEST"):
         members.MemberEnsurer(settings).check(plan.steps[0], ado)
+
+
+# ------------------------------------------------------------------ removal
+REMOVE_KIND = "ensure_group_member_removed"
+
+
+def gdesc(ado, group="PHR-ZZTEST"):
+    return ado.group(group)["descriptor"]
+
+
+def add_member(ado, email, display="Some User", group="PHR-ZZTEST", **kw):
+    d = ado.add_user(email, display, **kw)
+    ado.memberships[gdesc(ado, group)].add(d)
+    return d
+
+
+def test_remove_plan_only_removal_steps_title_and_summary(settings, ado):
+    add_member(ado, "b@x.com", "Bee")
+    d = add_member(ado, "a@x.com", "Ay")
+    plan, result = members.plan_group_remove_members(ado, settings, "zztest", ["b@x.com", " A@X.com"])
+    assert [s.kind for s in plan.steps] == [REMOVE_KIND, REMOVE_KIND]
+    assert plan.title == "REMOVE members from PHR-ZZTEST (PHR-ZZTEST): 2 user(s)"
+    assert [s.summary for s in plan.steps] == ["REMOVE Ay <A@X.com> from group PHR-ZZTEST",
+                                               "REMOVE Bee <b@x.com> from group PHR-ZZTEST"]
+    step = plan.steps[0]
+    assert set(step.params) == ADD_PARAMS and step.params["user_descriptor"] == d
+    assert step.permission == members.PERMISSION_MEMBERS and step.target == "PHR-ZZTEST"
+    assert step.params["group_hash"] == members.group_hash(members.client_group(ado, settings, "PHR-ZZTEST"))
+    assert result["notes"] == ["This plan only removes members. Apply it only if the user explicitly "
+                               "approved removing exactly these people."]
+    assert [r["state"] for r in result["steps"]] == ["would_change", "would_change"]
+    assert PlanStore(settings.plans_dir).load(plan.id).title == plan.title
+    assert ado.writes == []
+    json.dumps(result)
+
+
+def test_remove_non_member_unchanged_and_no_member_no_steps(settings, ado):
+    ado.add_user("out@x.com", "Outsider")           # in the org, not in the group
+    plan, result = members.plan_group_remove_members(ado, settings, "zztest", ["out@x.com", "nobody@x.com"])
+    assert plan.steps == [] and result["steps"] == []
+    assert result["unchanged"] == ["nobody@x.com is not a member of PHR-ZZTEST",
+                                   "out@x.com is not a member of PHR-ZZTEST"]
+    assert any("Nothing to change" in n for n in result["notes"])
+    assert ado.writes == []
+    add_member(ado, "in@x.com", "Insider")
+    ss = members.collect_members_remove(ado, settings, "zztest", ["in@x.com", "out@x.com"], first_id=4)
+    assert [s.id for s in ss.steps] == ["4"] and ss.states == {"4": "would_change"}
+    assert ss.unchanged == ["out@x.com is not a member of PHR-ZZTEST"]
+
+
+def test_remove_matches_principal_name_or_mail(settings, ado):
+    d1 = add_member(ado, "mail.person@x.com", "Mail Person", principal="upn.person@corp.onmicrosoft.com")
+    d2 = add_member(ado, "other@x.com", "No Mail", principal="NoMail@Corp.onmicrosoft.com", mail=False)
+    plan, _ = members.plan_group_remove_members(
+        ado, settings, "zztest", ["Mail.Person@X.com", "upn.person@corp.onmicrosoft.com"])
+    assert [s.params["user_descriptor"] for s in plan.steps] == [d1]     # two addresses, one member
+    plan, result = members.plan_group_remove_members(ado, settings, "zztest", ["nomail@corp.onmicrosoft.com"])
+    assert [s.params["user_descriptor"] for s in plan.steps] == [d2] and result["unchanged"] == []
+    assert members.member_by_email(ado, gdesc(ado), "NOMAIL@corp.onmicrosoft.com").descriptor == d2
+
+
+def test_remove_uses_descriptors_in_their_original_case(settings, ado):
+    d = add_member(ado, "jane@x.com", "Jane", descriptor="aad.OTk3Yz-AbC")
+    plan, _ = members.plan_group_remove_members(ado, settings, "zztest", ["jane@x.com"])
+    assert plan.steps[0].params["user_descriptor"] == "aad.OTk3Yz-AbC" == d
+    run(plan, settings, ado, apply=True)
+    assert ado.writes == [("DELETE", (put_url(ado, d), {"api-version": "7.1-preview.1"}))]
+
+
+def test_remove_skips_group_members_and_unreadable_users(settings, ado):
+    add_member(ado, "jane@x.com", "Jane")
+    ado.memberships[gdesc(ado)].update({"vssgp.nested", "aadgp.nested", "svc.unknown"})
+    plan, _ = members.plan_group_remove_members(ado, settings, "zztest", ["jane@x.com"])
+    assert len(plan.steps) == 1
+    reads = [u for u, _p in ado.reads]
+    assert not any("nested" in u for u in reads)         # groups are never looked up as users
+    assert any(u.endswith("svc.unknown") for u in reads)  # a 404 user record is skipped, not fatal
+
+
+def test_remove_ambiguous_member_refused(settings, ado):
+    add_member(ado, "dup@x.com", "One")
+    add_member(ado, "dup@x.com", "Two")
+    with pytest.raises(ValueError, match="matches 2 members of PHR-ZZTEST"):
+        members.plan_group_remove_members(ado, settings, "zztest", ["dup@x.com"])
+    assert PlanStore(settings.plans_dir).list() == []
+
+
+def test_remove_user_who_left_org_still_removable(settings, ado):
+    d = add_member(ado, "gone@x.com", "Gone Person")
+    del ado.users["gone@x.com"]                       # the identities search no longer finds them
+    plan, _ = members.plan_group_remove_members(ado, settings, "zztest", ["gone@x.com"])
+    assert [s.params["user_descriptor"] for s in plan.steps] == [d]
+    assert not any(u == f"{V}/identities" for u, _p in ado.reads)   # removal never needs the org check
+
+
+def test_remove_group_missing_refused():
+    fake = FakeAdo(client_group=False)
+    fake.add_user("jane@x.com")
+    with pytest.raises(ValueError, match="group PHR-ZZTEST not found; nothing to remove"):
+        members.collect_members_remove(fake, Settings(org="PeoplesHR", project="Proj", release_template="PHR-ABC",
+                                                      repo_template="PHR-ABC"), "zztest", ["jane@x.com"])
+
+
+def test_remove_group_without_descriptor_and_template_refused(settings, ado):
+    add_member(ado, "jane@x.com")
+    with pytest.raises(ValueError, match="template"):
+        members.plan_group_remove_members(ado, settings, "PHR-ABC", ["jane@x.com"])
+    del ado.group("PHR-ZZTEST")["descriptor"]
+    with pytest.raises(ValueError, match="no descriptor"):
+        members.plan_group_remove_members(ado, settings, "zztest", ["jane@x.com"])
+    assert PlanStore(settings.plans_dir).list() == [] and ado.writes == []
+
+
+def test_remove_plan_refuses_invalid_emails(settings, ado):
+    with pytest.raises(ValueError, match="must be a list"):
+        members.plan_group_remove_members(ado, settings, "zztest", "a@x.com;b@x.com")
+
+
+@pytest.fixture
+def removal(settings, ado):
+    d = add_member(ado, "jane@x.com", "Jane Doe")
+    plan, _ = members.plan_group_remove_members(ado, settings, "zztest", ["jane@x.com"])
+    return plan, d
+
+
+def test_remove_apply_deletes_then_reapply_unchanged(settings, ado, removal, no_sleep):
+    plan, d = removal
+    assert [r.status for r in run(plan, settings, ado)] == ["would_change"] and ado.writes == []
+    res = run(plan, settings, ado, apply=True)
+    assert [r.status for r in res] == ["changed"]
+    assert res[0].result == {"group": "PHR-ZZTEST", "email": "jane@x.com", "removed": True}
+    assert ado.writes == [("DELETE", (put_url(ado, d), {"api-version": "7.1-preview.1"}))]
+    assert d not in ado.memberships[gdesc(ado)]
+    again = run(plan, settings, ado, apply=True)
+    assert [r.status for r in again] == ["unchanged"]
+    assert "jane@x.com is not a member of PHR-ZZTEST" in again[0].detail
+    assert len(ado.writes) == 1
+    assert members.MemberRemovedEnsurer(settings).apply(plan.steps[0], ado) == \
+        {"group": "PHR-ZZTEST", "email": "jane@x.com", "removed": False}
+    assert len(ado.writes) == 1
+
+
+def test_remove_apply_works_after_user_left_org(settings, ado, removal, no_sleep):
+    plan, d = removal
+    del ado.users["jane@x.com"]
+    del ado.graph_users[d]
+    assert [r.status for r in run(plan, settings, ado, apply=True)] == ["changed"]
+    assert len(ado.writes) == 1
+
+
+def test_remove_apply_group_gone_never_pending_nothing_written(settings, ado, removal, no_sleep):
+    plan, _ = removal
+    ado.groups.remove(ado.group("PHR-ZZTEST"))
+    res = run(plan, settings, ado, apply=True)
+    assert res[0].status == "failed" and "group PHR-ZZTEST not found" in res[0].detail
+    assert [r.status for r in run(plan, settings, ado)] == ["failed"]       # never "pending"
+    with pytest.raises(ValueError, match="group PHR-ZZTEST not found; nothing was written"):
+        members.MemberRemovedEnsurer(settings).apply(plan.steps[0], ado)
+    assert ado.writes == []
+
+
+def test_remove_apply_readback_delay_and_never_gone(settings, ado, removal, no_sleep):
+    plan, _ = removal
+    ado.hide_reads = 2                                   # still shown on the first two reads after the DELETE
+    assert [r.status for r in run(plan, settings, ado, apply=True)] == ["changed"]
+
+
+def test_remove_apply_readback_never_absent_says_slow(settings, ado, removal, no_sleep):
+    plan, _ = removal
+    ado.hide_reads = 99
+    res = run(plan, settings, ado, apply=True)
+    assert res[0].status == "failed" and len(ado.writes) == 1
+    assert res[0].detail.endswith("Azure DevOps may be slow to show it: plan again to confirm "
+                                  "(it shows unchanged if the write landed)")
+    assert "still shown as a member" in res[0].detail
+
+
+@pytest.mark.parametrize("new_name", ["PHR-ABC Renamed", "Renamed template"])
+def test_remove_apply_template_group_renamed_refused(settings, ado, removal, new_name, no_sleep):
+    plan, d = removal
+    ado.group("PHR-ABC")["displayName"] = new_name
+    res = run(plan, settings, ado, apply=True)
+    assert res[0].status == "failed" and "template changed: create a new plan" in res[0].detail
+    assert ado.writes == [] and d in ado.memberships[gdesc(ado)]
+
+
+def test_remove_apply_never_touches_template_group(settings, ado, removal, no_sleep, monkeypatch):
+    plan, _ = removal
+    step = plan.steps[0]
+    step.params["group_name"] = "PHR-ABC"
+    with pytest.raises(ValueError, match="template changed"):
+        members.MemberRemovedEnsurer(settings).apply(step, ado)
+    step.params["group_name"] = "PHR-ZZTEST"
+    cg = members.client_group(ado, settings, "PHR-ZZTEST")
+    monkeypatch.setattr(members, "client_group", lambda a, s, n: members.ClientGroup(
+        cg.scope, cg.source_group, cg.group_name, cg.group["descriptor"], cg.group))
+    with pytest.raises(PermissionError, match="template"):
+        members.MemberRemovedEnsurer(settings).apply(step, ado)
+    step.target = step.params["target"] = step.params["client"] = "PHR-ABC"
+    with pytest.raises(PermissionError, match="template"):
+        members.MemberRemovedEnsurer(settings).apply(step, ado)
+    assert ado.writes == []
+
+
+@pytest.mark.parametrize("drop", ["email", "user_descriptor", "group_hash", "org"])
+def test_remove_verify_missing_key_refused(settings, ado, removal, drop):
+    plan, _ = removal
+    del plan.steps[0].params[drop]
+    with pytest.raises(ValueError, match="is missing"):
+        members.MemberRemovedEnsurer(settings).check(plan.steps[0], ado)
+    plan.steps[0].params[drop] = ""
+    if drop != "org":
+        with pytest.raises(ValueError, match="is missing"):
+            members.MemberRemovedEnsurer(settings).check(plan.steps[0], ado)
+
+
+def test_add_plans_never_contain_removal_steps(settings, ado):
+    add_member(ado, "in@x.com", "In")
+    ado.add_user("out@x.com", "Out")
+    ss = members.collect_members_add(ado, settings, "zztest", ["in@x.com", "out@x.com"])
+    assert ss.steps and all(s.kind == "ensure_group_member" for s in ss.steps)
+    plan, _ = members.plan_group_add_members(ado, settings, "zztest", ["in@x.com", "out@x.com"])
+    assert {s.kind for s in plan.steps} == {"ensure_group_member"}
+    # collect_members_remove only ever emits removal steps
+    ss = members.collect_members_remove(ado, settings, "zztest", ["in@x.com", "out@x.com"])
+    assert {s.kind for s in ss.steps} == {REMOVE_KIND}

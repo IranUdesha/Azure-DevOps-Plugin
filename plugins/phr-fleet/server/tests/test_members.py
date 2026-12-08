@@ -4,8 +4,9 @@ import json
 import pytest
 
 from phr_fleet.core.ado import AdoError
-from phr_fleet.core.plans import NotInOrgError, PlanStore
+from phr_fleet.core.plans import NotInOrgError, PlanStore, execute
 from phr_fleet.core.settings import Settings
+from phr_fleet.toolsets import registry as combined
 from phr_fleet.toolsets.security import members
 
 V = "https://v"
@@ -34,6 +35,8 @@ class FakeAdo:
         self.graph_users = {}   # descriptor -> user dict
         self.by_id = {}         # identity id -> descriptor (Graph descriptors fallback)
         self.memberships = {}   # group descriptor -> set of member descriptors
+        self.hide_reads = 0     # membership reads after a PUT that still do not show it
+        self._hidden = None     # (group descriptor, member descriptor) of the last PUT
         self.add_group("PHR-ABC")
         self.add_group("Contributors")
         if extra_template_group:
@@ -93,8 +96,12 @@ class FakeAdo:
         if url.startswith(f"{V}/graph/memberships/"):
             assert params["api-version"] == "7.1-preview.1" and params["direction"] == "down"
             gd = url.rsplit("/", 1)[1]
+            shown = set(self.memberships.get(gd, ()))
+            if self._hidden and self._hidden[0] == gd and self.hide_reads > 0:
+                self.hide_reads -= 1
+                shown.discard(self._hidden[1])
             return {"count": 0, "value": [{"memberDescriptor": m, "containerDescriptor": gd}
-                                          for m in sorted(self.memberships.get(gd, ()))]}
+                                          for m in sorted(shown)]}
         raise AdoError(404, "nf", url)
 
     def get_paged(self, url, params=None, key="value"):
@@ -106,9 +113,15 @@ class FakeAdo:
         self.writes.append(("POST", a))
         raise AssertionError("plan time must not write")
 
-    def put_json(self, *a, **k):
-        self.writes.append(("PUT", a))
-        raise AssertionError("plan time must not write")
+    def put_json(self, url, body=None, params=None):
+        """Graph Memberships - Add: PUT .../graph/memberships/{member}/{group}."""
+        self.writes.append(("PUT", (url, body, params)))
+        prefix = f"{V}/graph/memberships/"
+        assert url.startswith(prefix), url
+        member, group = url[len(prefix):].split("/")
+        self.memberships[group].add(member)
+        self._hidden = (group, member)
+        return {}
 
     def delete(self, *a, **k):
         self.writes.append(("DELETE", a))
@@ -357,3 +370,172 @@ def test_add_plan_scrubs_ado_errors(settings, ado, monkeypatch):
     with pytest.raises(ValueError) as e:
         members.plan_group_add_members(ado, settings, "zztest", ["jane@x.com"])
     assert "Sup3rS3cretPat" not in str(e.value)
+
+
+# ------------------------------------------------------------------ add apply
+def run(plan, settings, ado, apply=False):
+    return execute(plan, combined.build_registry(settings), ado, apply=apply, audit_dir=settings.audit_dir)
+
+
+@pytest.fixture(autouse=True)
+def no_sleep(monkeypatch):
+    monkeypatch.setattr("phr_fleet.core.ado.time.sleep", lambda s: None)
+
+
+@pytest.fixture
+def planned(settings, ado):
+    d = ado.add_user("jane@x.com", "Jane Doe")
+    plan, _ = members.plan_group_add_members(ado, settings, "zztest", ["jane@x.com"])
+    return plan, d
+
+
+def put_url(ado, user, group="PHR-ZZTEST"):
+    return f"{V}/graph/memberships/{user}/{ado.group(group)['descriptor']}"
+
+
+def test_add_apply_puts_membership_then_reapply_unchanged(settings, ado, planned):
+    plan, d = planned
+    assert [r.status for r in run(plan, settings, ado)] == ["would_change"] and ado.writes == []
+    res = run(plan, settings, ado, apply=True)
+    assert [r.status for r in res] == ["changed"]
+    assert res[0].result == {"group": "PHR-ZZTEST", "email": "jane@x.com", "added": True}
+    assert ado.writes == [("PUT", (put_url(ado, d), None, {"api-version": "7.1-preview.1"}))]
+    again = run(plan, settings, ado, apply=True)
+    assert [r.status for r in again] == ["unchanged"]
+    assert "already a member of PHR-ZZTEST" in again[0].detail
+    assert len(ado.writes) == 1
+
+
+def test_add_apply_user_left_org_writes_nothing(settings, ado, planned):
+    plan, _ = planned
+    del ado.users["jane@x.com"]
+    res = run(plan, settings, ado, apply=True)
+    assert res[0].status == "failed" and "jane@x.com is no longer a user in the organization" in res[0].detail
+    assert "nothing was written" in res[0].detail and ado.writes == []
+
+
+def test_add_apply_email_now_other_user_refused(settings, ado, planned):
+    plan, _ = planned
+    del ado.users["jane@x.com"]
+    ado.add_user("jane@x.com", "Other Jane", descriptor="aad.someone-else")
+    res = run(plan, settings, ado, apply=True)
+    assert res[0].status == "failed" and "user changed: create a new plan" in res[0].detail
+    assert ado.writes == []
+
+
+@pytest.mark.parametrize("new_name", ["PHR-ABC Renamed", "Renamed template"])
+def test_add_apply_template_group_renamed_refused(settings, ado, planned, new_name):
+    plan, _ = planned
+    ado.group("PHR-ABC")["displayName"] = new_name
+    res = run(plan, settings, ado, apply=True)
+    assert res[0].status == "failed" and "template changed: create a new plan" in res[0].detail
+    assert ado.writes == []
+
+
+def test_add_apply_group_gone_writes_nothing(settings, ado, planned):
+    plan, _ = planned
+    ado.groups.remove(ado.group("PHR-ZZTEST"))
+    res = run(plan, settings, ado, apply=True)          # check says pending, so execute fails the step
+    assert res[0].status == "failed" and ado.writes == []
+    # the group vanishes between check and apply: the ensurer itself refuses, never a PUT
+    ens = members.MemberEnsurer(settings)
+    with pytest.raises(ValueError, match=r"group PHR-ZZTEST not found; nothing was written"):
+        ens.apply(plan.steps[0], ado)
+    assert ado.writes == []
+
+
+def test_onboard_style_pending_then_applies_after_group_exists(settings):
+    fake = FakeAdo(client_group=False)
+    fake.add_user("jane@x.com", "Jane")
+    plan, _ = members.plan_group_add_members(fake, settings, "zztest", ["jane@x.com"])
+    assert [r.status for r in run(plan, settings, fake)] == ["pending"]
+    assert [r.status for r in run(plan, settings, fake, apply=True)] == ["failed"] and fake.writes == []
+    fake.add_group("PHR-ZZTEST")
+    assert [r.status for r in run(plan, settings, fake, apply=True)] == ["changed"]
+    assert len(fake.writes) == 1
+
+
+def test_add_apply_readback_delay(settings, ado, planned):
+    plan, _ = planned
+    ado.hide_reads = 2                                 # shown on the 3rd read after the write
+    assert [r.status for r in run(plan, settings, ado, apply=True)] == ["changed"]
+
+
+def test_add_apply_readback_never_shows_says_slow(settings, ado, planned):
+    plan, _ = planned
+    ado.hide_reads = 99
+    res = run(plan, settings, ado, apply=True)
+    assert res[0].status == "failed"
+    assert res[0].detail.endswith("Azure DevOps may be slow to show it: plan again to confirm "
+                                  "(it shows unchanged if the write landed)")
+    assert len(ado.writes) == 1
+
+
+def test_apply_rechecks_org_user_right_before_the_write(settings, ado, planned):
+    plan, _ = planned
+    real, calls = ado.get_json, {"n": 0}
+
+    def flaky(url, params=None):
+        if url.startswith(f"{V}/graph/users/"):
+            calls["n"] += 1
+            if calls["n"] >= 3:                         # check, apply's first look, then the re-check
+                raise AdoError(404, "gone", url)
+        return real(url, params)
+    ado.get_json = flaky
+    res = run(plan, settings, ado, apply=True)
+    assert res[0].status == "failed" and "no longer a user" in res[0].detail and ado.writes == []
+
+
+def test_registry_has_member_kind_once(settings):
+    reg = combined.build_registry(settings)
+    assert "ensure_group_member" in reg and members.KINDS == ("ensure_group_member",)
+    assert set(members.registry(settings)) == set(members.KINDS)
+    assert "ensure_group_member_removed" not in reg
+
+
+def test_never_writes_template_group(settings, ado, planned):
+    plan, _ = planned
+    plan.steps[0].params["group_name"] = "PHR-ABC"
+    res = run(plan, settings, ado, apply=True)
+    assert res[0].status == "failed" and ado.writes == []
+    with pytest.raises(ValueError, match="template changed"):
+        members.MemberEnsurer(settings).apply(plan.steps[0], ado)
+    assert ado.writes == []
+
+
+def test_apply_refuses_template_client_target(settings, ado, planned):
+    plan, _ = planned
+    s = plan.steps[0]
+    s.target = s.params["target"] = s.params["client"] = "PHR-ABC"
+    with pytest.raises(PermissionError, match="template"):
+        members.MemberEnsurer(settings).apply(s, ado)
+    assert ado.writes == []
+
+
+def test_apply_refuses_when_client_group_is_the_template_group(settings, ado, planned, monkeypatch):
+    plan, _ = planned
+    cg = members.client_group(ado, settings, "PHR-ZZTEST")
+    monkeypatch.setattr(members, "client_group", lambda a, s, n: members.ClientGroup(
+        cg.scope, cg.source_group, cg.group_name, cg.group["descriptor"], cg.group))
+    with pytest.raises(PermissionError, match="template"):
+        members.MemberEnsurer(settings).apply(plan.steps[0], ado)
+    assert ado.writes == []
+
+
+@pytest.mark.parametrize("drop", ["email", "user_descriptor", "group_hash", "org"])
+def test_verify_missing_key_refused(settings, ado, planned, drop):
+    plan, _ = planned
+    del plan.steps[0].params[drop]
+    with pytest.raises(ValueError, match="is missing"):
+        members.MemberEnsurer(settings).check(plan.steps[0], ado)
+
+
+def test_verify_different_target_settings_refused(settings, ado, planned, tmp_path):
+    plan, _ = planned
+    other = Settings(org="Other", project="Proj", release_template="PHR-ABC", repo_template="PHR-ABC",
+                     home=tmp_path / "h2")
+    with pytest.raises(ValueError, match="plan was made for a different target"):
+        members.MemberEnsurer(other).check(plan.steps[0], ado)
+    plan.steps[0].params["client"] = "PHR-OTHER"
+    with pytest.raises(ValueError, match="not PHR-ZZTEST"):
+        members.MemberEnsurer(settings).check(plan.steps[0], ado)

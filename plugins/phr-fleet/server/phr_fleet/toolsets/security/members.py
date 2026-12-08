@@ -26,7 +26,15 @@ REST (learn.microsoft.com, azure-devops-rest-7.1; see the design spec 5.3, 5.5 a
 * Memberships - List ``GET {vssps}/graph/memberships/{groupDescriptor}?direction=down``
   (direct members, field ``memberDescriptor``; UNVERIFIED: one page holds them all)
 * Groups - List ``GET {vssps}/graph/groups?scopeDescriptor=`` (via ``plans``)
+* Memberships - Add ``PUT {vssps}/graph/memberships/{memberDescriptor}/{containerDescriptor}``
+  (apply; no body; UNVERIFIED: the exact response, and how long the new member takes to show
+  in the List above, so apply reads back up to ``READBACK_ATTEMPTS`` times)
 * Graph is 7.1-preview.1 on every call (``GRAPH_API_VERSION``).
+
+Apply (``MemberEnsurer``, add only): every run re-derives the client group from the repo
+template and compares it with the plan (``template changed``), re-resolves the e-mail
+(``no longer a user`` / ``user changed``) and checks again right before the write. The
+template's group is never a membership target.
 """
 from __future__ import annotations
 
@@ -34,21 +42,26 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from ...core.ado import GRAPH_API_VERSION, AdoError, seg
+from ...core.ado import GRAPH_API_VERSION, READBACK_ATTEMPTS, AdoError, read_back, seg
+from ...core.guard import guard_not_template, guard_step
 from ...core.naming import client_name
-from ...core.plans import NotInOrgError, Plan, Step, StepSet, pending_note
+from ...core.plans import NotInOrgError, Pending, Plan, Step, StepSet, pending_note
 from ...core.settings import Settings
 from . import plans as sp
 
 __all__ = ["NotInOrgError", "ADD", "REMOVE", "MAX_EMAILS", "PERMISSION_MEMBERS", "normalise_emails", "ClientGroup",
            "client_group", "OrgUser", "org_user", "not_in_org_message", "resolve_org_users",
-           "group_members", "group_hash", "collect_members_add", "plan_group_add_members"]
+           "group_members", "group_hash", "collect_members_add", "plan_group_add_members",
+           "KINDS", "MemberEnsurer", "registry"]
 
 ADD = "ensure_group_member"
 REMOVE = "ensure_group_member_removed"
 MAX_EMAILS = 100
 PERMISSION_MEMBERS = "Graph: manage group membership (PAT: Graph (Read & manage))"
 GRAPH = {"api-version": GRAPH_API_VERSION}
+KINDS: Tuple[str, ...] = (ADD,)
+STALE = "template changed: create a new plan"
+_REQUIRED = (*sp._BASE_KEYS, "source_group", "group_name", "group_hash", "email", "user_descriptor")
 _EMAIL = re.compile(r"[^@\s;,]+@[^@\s;,]+")
 
 
@@ -247,3 +260,102 @@ def plan_group_add_members(ado: Any, settings: Settings, client: str,
              "organization, and nobody is removed."]
     return sp._finish(settings, f"Add members to {group} ({name}): {len(ss.steps)} user(s)",
                       ss.steps, name, info, notes)
+
+
+# ------------------------------------------------------------------ add apply
+def _verify_member_step(step: Step, settings: Settings) -> None:
+    """Fail closed: every key present, same client, same org/project/repo template."""
+    p = step.params
+    missing = [k for k in _REQUIRED if p.get(k) is None]
+    if missing:
+        raise ValueError(f"plan step {step.id} is missing {missing}; create a new plan")
+    if p["client"] != step.target or p[sp.TARGET_PARAM] != step.target:
+        raise ValueError(f"step params name {p['client']!r} / target {p[sp.TARGET_PARAM]!r}, "
+                         f"not {step.target}")
+    if settings.is_template(step.target):
+        raise PermissionError(f"write guard: {step.target} is a template, never a write target; "
+                              "create a new plan")
+    now = {"org": settings.org, "project": settings.project, "repo_template": settings.repo_template}
+    diff = [f"{k} {p[k]!r} (now {now[k]!r})" for k in ("org", "project", "repo_template") if p[k] != now[k]]
+    if diff:
+        raise ValueError("plan was made for a different target: " + ", ".join(diff)
+                         + "; create a new plan with the current settings")
+
+
+def _live(step: Step, ado: Any, settings: Settings) -> ClientGroup:
+    """The client group as it is now; ``template changed`` when it differs from the plan."""
+    try:
+        cg = client_group(ado, settings, step.target)
+    except ValueError as e:
+        if str(e).startswith("the repo template"):   # the template's group was renamed or removed
+            raise ValueError(f"{STALE} ({e})") from None
+        raise
+    if cg.group_name != step.params["group_name"] or group_hash(cg) != step.params["group_hash"]:
+        raise ValueError(STALE)
+    return cg
+
+
+def _live_user(step: Step, ado: Any) -> OrgUser:
+    """The planned user, still an organization user and still the same identity."""
+    email = str(step.params["email"])
+    user = org_user(ado, email)
+    if user is None:
+        raise ValueError(f"{email} is no longer a user in the organization; nothing was written")
+    if user.descriptor.casefold() != str(step.params["user_descriptor"]).casefold():
+        raise ValueError("user changed: create a new plan")
+    return user
+
+
+def _group_descriptor(cg: ClientGroup) -> str:
+    descriptor = str((cg.group or {}).get("descriptor") or "")
+    if not descriptor:
+        raise ValueError(f"group {cg.group_name} has no descriptor in the Graph response; nothing was written")
+    return descriptor
+
+
+class MemberEnsurer:
+    """``ensure_group_member``: the planned user is a direct member of the client group."""
+
+    def __init__(self, settings: Settings):
+        self.settings = settings
+
+    def check(self, step: Step, ado: Any):
+        _verify_member_step(step, self.settings)
+        cg = _live(step, ado, self.settings)
+        user = _live_user(step, ado)
+        if cg.group is None:
+            return Pending(f"needs group {cg.group_name} (created by an earlier step)")
+        if user.descriptor.casefold() in group_members(ado, _group_descriptor(cg)):
+            return f"{step.params['email']} is already a member of {cg.group_name}"
+        return False
+
+    def apply(self, step: Step, ado: Any) -> Dict[str, Any]:
+        guard_step(step, self.settings)
+        _verify_member_step(step, self.settings)
+        cg = _live(step, ado, self.settings)
+        user = _live_user(step, ado)
+        if cg.group is None:
+            raise ValueError(f"group {cg.group_name} not found; nothing was written")
+        group = _group_descriptor(cg)
+        tpl = cg.template_descriptor.casefold()
+        if not tpl or group.casefold() == tpl:
+            raise PermissionError(f"write guard: group {cg.group_name} is the repo template's group "
+                                  f"{cg.source_group!r} (or the template group cannot be identified); "
+                                  "refusing, nothing was written")
+        guard_not_template(self.settings, cg.group.get("displayName") or cg.group_name)
+        email = str(step.params["email"])
+        if user.descriptor.casefold() in group_members(ado, group):
+            return {"group": cg.group_name, "email": email, "added": False}
+        _live_user(step, ado)    # again, immediately before the write
+        ado.put_json(f"{ado.vssps}/graph/memberships/{seg(user.descriptor)}/{seg(group)}", None, dict(GRAPH))
+        # Azure DevOps can show the new member a few seconds late: poll before judging.
+        after = read_back(lambda: group_members(ado, group), lambda m: user.descriptor.casefold() in m)
+        if user.descriptor.casefold() not in after:
+            raise ValueError(f"adding {email} to {cg.group_name} was accepted, but after {READBACK_ATTEMPTS} "
+                             "reads it is still not shown as a member. Azure DevOps may be slow to show it: "
+                             "plan again to confirm (it shows unchanged if the write landed)")
+        return {"group": cg.group_name, "email": email, "added": True}
+
+
+def registry(settings: Settings) -> Dict[str, MemberEnsurer]:
+    return {ADD: MemberEnsurer(settings)}

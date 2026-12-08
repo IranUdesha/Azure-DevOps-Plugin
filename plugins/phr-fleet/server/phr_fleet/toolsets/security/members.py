@@ -36,11 +36,11 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 from ...core.ado import GRAPH_API_VERSION, AdoError, seg
 from ...core.naming import client_name
-from ...core.plans import Plan, Step, StepSet, pending_note
+from ...core.plans import NotInOrgError, Plan, Step, StepSet, pending_note
 from ...core.settings import Settings
 from . import plans as sp
 
-__all__ = ["ADD", "REMOVE", "MAX_EMAILS", "PERMISSION_MEMBERS", "normalise_emails", "ClientGroup",
+__all__ = ["NotInOrgError", "ADD", "REMOVE", "MAX_EMAILS", "PERMISSION_MEMBERS", "normalise_emails", "ClientGroup",
            "client_group", "OrgUser", "org_user", "not_in_org_message", "resolve_org_users",
            "group_members", "group_hash", "collect_members_add", "plan_group_add_members"]
 
@@ -155,18 +155,18 @@ def org_user(ado: Any, email: str) -> Optional[OrgUser]:
 
 
 def resolve_org_users(ado: Any, settings: Settings, emails: List[str]) -> Dict[str, OrgUser]:
-    """Every e-mail resolved, keyed by casefolded e-mail. ValueError naming EVERY e-mail
-    that is not a user of the organization (one line each)."""
+    """Every e-mail resolved, keyed by casefolded e-mail. ``NotInOrgError`` (a ValueError)
+    naming EVERY e-mail that is not a user of the organization."""
     found: Dict[str, OrgUser] = {}
     missing: List[str] = []
     for email in emails:
         user = org_user(ado, email)
         if user is None:
-            missing.append(not_in_org_message(email, settings.org))
+            missing.append(email)
         else:
             found[email.casefold()] = user
     if missing:
-        raise ValueError("\n".join(missing))
+        raise NotInOrgError(missing, settings.org)
     return found
 
 
@@ -183,12 +183,20 @@ def _add_steps(ado: Any, settings: Settings, name: str, first_id: int,
                emails: List[str]) -> Tuple[List[Step], Dict[str, Any]]:
     cg = client_group(ado, settings, name)
     users = resolve_org_users(ado, settings, emails)
+    if cg.group is not None and not cg.group.get("descriptor"):
+        raise ValueError(f"group {cg.group_name} has no descriptor in the Graph response; nothing was planned")
     current = group_members(ado, cg.group["descriptor"]) if cg.group else set()
     ghash = group_hash(cg)
     steps: List[Step] = []
     info: Dict[str, Any] = {"warnings": [], "unchanged": [], "extra": {}, "group": cg.group_name}
+    first_typed: Dict[str, str] = {}   # user descriptor (casefolded) -> e-mail that got the step
     for email in emails:
         user = users[email.casefold()]
+        same = first_typed.get(user.descriptor.casefold())
+        if same is not None:   # two addresses of one user: one step
+            info["unchanged"].append(f"{email} is the same user as {same}")
+            continue
+        first_typed[user.descriptor.casefold()] = email
         sid = str(first_id + len(steps))
         summary = f"add {user.display} <{email}> to group {cg.group_name}"
         if cg.group is None:

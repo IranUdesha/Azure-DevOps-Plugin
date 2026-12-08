@@ -152,6 +152,18 @@ def new_plan(title: str, steps: List[Step], *, route: Optional[str] = None,
                 steps=list(steps), route=route, route_reason=route_reason)
 
 
+class NotInOrgError(ValueError):
+    """Some e-mail addresses are not users of the Azure DevOps organization. ``emails`` lists
+    EVERY one; the message names them all and must never be truncated (callers re-raise it
+    unchanged and the MCP layer gives it a large cap)."""
+
+    def __init__(self, emails: List[str], org: str):
+        self.emails = list(emails)
+        super().__init__(f"{len(self.emails)} e-mail(s) are not users in the Azure DevOps organization "
+                         f"{org}: {', '.join(self.emails)}. Invite them with the appropriate access "
+                         "level first, then plan again.")
+
+
 @dataclass
 class StepSet:
     """What one toolset's ``collect_*`` builder returns: its steps plus the plan-time

@@ -172,6 +172,19 @@ def test_run_tool_masks_pat_and_truncates(monkeypatch):
     assert len(str(ei.value)) <= 510
 
 
+def test_run_tool_keeps_long_not_in_org_error_whole():
+    from phr_fleet.core.plans import NotInOrgError
+    emails = [f"long-address-{i}@example-company.com" for i in range(100)]
+
+    def boom():
+        raise NotInOrgError(emails, "PeoplesHR")
+    with pytest.raises(ToolError) as e:
+        run_tool(boom)
+    assert len(str(e.value)) > 500
+    assert all(m in str(e.value) for m in emails)
+    assert "Invite them with the appropriate access level" in str(e.value)
+
+
 def test_run_tool_keeps_tool_error():
     def boom():
         raise ToolError("as is")

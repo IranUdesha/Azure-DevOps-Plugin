@@ -60,7 +60,8 @@ from ...core.ado import (GRAPH_API_VERSION, READBACK_ATTEMPTS, AdoError, Revisio
 from ...core.guard import TARGET_PARAM, guard_not_template, guard_step, guard_target
 from ...core.naming import (client_code, client_name, is_template_token, mentions_template,
                            swap_template)
-from ...core.plans import Pending, Plan, PlanStore, Step, StepSet, new_plan, pending_note
+from ...core.plans import (NotInOrgError, Pending, Plan, PlanStore, Step, StepSet, new_plan,
+                           pending_note)
 from ...core.redact import scrub
 from ...core.settings import Settings
 
@@ -339,6 +340,8 @@ def _build(fn: Any, ado: Any, settings: Settings, name: str, first_id: int) -> T
         return fn(ado, settings, name, first_id)
     except AdoError as e:
         raise ValueError(f"{name}: {scrub(str(e))}") from None
+    except NotInOrgError:
+        raise   # names every e-mail: never re-scrubbed to the 500-character cap
     except ValueError as e:
         raise ValueError(scrub(str(e))) from None
 

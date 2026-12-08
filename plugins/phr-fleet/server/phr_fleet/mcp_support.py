@@ -21,6 +21,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_types import ToolAnnotations
 
 from .core.ado import AdoClient, AdoError
+from .core.plans import NotInOrgError
 from .core.redact import scrub
 from .core.settings import PAT_ENV, ConfigError, Settings
 
@@ -30,6 +31,7 @@ __all__ = ["MCPServer", "ToolError", "ToolAnnotations", "READ_ONLY", "WRITE", "P
 
 PAT_MISSING_MESSAGE = "Azure DevOps PAT not configured. Run /phr-fleet:setup."
 MAX_ERROR_CHARS = 500
+MAX_NOT_IN_ORG_CHARS = 30000   # NotInOrgError names up to 100 addresses of up to 254 characters
 
 # ------------------------------------------------------------ plan tool results
 NEXT_STEP = ("Show this plan to the user. It changes nothing until the user approves it. It changes "
@@ -188,6 +190,8 @@ def run_tool(fn: Callable[..., T], *args: Any, **kw: Any) -> T:
     except ConfigError as e:
         msg = (PAT_MISSING_MESSAGE if PAT_ENV in str(e)
                else scrub(f"Configuration error: {e}", cap=MAX_ERROR_CHARS))
+    except NotInOrgError as e:   # before ValueError: every address must reach the user
+        msg = scrub(str(e), cap=MAX_NOT_IN_ORG_CHARS)
     except ValueError as e:
         msg = scrub(str(e), cap=MAX_ERROR_CHARS)
     except (KeyError, TypeError) as e:

@@ -4,7 +4,7 @@ import json
 import pytest
 
 from phr_fleet.core.ado import AdoError
-from phr_fleet.core.plans import PlanStore
+from phr_fleet.core.plans import NotInOrgError, PlanStore
 from phr_fleet.core.settings import Settings
 from phr_fleet.toolsets.security import members
 
@@ -236,6 +236,41 @@ def test_resolve_org_users_keyed_by_casefold(ado, settings):
 
 
 # ------------------------------------------------------------------ add plan
+def test_add_plan_lists_all_eight_not_in_org_emails_untruncated(ado, settings):
+    ado.add_user("known@x.com")
+    ghosts = [f"a-rather-long-unknown-address-number-{i}@example-company.com" for i in range(8)]
+    with pytest.raises(NotInOrgError) as e:
+        members.plan_group_add_members(ado, settings, "zztest", ghosts + ["known@x.com"])
+    assert len(str(e.value)) > 500                       # longer than the generic error cap
+    assert all(g in str(e.value) for g in ghosts) and "known@x.com" not in str(e.value)
+    assert sorted(e.value.emails) == sorted(ghosts)
+    assert "Invite them with the appropriate access level" in str(e.value)
+    assert PlanStore(settings.plans_dir).list() == [] and ado.writes == []
+
+
+def test_two_addresses_of_one_user_make_one_step(settings, ado):
+    d = ado.add_user("jane@x.com", "Jane")
+    ado.users["j.doe@x.com"] = list(ado.users["jane@x.com"])     # a second address, same identity
+    plan, result = members.plan_group_add_members(ado, settings, "zztest", ["jane@x.com", "j.doe@x.com"])
+    assert [s.params["email"] for s in plan.steps] == ["j.doe@x.com"]    # sorted first, kept as typed
+    assert plan.steps[0].params["user_descriptor"] == d
+    assert result["unchanged"] == ["jane@x.com is the same user as j.doe@x.com"]
+
+
+def test_group_without_descriptor_fails_closed(settings, ado):
+    del ado.group("PHR-ZZTEST")["descriptor"]
+    ado.add_user("jane@x.com")
+    with pytest.raises(ValueError, match="no descriptor"):
+        members.plan_group_add_members(ado, settings, "zztest", ["jane@x.com"])
+    assert PlanStore(settings.plans_dir).list() == []
+
+
+def test_client_group_equal_to_template_group_refused(settings, ado):
+    ado.group("PHR-ZZTEST")["descriptor"] = ado.group("PHR-ABC")["descriptor"]
+    with pytest.raises(ValueError, match="is the template's group"):
+        members.client_group(ado, settings, "PHR-ZZTEST")
+
+
 def test_add_plan_refuses_every_not_in_org_email(ado, settings):
     ado.add_user("known@x.com")
     with pytest.raises(ValueError) as e:
@@ -243,7 +278,7 @@ def test_add_plan_refuses_every_not_in_org_email(ado, settings):
                                        ["ghost1@x.com", "known@x.com", "ghost2@x.com"])
     msg = str(e.value)
     assert "ghost1@x.com" in msg and "ghost2@x.com" in msg and "known@x.com" not in msg
-    assert "invite them with the appropriate access level" in msg
+    assert "Invite them with the appropriate access level" in msg and "2 e-mail(s)" in msg
     assert PlanStore(settings.plans_dir).list() == []
     assert ado.writes == []
 

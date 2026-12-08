@@ -26,12 +26,13 @@ def register(mcp: MCPServer) -> None:
     def group_plan_create(client: str) -> Dict[str, Any]:
         """Plan the client's security groups, copied EMPTY from the repo template's groups (PRODUCTION). This tool changes nothing.
 
-        Onboarding step 4 of 7 (order: repo -> CI -> release -> groups -> permissions -> policies -> access).
+        Onboarding step 4 of 8 (order: repo -> CI -> release -> groups -> permissions -> policies -> access -> members).
         ``client`` is a code (RIL) or name (PHR-RIL); it is
         never the repo template. Copied from the repo template (the PHR_REPO_TEMPLATE
         setting, e.g. PHR-ABC): each project group whose name carries the template code
         (e.g. "PHR-ABC Developers" becomes "PHR-RIL Developers"), with its description.
-        Never copied: members (groups are created EMPTY; add members in Azure DevOps),
+        Never copied: members (groups are created EMPTY; members are added only from e-mails the
+        user gives (group_plan_add_members, onboarding step 8); never copied),
         shared groups, and secret values. Groups that already exist are left as they are.
         Saves a plan and returns its id, one step per group with its state, warnings,
         notes and the next step. Only ``apply(plan_id, confirm)`` writes, after the user
@@ -44,7 +45,7 @@ def register(mcp: MCPServer) -> None:
     def permissions_plan_apply(client: str) -> Dict[str, Any]:
         """Plan the client repo's permissions, copied from the repo template's (PRODUCTION). This tool changes nothing.
 
-        Onboarding step 5 of 7 (order: repo -> CI -> release -> groups -> permissions -> policies -> access).
+        Onboarding step 5 of 8 (order: repo -> CI -> release -> groups -> permissions -> policies -> access -> members).
         ``client`` is a code (RIL) or name (PHR-RIL); it is
         never the repo template. Copied from the repo template (the PHR_REPO_TEMPLATE
         setting, e.g. PHR-ABC): the explicit allow/deny entries on its Git repository,
@@ -63,7 +64,7 @@ def register(mcp: MCPServer) -> None:
     def access_plan_apply(client: str) -> Dict[str, Any]:
         """Plan read access for the client's groups on the project, its CI pipeline and its release pipeline (PRODUCTION). This tool changes nothing.
 
-        Onboarding step 7 of 7 (order: repo -> CI -> release -> groups -> permissions -> policies -> access).
+        Onboarding step 7 of 8 (order: repo -> CI -> release -> groups -> permissions -> policies -> access -> members).
         ``client`` is a code (RIL) or name (PHR-RIL); it is
         never a template. A fixed read-only standard (ADR-0019), not copied: every client
         group (each group made from a repo template group, the PHR_REPO_TEMPLATE setting,
@@ -72,7 +73,8 @@ def register(mcp: MCPServer) -> None:
         and "View release pipeline" and "View releases" on the client release pipeline.
         Only Allow bits are added: other permissions and every Deny are kept, and a required
         permission that is explicitly denied is reported, never overridden. Never copied:
-        members (groups stay EMPTY) and secret values. Steps are ``pending`` until the
+        members (groups stay EMPTY; members are added only from e-mails the user gives
+        (group_plan_add_members, onboarding step 8); never copied) and secret values. Steps are ``pending`` until the
         groups, CI and release plans are applied. Saves a plan and returns its id, one step
         per area with its state, warnings, notes and the next step. Only
         ``apply(plan_id, confirm)`` writes, after the user types the plan id and the number of clients.

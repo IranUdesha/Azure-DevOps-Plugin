@@ -44,10 +44,11 @@ TOOLS = {
     "policy_plan_apply": (policy_tools, policy_plans, "plan_policy_apply"),
     "access_plan_apply": (security_tools, security_access, "plan_access_apply"),
 }
-ORDER = "repo -> CI -> release -> groups -> permissions -> policies -> access"
+ORDER = "repo -> CI -> release -> groups -> permissions -> policies -> access -> members"
 STEP = {"repo_plan_create": "repo", "ci_plan_create": "ci", "release_plan_create": "release",
         "group_plan_create": "groups", "permissions_plan_apply": "permissions",
-        "policy_plan_apply": "policies", "access_plan_apply": "access"}
+        "policy_plan_apply": "policies", "access_plan_apply": "access",
+        "group_plan_add_members": "members"}
 
 
 class _NoAdo:
@@ -240,7 +241,10 @@ def test_instructions_list_tools_order_and_apply_rule():
     assert "apply is the only tool that changes PRODUCTION" in text
     assert '"<plan id> <n>"' in text and "typing it" in text
     assert "pending" in text and "earlier step" in text
-    assert "EMPTY" in text and "members are never copied" in text
+    assert "EMPTY" in text and "never copied" in text
+    assert "group_plan_add_members" in text and "last onboarding step" in text
+    assert "repo -> CI -> release -> groups -> permissions -> policies -> access -> members" in text
+    assert "add members in Azure DevOps" not in text
 
 
 # ---------------------------------------------- end to end: repo plan
@@ -543,7 +547,7 @@ def test_docstring_step_numbers_follow_onboard_order():
              for t in anyio.run(server.build_server().list_tools)}
     for name, area in STEP.items():
         n = ONBOARD_ORDER.index(area) + 1
-        assert f"Onboarding step {n} of 7 (order: {ORDER})" in tools[name], name
+        assert f"Onboarding step {n} of 8 (order: {ORDER})" in tools[name], name
 
 
 def test_pending_note_states_new_order():
@@ -557,7 +561,7 @@ def test_pending_note_states_new_order():
 
 MEMBER_TOOLS = {"group_plan_add_members": "plan_group_add_members",
                 "group_plan_remove_members": "plan_group_remove_members"}
-ORDER8 = ORDER + " -> members"
+ORDER8 = ORDER   # already ends with "-> members"
 
 
 def test_member_tools_registered_read_only_with_client_and_emails():

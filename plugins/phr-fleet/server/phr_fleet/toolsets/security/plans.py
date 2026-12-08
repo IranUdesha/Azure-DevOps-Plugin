@@ -9,7 +9,8 @@ Two plans, both copied from the repo template (``settings.repo_template``, e.g.
   display name holds the template code as a token ``swap_template`` renames
   (``core.naming.is_template_token``). Loose mentions (any case, or another client
   such as ``PHR-ABC-UK``) are reported as warnings and never copied. The client group gets the swapped
-  display name and description and is created EMPTY: members are never copied.
+  display name and description and is created EMPTY: members are added only from e-mails the
+  user gives (``group_plan_add_members``, onboarding step 8); never copied.
   A group that already exists is left alone (``check`` reports it unchanged; a
   different description is only a warning).
 * ``plan_permissions_apply`` (``permissions_plan_apply``): one
@@ -388,7 +389,8 @@ def _group_steps(ado: Any, settings: Settings, name: str, first_id: int) -> Tupl
                                         f"the template's (renamed); it is not changed")
         else:
             summary = (f"create group {r['group_name']} in {settings.project} from {r['source_group']}, "
-                       "EMPTY (members are never copied)")
+                       "EMPTY (members are added only from e-mails the user gives (group_plan_add_members, "
+                       "onboarding step 8); never copied)")
             state = "create"
         params = {**_base_params(settings, name), "source_group": r["source_group"],
                   "group_name": r["group_name"], "group_hash": _group_hash(r)}
@@ -422,7 +424,8 @@ def plan_group_create(ado: Any, settings: Settings, client: str) -> Tuple[Plan, 
     name = client_name(client)
     _guard_or_value_error(settings, name)
     steps, info = _build(_group_steps, ado, settings, name, 1)
-    notes = ["Groups are created EMPTY: members are never copied. Add members in Azure DevOps."]
+    notes = ["Groups are created EMPTY: members are added only from e-mails the user gives "
+             "(group_plan_add_members, onboarding step 8); never copied."]
     return _finish(settings, f"Security groups for {name}: {len(steps)} group(s)", steps, name, info, notes)
 
 

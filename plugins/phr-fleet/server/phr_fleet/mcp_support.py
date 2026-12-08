@@ -42,7 +42,7 @@ MAX_NAMED_CLIENTS = 20
 NO_STEPS = "Nothing to change: this plan has no steps, so there is nothing to apply."
 PENDING_NOTE = ("Step(s) {ids} are pending: they need a resource that an earlier step creates "
                 "(an earlier step of this plan, or an earlier plan in the onboarding order "
-                "repo -> CI -> release -> groups -> permissions -> policies -> access). Apply that first; "
+                "repo -> CI -> release -> groups -> permissions -> policies -> access -> members). Apply that first; "
                 "a step still pending at apply fails and writes nothing.")
 MAX_LIST_ITEMS = 200
 

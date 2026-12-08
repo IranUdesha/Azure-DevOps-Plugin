@@ -1,7 +1,7 @@
 """Client plans: one plan for a whole client (Phase 6).
 
 ``plan_client_onboard`` composes the repo, CI, release, group, permission, policy and access
-steps of a new client into ONE plan, in the onboarding order; ``plan_client_change`` plans a
+steps of a new client (and, when e-mails are given, its group members) into ONE plan, in the onboarding order; ``plan_client_change`` plans a
 release change (sync or update) for an existing client. Both only read Azure DevOps and save
 a plan; only ``apply`` writes, after the user types ``"<plan id> <n>"``. The parts come from
 each toolset's ``collect_*`` builder; everything already right is left out and reported in
@@ -21,19 +21,20 @@ from ..policies.plans import collect_policy_apply
 from ..release.plans import collect_release_change, collect_release_create
 from ..repos.plans import collect_repo_create
 from ..security.access import collect_access_apply
+from ..security.members import collect_members_add, normalise_emails
 from ..security.plans import collect_group_create, collect_permissions_apply
 
 __all__ = ["ONBOARD_ORDER", "STOPPED_ONBOARDING", "CONFIRM_FORMAT", "collect_client_onboard", "collect_client_change",
            "build_client_plan",
            "plan_client_onboard", "plan_client_change"]
 
-ONBOARD_ORDER = ("repo", "ci", "release", "groups", "permissions", "policies", "access")
+ONBOARD_ORDER = ("repo", "ci", "release", "groups", "permissions", "policies", "access", "members")
 # The release is created before the groups (ADR-0022), so an onboarding that stopped at
-# groups, permissions, policies or access leaves a client with a release: say how to finish it.
+# groups, permissions, policies, access or members leaves a client with a release: say how to finish it.
 STOPPED_ONBOARDING = ("If its onboarding stopped after the release step, apply the same onboarding plan id "
                       "again (finished steps come back unchanged), or, if that plan is out of date, plan "
                       "the rest with group_plan_create, permissions_plan_apply, policy_plan_apply and "
-                      "access_plan_apply, in that order")
+                      "access_plan_apply, then group_plan_add_members if it had members, in that order")
 CONFIRM_FORMAT = "<plan id> 1"   # a format hint, never filled in: the user types the real text
 ROUTE = "local"
 ROUTE_REASON = "pipeline route arrives in Phase 7"
@@ -54,10 +55,15 @@ def _name(inputs: Mapping[str, Any]) -> str:
 
 
 def collect_client_onboard(ado: Any, settings: Settings, inputs: Mapping[str, Any]) -> List[StepSet]:
-    """The parts of an onboarding plan, in ``ONBOARD_ORDER``. ValueError when the client
-    already has a release definition, is a template, or any part refuses. Reads only."""
+    """The parts of an onboarding plan, in ``ONBOARD_ORDER``. The ``members`` part is there
+    only when ``inputs["members"]`` is a non-empty list of e-mails (users already in the
+    organization; the group is created empty otherwise). ValueError when the client already
+    has a release definition, is a template, or any part refuses. Reads only."""
     name = _name(inputs)
     _guard(settings, name)
+    # Bad e-mails are refused before any read of Azure DevOps.
+    given = inputs.get("members")
+    emails = None if given is None or given == [] else normalise_emails(given)
     if ado.find_release_definition(name):
         raise ValueError(f"{name} already has a release definition: use client_plan_change. {STOPPED_ONBOARDING}")
     # The release inputs are validated first, so a bad value is refused before any other read.
@@ -67,7 +73,11 @@ def collect_client_onboard(ado: Any, settings: Settings, inputs: Mapping[str, An
                   "policies": collect_policy_apply, "access": collect_access_apply}
     parts: List[StepSet] = []
     for area in ONBOARD_ORDER:
-        parts.append(release if area == "release" else collectors[area](ado, settings, name))
+        if area == "members":
+            if emails:
+                parts.append(collect_members_add(ado, settings, name, emails))
+        else:
+            parts.append(release if area == "release" else collectors[area](ado, settings, name))
     return parts
 
 
@@ -81,6 +91,18 @@ def collect_client_change(ado: Any, settings: Settings, inputs: Mapping[str, Any
         raise ValueError(f"{name} has no release definition: use client_plan_onboard")
     return [collect_release_change(ado, settings, inputs, sync=sync, allow_stage_removal=allow_stage_removal,
                                    allow_sync_loss=allow_sync_loss)]
+
+
+SECRETS_NOTE = "Secret variables are created EMPTY: set their values in Azure DevOps."
+EMPTY_GROUP_NOTE = ("The client group is created empty (no members were given): add people later with "
+                    "group_plan_add_members. ")
+
+
+def _notes(plan: Plan) -> List[str]:
+    kinds = {s.kind for s in plan.steps}
+    if "ensure_group" in kinds and "ensure_group_member" not in kinds:
+        return [EMPTY_GROUP_NOTE + SECRETS_NOTE]
+    return [SECRETS_NOTE]
 
 
 def build_client_plan(title: str, name: str, parts: List[StepSet]) -> Tuple[Plan, Dict[str, Any]]:
@@ -101,8 +123,7 @@ def build_client_plan(title: str, name: str, parts: List[StepSet]) -> Tuple[Plan
                    "state": plan.states.get(s.id, "")} for s in plan.steps],
         "warnings": {c: [scrub(w) for w in ws] for c, ws in plan.warnings.items()},
         "unchanged": unchanged,
-        "notes": ["Groups are created EMPTY and secret variables EMPTY: set members and secret values "
-                  "in Azure DevOps."] if plan.steps else [],
+        "notes": _notes(plan) if plan.steps else [],
         "route": ROUTE,
     }
     return plan, result

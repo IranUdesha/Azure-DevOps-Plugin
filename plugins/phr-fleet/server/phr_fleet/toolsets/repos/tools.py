@@ -23,7 +23,7 @@ def register(mcp: MCPServer) -> None:
     def repo_plan_create(client: str) -> Dict[str, Any]:
         """Plan the client Git repository PHR-<CODE>, copied from the repo template (PRODUCTION). This tool changes nothing.
 
-        Onboarding step 1 of 7 (order: repo -> CI -> release -> groups -> permissions -> policies -> access).
+        Onboarding step 1 of 8 (order: repo -> CI -> release -> groups -> permissions -> policies -> access -> members).
         ``client`` is a code (RIL) or name (PHR-RIL); it is
         never the repo template. Copied from the repo template (the PHR_REPO_TEMPLATE
         setting, e.g. PHR-ABC): its default branch, as-is, in ONE fresh initial commit

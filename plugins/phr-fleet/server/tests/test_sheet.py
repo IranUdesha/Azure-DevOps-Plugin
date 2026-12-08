@@ -8,6 +8,7 @@ from openpyxl import Workbook, load_workbook
 from phr_fleet.core.ado import AdoError
 from phr_fleet.core.settings import Settings
 from phr_fleet.toolsets.batch import sheet as sh
+from test_members import FakeAdo as MembersFakeAdo
 
 CLIENTS_HDR = ["client", "action", "sync", "deployment_group", "trigger_branch", "secrets",
                "allow_stage_removal", "allow_sync_loss", "notes"]
@@ -247,7 +248,8 @@ def test_write_template(tmp_path):
     p = sh.write_template(tmp_path / "t.xlsx")
     wb = load_workbook(p)
     assert wb.sheetnames == ["Clients", "Variables", "Approvals", "VariableGroups", "Instructions"]
-    assert [c.value for c in wb["Clients"][1]] == CLIENTS_HDR
+    assert [c.value for c in wb["Clients"][1]] == sh.CLIENTS_COLUMNS
+    assert sh.CLIENTS_COLUMNS.index("members") == sh.CLIENTS_COLUMNS.index("secrets") + 1
     assert [c.value for c in wb["Approvals"][1]] == ["client", "stage", "pre", "post", "mode"]
     text = " ".join(str(c.value) for row in wb["Instructions"].iter_rows() for c in row if c.value)
     for word in ("secret VALUES are never accepted", "allow_sync_loss", "sequence", "group_ids", "onboard",
@@ -333,3 +335,149 @@ def test_live_check_never_echoes_a_credential_looking_deployment_group(settings)
     text = " ".join(e.message for e in errs)
     assert errs and "<value looks like a credential>" in text and CRED not in text
     assert not any(c[0] == "dg" for c in ado.calls)
+
+
+# ------------------------------------------------------------ group members (Task 6)
+FULL = sh.CLIENTS_COLUMNS
+
+
+def mrow(client, action, **cols):
+    """A Clients row by column name (the full header, with ``members``)."""
+    return [client, action] + [cols.get(c) for c in FULL[2:]]
+
+
+def mread(tmp_path, rows, **kw):
+    return sh.read_sheet(make_book(tmp_path / "m.xlsx", clients=rows, clients_hdr=FULL, **kw), max_rows=100)
+
+
+def test_members_parsed_on_onboard_and_deduplicated(tmp_path):
+    s = mread(tmp_path, [mrow("ril", "onboard", deployment_group="DG", members=" zed@x.com; Amy@x.com ;AMY@x.com;")])
+    assert s.errors == []
+    assert s.rows[0].members == ["zed@x.com", "Amy@x.com"]
+    assert mread(tmp_path, [mrow("ril", "onboard", deployment_group="DG")]).rows[0].members == []
+
+
+def test_members_not_an_email_refused_and_never_echoed(tmp_path):
+    s = mread(tmp_path, [mrow("ril", "onboard", deployment_group="DG", members="a@x.com;Password=" + CRED)])
+    assert len(s.errors) == 1 and "email" in s.errors[0].message and CRED not in s.errors[0].message
+    assert s.rows == []
+
+
+def test_members_on_change_row_refused(tmp_path):
+    s = mread(tmp_path, [mrow("ril", "change", members="a@x.com")])
+    assert msgs(s) == [("Clients", 2, "members are not added by change rows: use action members")]
+
+
+def test_members_action_row(tmp_path):
+    s = mread(tmp_path, [mrow("ril", "members", members="a@x.com;b@x.com")])
+    assert s.errors == []
+    (r,) = s.rows
+    assert (r.action, r.members, r.sync, r.deployment_group, r.secrets) == ("members", ["a@x.com", "b@x.com"], False, None, [])
+
+
+def test_members_action_requires_members(tmp_path):
+    s = mread(tmp_path, [mrow("ril", "members")])
+    assert len(s.errors) == 1 and "members" in s.errors[0].message and s.rows == []
+
+
+@pytest.mark.parametrize("col,val", [("deployment_group", "DG"), ("trigger_branch", "main"), ("secrets", "a_b"),
+                                     ("sync", "yes"), ("allow_stage_removal", "yes"), ("allow_sync_loss", "no")])
+def test_members_action_refuses_other_columns(tmp_path, col, val):
+    s = mread(tmp_path, [mrow("ril", "members", members="a@x.com", **{col: val})])
+    assert msgs(s) == [("Clients", 2, f"{col} is not used by action members")]
+    assert s.rows == []
+
+
+@pytest.mark.parametrize("tab", ["variables", "approvals", "groups"])
+def test_members_action_refuses_rows_in_other_tabs(tmp_path, tab):
+    extra = {"variables": [["ril", "A", "1"]], "approvals": [["ril", "Prod", "a@x.com", None, None]],
+             "groups": [["ril", "Prod", "7"]]}
+    s = mread(tmp_path, [mrow("ril", "members", members="a@x.com")], **{tab: extra[tab]})
+    name = {"variables": "Variables", "approvals": "Approvals", "groups": "VariableGroups"}[tab]
+    assert [(e.tab, e.row, e.message) for e in s.errors] == [
+        (name, 2, "client PHR-RIL has action members: only the Clients row is read")]
+
+
+def test_action_error_text_names_members(tmp_path):
+    s = mread(tmp_path, [mrow("ril", "delete")])
+    assert msgs(s) == [("Clients", 2, "action must be 'onboard', 'change' or 'members'")]
+
+
+# members live checks
+class GraphAdo(MembersFakeAdo):
+    """The Graph/Identities fake plus the release look-ups of the sheet checks."""
+
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.rel_calls = []
+        self.releases = {}
+
+    def find_release_definition(self, name):
+        self.rel_calls.append(name)
+        return {"name": name} if name in self.releases else None
+
+    def get_deployment_group(self, name):
+        return {"id": 5}
+
+
+def live(tmp_path, settings, ado, rows):
+    return sh.check_sheet_live(ado, settings, mread(tmp_path, rows))
+
+
+def test_live_members_row_checks_group_and_emails_not_the_release(tmp_path, settings):
+    ado = GraphAdo()
+    ado.add_user("jane@x.com")
+    errs = live(tmp_path, settings, ado, [mrow("zztest", "members", members="jane@x.com")])
+    assert errs == [] and ado.rel_calls == []
+
+
+def test_live_members_row_missing_group(tmp_path, settings):
+    ado = GraphAdo(client_group=False)
+    ado.add_user("jane@x.com")
+    errs = live(tmp_path, settings, ado, [mrow("zztest", "members", members="jane@x.com")])
+    assert [(e.tab, e.row, e.message) for e in errs] == [
+        ("Clients", 2, "group PHR-ZZTEST not found: finish onboarding first (group_plan_create)")]
+
+
+def test_live_not_in_org_names_the_email_and_how_to_fix(tmp_path, settings):
+    ado = GraphAdo()
+    ado.add_user("jane@x.com")
+    errs = live(tmp_path, settings, ado,
+                [mrow("zztest", "members", members="jane@x.com;ghost@x.com;nobody@x.com")])
+    assert len(errs) == 2
+    assert all(e.tab == "Clients" and e.row == 2 for e in errs)
+    text = " ".join(e.message for e in errs)
+    assert sh.not_in_org_message("ghost@x.com", "o") in text and sh.not_in_org_message("nobody@x.com", "o") in text
+    assert "invite them" in text and "jane@x.com" not in text
+
+
+def test_live_onboard_row_checks_member_emails_but_not_the_group(tmp_path, settings):
+    ado = GraphAdo(client_group=False)
+    ado.add_user("jane@x.com")
+    errs = live(tmp_path, settings, ado, [mrow("zztest", "onboard", deployment_group="DG", members="jane@x.com;ghost@x.com")])
+    assert [e.message for e in errs] == [sh.not_in_org_message("ghost@x.com", "o")]
+    assert ado.rel_calls == ["PHR-ZZTEST"]   # an onboard row still checks the release definition
+
+
+def test_live_ambiguous_member_is_a_row_error(tmp_path, settings):
+    ado = GraphAdo()
+    ado.add_user("dup@x.com")
+    ado.add_user("dup@x.com")
+    errs = live(tmp_path, settings, ado, [mrow("zztest", "members", members="dup@x.com")])
+    assert len(errs) == 1 and "dup@x.com" in errs[0].message and "2 identities" in errs[0].message
+
+
+def test_live_same_member_is_looked_up_once(tmp_path, settings):
+    ado = GraphAdo()
+    ado.add_user("jane@x.com")
+    rows = [mrow("zztest", "members", members="jane@x.com"), mrow("zzb", "members", members="jane@x.com")]
+    ado.add_group("PHR-ZZB")
+    assert live(tmp_path, settings, ado, rows) == []
+    searches = [r for r in ado.reads if r[0].endswith("/identities")]
+    assert len(searches) == 1
+
+
+def test_live_template_group_error_is_a_row_error(tmp_path, settings):
+    ado = GraphAdo(extra_template_group=True)
+    errs = live(tmp_path, settings, ado, [mrow("zztest", "members", members="jane@x.com")])
+    assert any("exactly one" in e.message for e in errs) and all(e.row == 2 for e in errs)

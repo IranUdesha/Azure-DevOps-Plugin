@@ -68,7 +68,7 @@ def register(mcp: MCPServer) -> None:
     def batch_plan_from_sheet(path: str) -> Dict[str, Any]:
         """Plan a batch from a filled-in sheet (.xlsx or .csv, a full path; PRODUCTION). This tool changes nothing.
 
-        Checks the sheet, plans one client per row (onboard or change) and saves the plans and
+        Checks the sheet, plans one client per row (onboard, change or members) and saves the plans and
         a batch record; any error in any row saves nothing and lists the rows. Returns the batch
         review. Show it to the user and ask them to type "<batch id> <count>"; never fill that
         in yourself. Only apply writes.

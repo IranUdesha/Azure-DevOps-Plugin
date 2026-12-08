@@ -27,13 +27,14 @@ from ...core.redact import SECRET_NAME_STRICT, looks_secret_value, scrub
 from ...core.settings import Settings
 from ..clients.plans import STOPPED_ONBOARDING
 from ..release.client_config import APPROVAL_MODES
+from ..security.members import MAX_EMAILS, client_group, not_in_org_message, org_user
 
 MAX_BYTES = 5 * 1024 * 1024
 MAX_TAB_ROWS = 50_000          # non-blank data rows per tab: a runaway-sheet guard
 MAX_RAW_ROWS = 100_000         # rows read per tab, blank or not
 
 CLIENTS_COLUMNS = ["client", "action", "sync", "deployment_group", "trigger_branch", "secrets",
-                   "allow_stage_removal", "allow_sync_loss", "notes"]
+                   "members", "allow_stage_removal", "allow_sync_loss", "notes"]
 TABS: Dict[str, Tuple[List[str], List[str]]] = {   # tab -> (all columns, required columns)
     "Clients": (CLIENTS_COLUMNS, ["client", "action"]),
     "Variables": (["client", "name", "value"], ["client", "name", "value"]),
@@ -52,11 +53,12 @@ _INT_RE = re.compile(r"\d+(\.0+)?")
 class ClientRow:
     row: int
     client: str
-    action: Literal["onboard", "change"]
+    action: Literal["onboard", "change", "members"]
     sync: bool
     deployment_group: Optional[str] = None
     trigger_branch: Optional[str] = None
     secrets: List[str] = field(default_factory=list)
+    members: List[str] = field(default_factory=list)
     allow_stage_removal: bool = False
     allow_sync_loss: bool = False
     variables: Dict[str, str] = field(default_factory=dict)
@@ -209,10 +211,13 @@ def read_sheet(path: Path, *, max_rows: int) -> Sheet:
             continue
         before = len(sheet.errors)
         action = rec.get("action", "").lower()
-        if action not in ("onboard", "change"):
-            err("Clients", n, "action must be 'onboard' or 'change'")
+        if action not in ("onboard", "change", "members"):
+            err("Clients", n, "action must be 'onboard', 'change' or 'members'")
         flags: Dict[str, bool] = {}
         for col, default in (("sync", action == "change"), ("allow_stage_removal", False), ("allow_sync_loss", False)):
+            if action == "members":     # none of these is read by a members row: refused below
+                flags[col] = False
+                continue
             val = _bool(rec.get(col, ""), default)
             if val is None:
                 err("Clients", n, f"{col} must be yes/no/true/false/1/0 or empty")
@@ -232,10 +237,29 @@ def read_sheet(path: Path, *, max_rows: int) -> Sheet:
                                   "(secret values are never accepted)")
             elif s not in secrets:
                 secrets.append(s)
+        members: List[str] = []
+        texts = _split(rec.get("members", ""))
+        if not all(_EMAIL_RE.fullmatch(t) for t in texts):
+            err("Clients", n, "members must be ';'-separated email addresses")
+        else:
+            for t in texts:
+                if t.casefold() not in {m.casefold() for m in members}:
+                    members.append(t)
+            if len(members) > MAX_EMAILS:
+                err("Clients", n, f"{len(members)} members given; at most {MAX_EMAILS} per client")
+        if members and action == "change":
+            err("Clients", n, "members are not added by change rows: use action members")
+        if action == "members":
+            if not members and not texts:
+                err("Clients", n, "members is required for action members")
+            for col in ("deployment_group", "trigger_branch", "secrets", "sync", "allow_stage_removal",
+                        "allow_sync_loss"):
+                if rec.get(col, "").strip():
+                    err("Clients", n, f"{col} is not used by action members")
         if len(sheet.errors) == before:
             row = ClientRow(row=n, client=name, action=action, sync=flags["sync"],  # type: ignore[arg-type]
                             deployment_group=dg or None, trigger_branch=rec.get("trigger_branch") or None,
-                            secrets=secrets, allow_stage_removal=flags["allow_stage_removal"],
+                            secrets=secrets, members=members, allow_stage_removal=flags["allow_stage_removal"],
                             allow_sync_loss=flags["allow_sync_loss"])
             by_client[name] = row
             sheet.rows.append(row)
@@ -255,7 +279,11 @@ def read_sheet(path: Path, *, max_rows: int) -> Sheet:
         if name not in seen:
             err(tab, n, f"client {name} is not listed in the Clients tab")
             return None
-        return by_client.get(name)      # None when its Clients row has errors: already reported
+        row = by_client.get(name)      # None when its Clients row has errors: already reported
+        if row is not None and row.action == "members":
+            err(tab, n, f"client {name} has action members: only the Clients row is read")
+            return None
+        return row
 
     # ---- Variables
     for n, rec in _records("Variables", tabs["Variables"]) if "Variables" in tabs else []:
@@ -330,7 +358,7 @@ def check_sheet_live(ado: AdoClient, settings: Settings, sheet: Sheet) -> List[S
         if (kind, key) not in memo:
             try:
                 memo[(kind, key)] = (True, fn())
-            except AdoError as e:
+            except (AdoError, ValueError) as e:
                 memo[(kind, key)] = (False, scrub(str(e)))
         return memo[(kind, key)]
 
@@ -356,14 +384,21 @@ def check_sheet_live(ado: AdoClient, settings: Settings, sheet: Sheet) -> List[S
         if settings.is_template(r.client):
             add("Clients", r.row, f"{r.client} is a template and cannot be a client row")
             continue
-        ok, rel = look("rel", r.client, lambda r=r: ado.find_release_definition(r.client))
-        if not ok:
-            add("Clients", r.row, f"could not check the release definition of {r.client}: {rel}")
-        elif r.action == "change" and not rel:
-            add("Clients", r.row, f"{r.client} has no release definition: use action onboard")
-        elif r.action == "onboard" and rel:
-            add("Clients", r.row, f"{r.client} already has a release definition: use action change. "
-                                   + STOPPED_ONBOARDING.replace("onboarding plan id", "batch id"))
+        if r.action == "members":      # no release definition is read or written by a members row
+            ok, cg = look("group", r.client, lambda r=r: client_group(ado, settings, r.client))
+            if not ok:
+                add("Clients", r.row, f"could not check the group of {r.client}: {cg}")
+            elif cg.group is None:
+                add("Clients", r.row, f"group {cg.group_name} not found: finish onboarding first (group_plan_create)")
+        else:
+            ok, rel = look("rel", r.client, lambda r=r: ado.find_release_definition(r.client))
+            if not ok:
+                add("Clients", r.row, f"could not check the release definition of {r.client}: {rel}")
+            elif r.action == "change" and not rel:
+                add("Clients", r.row, f"{r.client} has no release definition: use action onboard")
+            elif r.action == "onboard" and rel:
+                add("Clients", r.row, f"{r.client} already has a release definition: use action change. "
+                                       + STOPPED_ONBOARDING.replace("onboarding plan id", "batch id"))
 
         dg = r.deployment_group
         if dg and looks_secret_value(dg):   # read_sheet refuses it already; never looked up or echoed
@@ -375,6 +410,14 @@ def check_sheet_live(ado: AdoClient, settings: Settings, sheet: Sheet) -> List[S
                 ok, val = look("dg", dg, lambda dg=dg: ado.get_deployment_group(dg))
             if not ok:
                 add("Clients", r.row, f"deployment group {_show(dg)}: {val}")
+
+        if r.action in ("onboard", "members"):
+            for email in r.members:
+                ok, user = look("member", email, lambda email=email: org_user(ado, email))
+                if not ok:
+                    add("Clients", r.row, user if email in user else f"{email}: {user}")
+                elif user is None:
+                    add("Clients", r.row, not_in_org_message(email, settings.org))
 
         for stage, entry in r.approvals.items():
             n = r.approval_rows[stage]
@@ -411,11 +454,14 @@ _INSTRUCTIONS = [
     "",
     "Clients tab",
     "client: a client code (RIL) or name (PHR-RIL). Listed once only. Never a template.",
-    "action: onboard (create the client's repo, groups, CI and release) or change (update an existing release).",
+    "action: onboard (create the client's repo, groups, CI and release), change (update an existing release) or",
+    "members (add people to an existing client's group; use the client and members columns only).",
     "sync: yes or no. Only for change; default yes. Re-syncs the release from the template.",
     "deployment_group: name or id. Required for onboard.",
     "trigger_branch: branch that triggers the release (optional).",
     "secrets: names of secret variables, separated by ';'. NAMES only: secret VALUES are never accepted. Set the values in Azure DevOps.",
+    "members: e-mail addresses separated by ';'. Onboard: added to the new client group as the last step. Action members: added to",
+    "the existing client group. Not allowed on change rows. People must already be users of the Azure DevOps organization: the plugin never invites anyone.",
     "allow_stage_removal: yes or no (default no). Allows a sync to remove stages the template no longer has.",
     "allow_sync_loss: yes or no (default no). Allows a sync that loses stage secret variables or release-level variable groups.",
     "notes: free text, ignored.",

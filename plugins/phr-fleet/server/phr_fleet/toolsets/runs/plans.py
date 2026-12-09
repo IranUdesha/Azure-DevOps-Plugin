@@ -28,8 +28,9 @@ No duplicate runs (spec 5.2, 5.8). Each step's marker is ``phr-fleet-<plan id>-<
 this step already started its run?": a ``started`` run record, or else a run found by its
 marker (builds of the definition tagged with it; recent releases whose description starts
 with it; a stage attempt above ``attempt_at_plan``), which is then recorded. A POST or
-PATCH is never retried; when it times out or the connection drops, the record says
-``unknown`` and every later apply refuses ("outcome unknown ...") until the run is found
+PATCH is never retried; when it times out, the connection drops, Azure DevOps answers
+5xx or the answer has no run id, the record says ``unknown`` (only a 4xx answer means
+nothing started) and every later apply refuses ("outcome unknown ...") until the run is found
 by its marker or the user makes a new plan.
 
 Stale checks at apply: the definition's id (and, for ``run_ci``/``run_release``, its
@@ -42,8 +43,6 @@ from __future__ import annotations
 import re
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
-
-import requests
 
 from ...core.ado import AdoError
 from ...core.guard import guard_step
@@ -394,7 +393,13 @@ class RunEnsurer:
             write, web, finish = self._prepare_redeploy(step, ado)
         try:
             res = write()
-        except (requests.Timeout, requests.ConnectionError):
+        except AdoError as e:
+            if 400 <= e.status < 500:     # refused by Azure DevOps: nothing started
+                raise
+            self._save(step, None, "unknown")   # a 5xx may come after the run started
+            raise
+        except Exception:
+            # Timeout, dropped connection, unreadable body...: the run may have started.
             self._save(step, None, "unknown")
             raise
         res = res if isinstance(res, dict) else {}
@@ -402,7 +407,11 @@ class RunEnsurer:
         if isinstance(run_id, bool) or not isinstance(run_id, int):
             self._save(step, None, "unknown")
             raise RuntimeError(f"the start call returned no run id; {OUTCOME_UNKNOWN}")
-        self._save(step, run_id, "started")
+        try:
+            self._save(step, run_id, "started")
+        except Exception:
+            finish(run_id)                # the marker still finds the run on a re-apply
+            raise
         out: Dict[str, Any] = {"run_id": run_id, "web_url": web or _web(res)}
         note = finish(run_id)
         if note:

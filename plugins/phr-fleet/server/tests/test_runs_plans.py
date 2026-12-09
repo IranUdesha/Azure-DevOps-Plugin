@@ -326,6 +326,48 @@ def test_connection_error_also_records_unknown(settings, initiate):
     assert "outcome unknown" in r2["detail"] and len(_posts(ado)) == 1
 
 
+@pytest.mark.parametrize("status", [500, 502, 503, 504])
+def test_server_error_after_queue_is_outcome_unknown(settings, initiate, status):
+    ado = FakeAdo()
+    ado.add_build(100)
+    plan, _ = plans.plan_run_ci(ado, settings, "PHR-ABC")
+    ado.post_raises = AdoError(status, "gateway", BUILDS)
+    ado.create_on_raise = True                 # the gateway failed after the build was queued
+    [r1] = _apply(plan, settings, ado)
+    assert r1["status"] == "failed" and _record(settings, plan).state == "unknown"
+    [r2] = _apply(plan, settings, ado)
+    assert r2["status"] == "failed" and "outcome unknown" in r2["detail"]
+    assert len(_posts(ado)) == 1
+
+
+def test_post_without_run_id_is_outcome_unknown(settings, initiate, monkeypatch):
+    ado = FakeAdo()
+    ado.add_build(100)
+    plan, _ = plans.plan_run_ci(ado, settings, "PHR-ABC")
+    monkeypatch.setattr(ado, "post_json", lambda url, body, params=None: ado.calls.append(("POST", url, body)) or {})
+    [r1] = _apply(plan, settings, ado)
+    assert r1["status"] == "failed" and "outcome unknown" in r1["detail"]
+    assert _record(settings, plan).state == "unknown"
+
+
+def test_record_save_failure_still_tags_the_build(settings, initiate, monkeypatch):
+    ado = FakeAdo()
+    ado.add_build(100)
+    plan, _ = plans.plan_run_ci(ado, settings, "PHR-ABC")
+    real = records.RunRecords.save
+
+    def broken(self, rec):
+        if rec.state == "started":
+            raise OSError("disk full")
+        return real(self, rec)
+    monkeypatch.setattr(records.RunRecords, "save", broken)
+    [r1] = _apply(plan, settings, ado)
+    assert r1["status"] == "failed"
+    monkeypatch.setattr(records.RunRecords, "save", real)
+    [r2] = _apply(plan, settings, ado)          # found by its tag: never queued twice
+    assert r2["status"] == "unchanged" and len(_posts(ado)) == 1
+
+
 def test_http_error_on_post_records_nothing(settings, initiate):
     ado = FakeAdo()
     ado.add_build(100)

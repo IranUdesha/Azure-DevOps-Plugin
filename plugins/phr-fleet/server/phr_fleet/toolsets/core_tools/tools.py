@@ -37,7 +37,7 @@ SERVER_DIR = Path(__file__).resolve().parents[3]
 # Apply result fields worth showing, whatever the step kind (ids, names, flags; never bodies).
 RESULT_FIELDS = ("id", "revision", "backup", "name", "path", "created", "action", "group",
                  "definition_id", "authorized", "entries_set", "commitId", "branch",
-                 "tree_matches_template", "warning")
+                 "tree_matches_template", "warning", "run_id", "web_url")
 
 
 def _show_plan(settings, plan_id: str) -> Dict[str, Any]:

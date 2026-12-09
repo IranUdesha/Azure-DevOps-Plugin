@@ -1,18 +1,19 @@
-"""MCP tool wrappers for the runs toolset: the four read tools (thin layer over ``service``).
+"""MCP tool wrappers for the runs toolset (thin layer over ``service``, ``plans`` and ``initiate``).
 
-These tools only read Azure DevOps (Build (Read) and Release (Read)); they start and change
-nothing. Plan tools for runs are added to this module later.
+The four read tools only read Azure DevOps (Build (Read) and Release (Read)); they start and
+change nothing. The four plan tools (``run_plan_*``) read and save a plan; only
+``apply(plan_id, confirm)`` starts a run.
 """
 from __future__ import annotations
 
 from typing import Any, Dict, Optional
 
-from ...mcp_support import READ_ONLY, MCPServer, cap_lists, get_ado, get_settings, run_tool
-from . import service
+from ...mcp_support import READ_ONLY, MCPServer, cap_lists, get_ado, get_settings, run_tool, with_next
+from . import initiate, plans, service
 
 
 def register(mcp: MCPServer) -> None:
-    """Register the run read tools on ``mcp``."""
+    """Register the run read and plan tools on ``mcp``."""
 
     @mcp.tool(annotations=READ_ONLY)
     def run_list(client: Optional[str] = None, definition: Optional[str] = None, kind: str = "ci",
@@ -76,3 +77,72 @@ def register(mcp: MCPServer) -> None:
         return cap_lists(run_tool(lambda: service.run_explain(get_ado(s), s, build_id=build_id,
                                                              release_id=release_id, stage=stage,
                                                              log_tail=log_tail)))
+
+    # ------------------------------------------------------------ plan builders
+    # Read Azure DevOps and save a plan; never start anything, so they keep READ_ONLY.
+
+    @mcp.tool(annotations=READ_ONLY)
+    def run_plan_ci(client: str, branch: str = "main") -> Dict[str, Any]:
+        """Plan a CI build of one client's pipeline PHR-<CODE> on ``branch`` (PRODUCTION). This tool changes nothing.
+
+        On ``main`` the build creates a release and deploys to the client's servers (PRODUCTION).
+        Test phase: run tools accept only the template's pipelines (the PHR_RELEASE_TEMPLATE /
+        PHR_REPO_TEMPLATE client, e.g. PHR-ABC); any other client is refused and no plan is saved.
+        Refused when the client has no succeeded ``main`` build and no passed Client-Initiate
+        release (run run_plan_initiate first). Saves a one-step plan and returns its id, the step,
+        warnings and the plan text. Only ``apply(plan_id, confirm)`` starts the run, after the
+        user types the plan id and 1 (one client).
+        """
+        s = get_settings()
+        return with_next(cap_lists(run_tool(lambda: plans.plan_run_ci(get_ado(s), s, client, branch)[1])))
+
+    @mcp.tool(annotations=READ_ONLY)
+    def run_plan_release(client: str, build_id: Optional[int] = None) -> Dict[str, Any]:
+        """Plan a release of one client's release pipeline PHR-<CODE> (PRODUCTION). This tool changes nothing.
+
+        Creates the release from ``build_id`` (a succeeded build of the client's CI pipeline);
+        by default the newest succeeded ``main`` build. For when the automatic release did not
+        happen. The release deploys to the client's servers (PRODUCTION). Test phase: run tools
+        accept only the template's pipelines (e.g. PHR-ABC); any other client is refused and no
+        plan is saved. Saves a one-step plan and returns its id, the step, warnings and the
+        plan text. Only ``apply(plan_id, confirm)`` creates the release, after the user types
+        the plan id and 1 (one client).
+        """
+        s = get_settings()
+        return with_next(cap_lists(run_tool(lambda: plans.plan_run_release(get_ado(s), s, client, build_id)[1])))
+
+    @mcp.tool(annotations=READ_ONLY)
+    def run_plan_redeploy(client: str, release_id: int, stage: str) -> Dict[str, Any]:
+        """Plan the redeploy of one stage of an existing release of a client (PRODUCTION). This tool changes nothing.
+
+        ``stage`` is the stage name (e.g. Customizations, DAB); it must be succeeded,
+        partiallySucceeded, rejected or canceled, not running. A redeploy reuses the variables
+        copied when the release was created, and deploys to the client's servers (PRODUCTION).
+        Test phase: run tools accept only the template's pipelines (e.g. PHR-ABC); any other
+        client is refused and no plan is saved. Saves a one-step plan and returns its id, the
+        step, warnings and the plan text. Only ``apply(plan_id, confirm)`` starts the redeploy,
+        after the user types the plan id and 1 (one client).
+        """
+        s = get_settings()
+        return with_next(cap_lists(run_tool(lambda: plans.plan_run_redeploy(get_ado(s), s, client,
+                                                                           release_id, stage)[1])))
+
+    @mcp.tool(annotations=READ_ONLY)
+    def run_plan_initiate(client: str, db_server_name: str, db_name: str, site_name: str,
+                          email: str) -> Dict[str, Any]:
+        """Plan a Client-Initiate release for one client (PRODUCTION). This tool changes nothing.
+
+        Client-Initiate creates the client's database user and runs the DAB Init stage, on the
+        database server ``db_server_name`` for database ``db_name`` (PRODUCTION). The values
+        are validated like Client-Initiate's own first job (lowercase, allowed characters).
+        The release never rotates a password and never updates a location. Test phase: run
+        tools accept only the template's pipelines (the client must be the template, e.g.
+        PHR-ABC, and only its test database); any other client is refused and no plan is saved.
+        Whether DAB Init runs follows its history (a re-run after a success skips it). Saves a
+        one-step plan and returns its id, the step, warnings and the plan text. Only
+        ``apply(plan_id, confirm)`` creates the release, after the user types the plan id and 1
+        (one client).
+        """
+        s = get_settings()
+        return with_next(cap_lists(run_tool(lambda: initiate.plan_run_initiate(
+            get_ado(s), s, client, db_server_name, db_name, site_name, email)[1])))

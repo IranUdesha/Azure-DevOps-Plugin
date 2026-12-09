@@ -5,14 +5,28 @@ import pytest
 
 from phr_fleet.core.ado import AdoError
 from phr_fleet.toolsets.onboarding import service
+from phr_fleet.toolsets.runs.initiate import History
 
 SETTINGS = SimpleNamespace(release_template="PHR-ABC")
 SECTIONS = ["repo", "ci", "policies", "groups", "release", "release_diff"]
 
 
+def _fake_run_list(ci=None, release=None):
+    """A run_list stand-in: ``ci`` / ``release`` are the single run (or an Exception) per kind."""
+    def run_list(ado, settings, client=None, definition=None, kind="ci", top=10, status=None):
+        one = ci if kind == "ci" else release
+        if isinstance(one, Exception):
+            raise one
+        return {"definition": client, "kind": kind, "count": 0 if one is None else 1,
+                "runs": [] if one is None else [one]}
+    return run_list
+
+
 @pytest.fixture
 def patched(monkeypatch):
     calls = {}
+    monkeypatch.setattr(service.runs, "run_list", _fake_run_list())
+    monkeypatch.setattr(service.initiate, "history", lambda *a, **kw: History(False, False, None, None, None))
 
     def rec(key, result):
         def fn(*a, **kw):
@@ -87,3 +101,72 @@ def test_key_error_section_isolated(patched):
     for k in SECTIONS:
         if k != "policies":
             assert out[k] == {"ok": k}
+
+
+# ------------------------------------------------------------------ last runs
+CI_RUN = {"id": 4001, "name": "20261209.1", "status": "completed", "result": "succeeded",
+          "branch": "main", "tags": ["dab"], "created": "2026-12-09T10:00:00Z",
+          "finished": "2026-12-09T10:05:00Z", "requested_by": "Some Person (free text)", "web": "https://x"}
+REL_RUN = {"id": 5001, "name": "Release-1", "status": "active", "description": "free text",
+           "created": "2026-12-09T11:00:00Z", "created_by": "Some Person", "web": "https://y"}
+
+
+def test_inspect_shows_last_runs(patched, monkeypatch):
+    patched()
+    seen = {}
+
+    def run_list(ado, settings, client=None, definition=None, kind="ci", top=10, status=None):
+        seen[kind] = (client, top)
+        return {"runs": [CI_RUN if kind == "ci" else REL_RUN]}
+
+    def history(ado, settings, code):
+        seen["history"] = code
+        return History(True, True, 5555, "srv", "db")
+
+    monkeypatch.setattr(service.runs, "run_list", run_list)
+    monkeypatch.setattr(service.initiate, "history", history)
+    out = service.inspect_client(object(), SETTINGS, "ril")
+    assert out["last_runs"] == {
+        "ci": {"id": 4001, "result": "succeeded", "finished": "2026-12-09T10:05:00Z"},
+        "release": {"id": 5001, "status": "active"},
+        "client_initiate": {"release_id": 5555, "dab_init_succeeded": True},
+    }
+    assert seen == {"ci": ("PHR-RIL", 1), "release": ("PHR-RIL", 1), "history": "ril"}
+    assert out["warnings"] == []
+    for k in SECTIONS:                       # the existing sections are untouched
+        assert out[k] == {"ok": k}
+
+
+def test_inspect_last_runs_none_when_no_runs(patched):
+    patched()
+    out = service.inspect_client(object(), SETTINGS, "ril")
+    assert out["last_runs"] == {"ci": None, "release": None, "client_initiate": None}
+    assert out["warnings"] == []
+
+
+def test_inspect_runs_read_error_is_a_note(patched, monkeypatch):
+    patched()
+    monkeypatch.setattr(service.runs, "run_list",
+                        _fake_run_list(ci=AdoError(403, "Forbidden", "https://x"), release=REL_RUN))
+    monkeypatch.setattr(service.initiate, "history",
+                        lambda *a, **kw: (_ for _ in ()).throw(ValueError("no Client-Initiate definition")))
+    out = service.inspect_client(object(), SETTINGS, "ril")
+    assert out["last_runs"] == {"ci": None, "release": {"id": 5001, "status": "active"},
+                                "client_initiate": None}
+    assert any(w.startswith("last_runs.ci") and "403" in w and "missing scope?" in w for w in out["warnings"])
+    assert any(w.startswith("last_runs.client_initiate") and "no Client-Initiate definition" in w
+               for w in out["warnings"])
+    assert not any(w.startswith("last_runs.release") for w in out["warnings"])
+    for k in SECTIONS:                       # a run-read failure never touches the sections
+        assert out[k] == {"ok": k}
+
+
+def test_inspect_runs_note_masks_pat(patched, monkeypatch):
+    monkeypatch.setenv("ADO_PAT", "dummy-not-a-token")
+    patched()
+    monkeypatch.setattr(service.runs, "run_list",
+                        _fake_run_list(ci=RuntimeError("boom dummy-not-a-token " + "x" * 1000)))
+    out = service.inspect_client(object(), SETTINGS, "ril")
+    joined = " ".join(out["warnings"])
+    assert "dummy-not-a-token" not in joined
+    assert all(len(w) <= 400 for w in out["warnings"])

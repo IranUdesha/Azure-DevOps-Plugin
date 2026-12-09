@@ -91,7 +91,7 @@ def _build_item(b: Mapping[str, Any]) -> Dict[str, Any]:
     return {"id": b.get("id"), "name": _opt(b.get("buildNumber")), "status": b.get("status"),
             "result": b.get("result"), "branch": _opt(_short_branch(b.get("sourceBranch"))),
             "commit": _commit(b), "tags": [_s(t) for t in b.get("tags") or []],
-            "created": b.get("queueTime"),
+            "created": b.get("queueTime"), "finished": b.get("finishTime"),
             "requested_by": _person(b.get("requestedFor")) or _person(b.get("requestedBy")),
             "web": _web(b)}
 

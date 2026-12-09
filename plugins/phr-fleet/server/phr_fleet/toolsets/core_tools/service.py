@@ -12,6 +12,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 import requests
 
+from ..runs import rest as runs_rest
+
 from ...core.ado import (GRAPH_API_VERSION, SCOPE_BUILD_READ, SCOPE_CODE_READ,
                          SCOPE_DEPLOYMENT_GROUP, SCOPE_GRAPH_READ, SCOPE_IDENTITY_READ,
                          SCOPE_PROJECT_READ, SCOPE_RELEASE_READ, SCOPE_VARIABLE_GROUPS_READ,
@@ -144,7 +146,8 @@ def _network_fix(error: str) -> str:
             "then try again.")
 
 
-def _probe_result(name: str, st: Dict[str, Any], settings: Any) -> Dict[str, Any]:
+def _probe_result(name: str, st: Dict[str, Any], settings: Any,
+                  scope: Optional[str] = None) -> Dict[str, Any]:
     """One probe for check_connection: its status plus, when not ok, scope and fix."""
     status = st.get("status")
     out: Dict[str, Any] = {"status": status}
@@ -152,7 +155,7 @@ def _probe_result(name: str, st: Dict[str, Any], settings: Any) -> Dict[str, Any
         out["http"] = st["http"]
     if status == "ok":
         return out
-    scope = PROBE_SCOPES[name]
+    scope = scope or PROBE_SCOPES[name]
     out["scope"] = scope
     if status == "missing":
         if st.get("http") in (401, 203):
@@ -173,10 +176,41 @@ def _probe_result(name: str, st: Dict[str, Any], settings: Any) -> Dict[str, Any
     return out
 
 
+def _runs_probe(ado: Any, settings: Any) -> Dict[str, Any]:
+    """The runs toolset's reads: one build and one release of the release template (read only).
+
+    The two reads are separate so a 403 names the scope that is missing (Build (Read) or
+    Release (Read)). A template with no CI or release definition of that name proves the
+    definition read worked, so that half counts as ok (the template check is elsewhere).
+    """
+    name = settings.release_template
+
+    def builds() -> None:
+        d = runs_rest.get_build_definition_by_name(ado, name)
+        if d and d.get("id"):
+            runs_rest.list_builds(ado, int(d["id"]), top=1)
+
+    def releases() -> None:
+        d = runs_rest.get_release_definition_by_name(ado, name)
+        if d and d.get("id"):
+            runs_rest.list_releases(ado, int(d["id"]), top=1)
+
+    failed = []
+    for scope, read in ((SCOPE_BUILD_READ, builds), (SCOPE_RELEASE_READ, releases)):
+        st, _ = _probe(read)
+        if st["status"] != "ok":
+            failed.append((scope, st))
+    if not failed:
+        return {"status": "ok"}
+    st = next((f[1] for f in failed if f[1]["status"] == "missing"), failed[0][1])
+    return _probe_result("runs", st, settings, scope=" and ".join(f[0] for f in failed))
+
+
 def check_connection(ado: Any, settings: Any) -> Dict[str, Any]:
     """Run whoami's probes and report OK/FAILED with a scope and a fix per failed probe.
 
-    OK needs the identity call and every probe in PROBE_SCOPES to succeed. The
+    OK needs the identity call, every probe in PROBE_SCOPES and the runs probe (one build and
+    one release of the release template, read only) to succeed. The
     permission-evaluation probe (no documented scope) is informational only. The PAT
     is never part of the output.
     """
@@ -199,6 +233,11 @@ def check_connection(ado: Any, settings: Any) -> Dict[str, Any]:
     scopes = who.get("scopes") or {}
     for name in PROBE_SCOPES:
         probes[name] = _probe_result(name, scopes.get(name) or {"status": "skipped"}, settings)
+    if user.get("status") == "ok":
+        probes["runs"] = _runs_probe(ado, settings)
+    else:
+        probes["runs"] = _probe_result("runs", {"status": "skipped", "reason": "the PAT's user is unknown"},
+                                       settings, scope=f"{SCOPE_BUILD_READ} and {SCOPE_RELEASE_READ}")
     if not problems:
         problems.extend(f"{name}: {p['fix']}" for name, p in probes.items() if p["status"] != "ok")
     pe = scopes.get("permission_evaluation") or {}

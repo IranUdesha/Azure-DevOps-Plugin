@@ -43,6 +43,8 @@ URLS = {
     "deployment_groups": f"{CORE}/distributedtask/deploymentgroups",
     "variable_groups": f"{CORE}/distributedtask/variablegroups",
 }
+BUILDS_URL = f"{CORE}/build/builds"
+RELEASES_URL = f"{RM}/releases"
 PERM_URL = f"{ORG_API}/security/permissionevaluationbatch"
 
 
@@ -57,6 +59,8 @@ def _ok_responses():
         URLS["project"]: {"id": PROJECT_ID, "name": PROJECT, "state": "wellFormed"},
         URLS["deployment_groups"]: {"count": 0, "value": []},
         URLS["variable_groups"]: {"count": 0, "value": []},
+        BUILDS_URL: {"count": 1, "value": [{"id": 4001, "status": "completed"}]},
+        RELEASES_URL: {"count": 1, "value": [{"id": 5001, "status": "active"}]},
     }
 
 
@@ -266,7 +270,7 @@ def test_check_connection_ok():
     assert out["status"] == "OK"
     assert (out["org"], out["project"], out["user"]) == (ORG, PROJECT, "Dev Example")
     assert out["problems"] == []
-    assert set(out["probes"]) == set(SCOPE_NAMES)
+    assert set(out["probes"]) == set(SCOPE_NAMES) | {"runs"}
     assert all(p == {"status": "ok"} for p in out["probes"].values())
     assert out["create_repository"] is True
 
@@ -298,6 +302,54 @@ def test_check_connection_missing_scope():
     assert out["probes"]["code"] == {"status": "ok"}
     assert len(out["problems"]) == 2
     assert any(p.startswith("deployment_groups: ") for p in out["problems"])
+
+
+def test_check_connection_runs_probe_ok_and_403():
+    ado = FakeAdo()
+    out = service.check_connection(ado, SETTINGS)
+    assert out["probes"]["runs"] == {"status": "ok"}
+    # the probe lists one build and one release of the template, with reads only
+    gets = [c for c in ado.calls if c[0] == "GET"]
+    builds = [c for c in gets if c[1] == BUILDS_URL]
+    releases = [c for c in gets if c[1] == RELEASES_URL]
+    assert len(builds) == 1 and builds[0][2]["definitions"] == 1 and builds[0][2]["$top"] == 1
+    assert len(releases) == 1 and releases[0][2]["definitionId"] == 1 and releases[0][2]["$top"] == 1
+    assert [c for c in ado.calls if c[0] != "GET"] == [c for c in ado.calls if c[0] == "POST" and c[1] == PERM_URL]
+
+    for url, scope in ((BUILDS_URL, "Build (Read)"), (RELEASES_URL, "Release (Read)")):
+        resp = _ok_responses()
+        resp[url] = AdoError(403, "x", url)
+        out = service.check_connection(FakeAdo(resp), SETTINGS)
+        assert out["status"] == "FAILED"
+        runs = out["probes"]["runs"]
+        assert runs["status"] == "missing" and runs["http"] == 403 and runs["scope"] == scope
+        assert f"Add {scope} to the PAT" in runs["fix"] and "/phr-fleet:setup" in runs["fix"]
+        assert [p for p in out["problems"] if p.startswith("runs: ")]
+        assert out["probes"]["build"] == {"status": "ok"}        # the other probes are unchanged
+
+    resp = _ok_responses()
+    resp[BUILDS_URL] = AdoError(403, "x", BUILDS_URL)
+    resp[RELEASES_URL] = AdoError(403, "x", RELEASES_URL)
+    runs = service.check_connection(FakeAdo(resp), SETTINGS)["probes"]["runs"]
+    assert runs["scope"] == "Build (Read) and Release (Read)"
+
+
+def test_check_connection_runs_probe_other_failures():
+    resp = _ok_responses()
+    resp[BUILDS_URL] = requests.ConnectionError("no route")
+    runs = service.check_connection(FakeAdo(resp), SETTINGS)["probes"]["runs"]
+    assert runs["status"] == "error" and "Could not reach Azure DevOps" in runs["fix"]
+    resp = _ok_responses()
+    resp[RELEASES_URL] = AdoError(500, "x", RELEASES_URL)
+    runs = service.check_connection(FakeAdo(resp), SETTINGS)["probes"]["runs"]
+    assert runs["status"] == "error" and runs["http"] == 500 and runs["scope"] == "Release (Read)"
+    # a template with no CI or release definition of that name is not a scope problem
+    resp = _ok_responses()
+    resp[URLS["build"]] = {"count": 0, "value": []}
+    resp[URLS["release"]] = {"count": 0, "value": []}
+    ado = FakeAdo(resp)
+    assert service.check_connection(ado, SETTINGS)["probes"]["runs"] == {"status": "ok"}
+    assert not [c for c in ado.calls if c[1] in (BUILDS_URL, RELEASES_URL)]
 
 
 def test_check_connection_permission_evaluation_is_informational():

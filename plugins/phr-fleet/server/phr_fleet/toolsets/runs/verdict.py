@@ -76,8 +76,21 @@ def _condition_type(cond: Dict[str, Any]) -> Optional[str]:
     return _CONDITION_TYPES.get(raw)
 
 
-def _read_triggers(env: Dict[str, Any]) -> Tuple[Optional[_Triggers], Optional[str]]:
-    """Return (triggers, None) or (None, why the stage's triggers cannot be read)."""
+def _primary_alias(release: Dict[str, Any]) -> Tuple[Optional[str], str]:
+    """The alias of the release's one primary artifact, or (None, why it cannot be used)."""
+    artifacts = list(release.get("artifacts") or [])
+    if len(artifacts) > 1:
+        return None, f"the release has {len(artifacts)} artifacts, which is not understood"
+    primary = [a for a in artifacts if a.get("isPrimary") is True and a.get("alias")]
+    if not primary:
+        return None, "the release has no primary artifact"
+    return str(primary[0]["alias"]), ""
+
+
+def _read_triggers(env: Dict[str, Any], primary: Tuple[Optional[str], str]
+                   ) -> Tuple[Optional[_Triggers], Optional[str]]:
+    """Return (triggers, None) or (None, why the stage's triggers cannot be read).
+    ``primary`` is (alias of the primary artifact, why there is none)."""
     name = env.get("name", "?")
     if env.get("schedules"):
         return None, f"stage '{name}': a schedule trigger is not understood"
@@ -98,6 +111,12 @@ def _read_triggers(env: Dict[str, Any]) -> Tuple[Optional[_Triggers], Optional[s
             if triggers.has_artifact:
                 return None, (f"stage '{name}': condition '{cname}' adds a second artifact "
                               "source, which is not understood")
+            alias, no_alias = primary
+            if alias is None:
+                return None, f"stage '{name}': artifact condition '{cname}': {no_alias}"
+            if cname != alias:
+                return None, (f"stage '{name}': artifact condition '{cname}' is not on the primary "
+                              f"artifact '{alias}', which is not understood")
             tags, why = _artifact_tags(cond.get("value"))
             if why:
                 return None, f"stage '{name}': artifact condition '{cname}' {why}"
@@ -163,8 +182,9 @@ def _evaluate(release: Dict[str, Any], build_tags: Set[str]) -> Tuple[List[Stage
     by_name = {str(e.get("name", "")): e for e in envs}
     unknowns: List[str] = []
     read: Dict[str, Optional[_Triggers]] = {}
+    primary = _primary_alias(release)
     for env in envs:
-        triggers, why = _read_triggers(env)
+        triggers, why = _read_triggers(env, primary)
         read[str(env.get("name", ""))] = triggers
         if why:
             unknowns.append(why)
@@ -280,8 +300,8 @@ def _job_statuses(env: Dict[str, Any]) -> List[str]:
 
 def initiate_verdict(release: Dict[str, Any]) -> Verdict:
     """The verdict of a Client-Initiate release: both stages are expected. DAB Init passes
-    when it succeeded, or when run_dab is false and every job in it was skipped (decision e).
-    Every job skipped while run_dab is true is a failure."""
+    when Azure DevOps reports it `succeeded`; if every job in it was skipped, only when
+    run_dab is false (decision e). Every job skipped while run_dab is true is a failure."""
     envs = _ordered(release)
     if not envs:
         return Verdict(UNKNOWN, [], "the release has no stages")
@@ -293,8 +313,9 @@ def initiate_verdict(release: Dict[str, Any]) -> Verdict:
         jobs = _job_statuses(env)
         all_skipped = bool(jobs) and all(j == "skipped" for j in jobs)
         status = _status(env).lower()
-        finished = status in _SUCCEEDED or status in _FAILED
-        if name.strip().lower() == DAB_INIT and all_skipped and finished and status != "canceled":
+        # Spec 5.8: judged by the status Azure DevOps reports. Only a `succeeded` stage may
+        # pass by run_dab=false; rejected / partiallySucceeded go through _outcome and fail.
+        if name.strip().lower() == DAB_INIT and all_skipped and status in _SUCCEEDED:
             if run_dab:
                 view = _view(env, True, "every job was skipped although run_dab is true")
                 outcomes.append((FAILED, f"stage '{name}': every job was skipped although run_dab is true"))

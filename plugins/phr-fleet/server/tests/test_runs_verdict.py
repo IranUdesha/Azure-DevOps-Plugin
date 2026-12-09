@@ -267,6 +267,21 @@ def _schedule(release):
     return "Deploy Web App", "schedule"
 
 
+def _secondary_artifact_alias(release):
+    _env(release, "Deploy Scripts")["conditions"][1]["name"] = "_PHR-Pipelines"
+    return "Deploy Scripts", "_PHR-Pipelines"
+
+
+def _two_release_artifacts(release):
+    release["artifacts"].append({"alias": "_PHR-Pipelines", "type": "Build", "isPrimary": False})
+    return "Deploy DB", "_PHR-ABC"
+
+
+def _no_primary_artifact(release):
+    release["artifacts"][0]["isPrimary"] = False
+    return "Deploy DB", "_PHR-ABC"
+
+
 def _artifact_only(release):
     _env(release, "Deploy Scripts")["conditions"].pop(0)
     return "Deploy Scripts", "_PHR-ABC"
@@ -275,7 +290,8 @@ def _artifact_only(release):
 @pytest.mark.parametrize("mutate", [
     _bad_condition_type, _bad_numeric_condition_type, _wildcard_tag, _exclude_tag,
     _two_artifact_sources, _unparsable_artifact_value, _tags_not_a_list, _other_event,
-    _unknown_predecessor, _schedule, _artifact_only])
+    _unknown_predecessor, _schedule, _artifact_only, _secondary_artifact_alias,
+    _two_release_artifacts, _no_primary_artifact])
 def test_unknown_condition_fails_closed(mutate):
     release = _release()
     stage, condition = mutate(release)
@@ -341,10 +357,12 @@ def test_initiate_skipped_dab_init_passes():
 
 
 @pytest.mark.parametrize("status", ["rejected", "partiallySucceeded"])
-def test_initiate_skipped_dab_init_passes_whatever_finished_status(status):
+def test_initiate_skipped_dab_init_not_succeeded_fails(status):
+    # Spec 5.8: judged by the status Azure DevOps reports; only `succeeded` may pass.
     verdict = initiate_verdict(_initiate(run_dab=" False ", dab_status=status,
                                          dab_jobs=("skipped", "skipped")))
-    assert verdict.state == "passed"
+    assert verdict.state == "failed"
+    assert "DAB Init" in verdict.detail
 
 
 def test_initiate_dab_init_failed_fails():

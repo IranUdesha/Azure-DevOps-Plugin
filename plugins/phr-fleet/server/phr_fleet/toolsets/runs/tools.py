@@ -50,11 +50,13 @@ def register(mcp: MCPServer) -> None:
 
         Returns ``state``, ``detail`` and, when known, ``verdict`` and ``release_id``. A build is
         queued, running, failed, canceled or partially_succeeded; after it succeeds it is
-        waiting_for_release until the release it triggers exists (then ``release_id`` is set and
-        you poll that release); no release 10 minutes after the build finished is failed. A release
+        waiting_for_release until the release it triggers exists; no release 10 minutes after the build
+        finished is failed. When ``release_id`` is set (the state is then succeeded or
+        partially_succeeded) the build is done but polling continues: call run_status(release_id=...)
+        on that release until it is final. A release
         gives the verdict: running, waiting_for_approval, passed, failed, no_stages_selected,
         unknown or canceled (abandoned). Call again every 30-60 seconds until the state is final
-        (not queued, running, waiting_for_release or waiting_for_approval).
+        (not queued, running, waiting_for_release or waiting_for_approval, and no release_id left to poll).
         """
         s = get_settings()
         return run_tool(lambda: service.run_status(get_ado(s), s, build_id=build_id, release_id=release_id))

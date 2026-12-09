@@ -27,6 +27,7 @@ class Fake:
         self.calls = []
         self.builds, self.releases = builds or [], releases or []
         self.build, self.release = build, release
+        self.release_by_id = {}
         self.tags = tags if tags is not None else ["dab", "customizations"]
         self.timeline = timeline or {"records": []}
         self.build_def = build_def if build_def is not None else {"id": 11, "name": "PHR-ABC"}
@@ -45,7 +46,7 @@ class Fake:
         patch("get_build", lambda build_id: self.build)
         patch("get_build_tags", lambda build_id: list(self.tags))
         patch("get_build_timeline", lambda build_id: self.timeline)
-        patch("get_release", lambda release_id: self.release)
+        patch("get_release", lambda release_id: self.release_by_id.get(release_id, self.release))
 
     def names(self):
         return [c[0] for c in self.calls]
@@ -62,6 +63,13 @@ def _build(bid=4001, **kw):
          "finishTime": "2026-12-09T10:05:00Z", "definition": {"id": 11, "name": "PHR-ABC"}}
     b.update(kw)
     return b
+
+
+def _created_release(rid, build_id=4001, primary=True):
+    """Release - Get shape of a release created from build ``build_id``."""
+    return {"id": rid, "name": f"Release-{rid}", "status": "active",
+            "artifacts": [{"alias": "_PHR-ABC", "isPrimary": primary,
+                           "definitionReference": {"version": {"id": str(build_id)}}}]}
 
 
 def _release(**kw):
@@ -158,8 +166,8 @@ def test_run_show_initiate_release_uses_initiate_verdict(monkeypatch):
     f = Fake(monkeypatch, release=rel)
     out = service.run_show(None, _settings(), release_id=5001)
     assert "get_build_tags" not in f.names()
-    assert out["build_id"] is None and out["verdict"]["state"] in {"passed", "failed", "running", "unknown",
-                                                                   "waiting_for_approval"}
+    from phr_fleet.toolsets.runs.verdict import initiate_verdict
+    assert out["build_id"] is None and out["verdict"]["state"] == initiate_verdict(rel).state
     assert all(s["expected"] for s in out["stages"])
 
 
@@ -202,18 +210,35 @@ def test_run_status_build_states(monkeypatch, status, result, state):
     f = Fake(monkeypatch, build=_build(status=status, result=result))
     out = service.run_status(None, _settings(), build_id=4001, now=NOW)
     assert out["state"] == state and out["detail"]
-    assert "list_releases" not in f.names()
+    if result != "partiallySucceeded":   # a partial build still looks for its release
+        assert "list_releases" not in f.names()
+
+
+def _found(f, *rels):
+    """Newest first, as the list returns them."""
+    f.releases = [{"id": r["id"], "name": r["name"], "status": "active"} for r in rels]
+    f.release_by_id = {r["id"]: r for r in rels}
 
 
 def test_run_status_build_waits_then_links_release(monkeypatch):
     f = Fake(monkeypatch, build=_build(finishTime="2026-12-09T11:56:00Z"))
     out = service.run_status(None, _settings(), build_id=4001, now=NOW)
     assert out["state"] == "waiting_for_release" and "release_id" not in out
-    f.releases = [{"id": 5009, "name": "Release-9", "status": "active"}]
+    _found(f, _created_release(5009))
     out = service.run_status(None, _settings(), build_id=4001, now=NOW)
     assert out["state"] == "succeeded" and out["release_id"] == 5009
     assert "run_status" in out["detail"] and "5009" in out["detail"]
     assert f.call("list_releases")[2]["artifact_version_id"] == 4001
+
+
+def test_run_status_picks_the_oldest_release_of_this_build(monkeypatch):
+    """A later manual release from the same build must not replace the automatic one; a release
+    whose primary artifact is another build is skipped."""
+    f = Fake(monkeypatch, build=_build())
+    _found(f, _created_release(5030), _created_release(5020, build_id=3999),
+           _created_release(5010), _created_release(5005, primary=False))
+    out = service.run_status(None, _settings(), build_id=4001, now=NOW)
+    assert out["release_id"] == 5010
 
 
 def test_run_status_no_release_after_10_minutes_fails(monkeypatch):
@@ -225,10 +250,40 @@ def test_run_status_no_release_after_10_minutes_fails(monkeypatch):
     assert out["detail"] == "no release was created: check the CD trigger"
 
 
-def test_run_status_build_without_release_definition_expects_no_release(monkeypatch):
-    Fake(monkeypatch, build=_build(), release_def={})
+def test_run_status_unknown_finish_time_uses_start_time_then_fails(monkeypatch):
+    start = (NOW - timedelta(minutes=30)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    Fake(monkeypatch, build=_build(finishTime=None, startTime=start))
+    assert service.run_status(None, _settings(), build_id=4001, now=NOW)["state"] == "failed"
+    # no time at all: the clock cannot be kept, so it is a failure, not an endless wait
+    Fake(monkeypatch, build=_build(finishTime=None, startTime=None, queueTime=None))
     out = service.run_status(None, _settings(), build_id=4001, now=NOW)
-    assert out["state"] == "succeeded" and "no release" in out["detail"]
+    assert out["state"] == "failed" and "finish time unknown" in out["detail"]
+
+
+def test_run_status_client_build_without_release_definition_fails(monkeypatch):
+    Fake(monkeypatch, build=_build(definition={"id": 11, "name": "PHR-XYZ"}), release_def={})
+    out = service.run_status(None, _settings(), build_id=4001, now=NOW)
+    assert out["state"] == "failed"
+    assert out["detail"] == "no release definition PHR-XYZ: nothing deploys this build"
+
+
+def test_run_status_non_client_build_without_release_definition_succeeds(monkeypatch):
+    for name in ("PHR-Pipelines", "Some Other Pipeline"):
+        Fake(monkeypatch, build=_build(definition={"id": 11, "name": name}), release_def={})
+        out = service.run_status(None, _settings(), build_id=4001, now=NOW)
+        assert out["state"] == "succeeded"
+        assert out["detail"] == f"no release definition named {name}: no release expected"
+
+
+def test_run_status_partially_succeeded_still_looks_for_the_release(monkeypatch):
+    f = Fake(monkeypatch, build=_build(result="partiallySucceeded"))
+    out = service.run_status(None, _settings(), build_id=4001, now=NOW)
+    assert out["state"] == "partially_succeeded" and "release_id" not in out   # none: final, no wait
+    assert f.call("list_releases")[2]["artifact_version_id"] == 4001
+    _found(f, _created_release(5009))
+    out = service.run_status(None, _settings(), build_id=4001, now=NOW)
+    assert out["state"] == "partially_succeeded" and out["release_id"] == 5009
+    assert "run_status(release_id=5009)" in out["detail"]
 
 
 def test_run_status_release_gives_verdict(monkeypatch):
@@ -281,3 +336,10 @@ def test_run_explain_log_tail_warning(monkeypatch):
         service.run_explain(None, _settings(), build_id=1, release_id=2)
     with pytest.raises(ValueError, match="stage"):
         service.run_explain(None, _settings(), build_id=1, stage="DB")
+
+
+def test_people_are_shown_by_display_name_only(monkeypatch):
+    Fake(monkeypatch, releases=[{"id": 1, "name": "R", "status": "active",
+                                 "createdBy": {"uniqueName": "someone@example.com"}}])
+    out = service.run_list(None, _settings(), client="abc", kind="release")
+    assert out["runs"][0]["created_by"] is None and "someone@example.com" not in json.dumps(out)

@@ -16,6 +16,7 @@ from . import logs, rest, verdict
 
 WAIT_FOR_RELEASE_MINUTES = 10
 MAX_TOP = 100
+MAX_RELEASES_SEARCHED = 50
 NO_RELEASE = "no release was created: check the CD trigger"
 LOG_WARNING = ("log_tail shows raw task log lines: release logs are known to print credentials. Lines are "
                "masked on a best-effort basis (known patterns and secret variable values), so some may "
@@ -39,7 +40,7 @@ def _opt(text: Any) -> Optional[str]:
 
 def _person(obj: Any) -> Optional[str]:
     if isinstance(obj, Mapping):
-        return _opt(obj.get("displayName") or obj.get("uniqueName"))
+        return _opt(obj.get("displayName"))     # never uniqueName: it is an e-mail address
     return None
 
 
@@ -253,6 +254,25 @@ def run_show(ado: Any, settings: Settings, build_id: Optional[int] = None,
 
 
 # ----------------------------------------------------------------- run_status
+def _is_client_name(name: Any) -> bool:
+    try:
+        return client_name(str(name)) == name
+    except ValueError:
+        return False
+
+
+def _automatic_release(ado: Any, definition_id: int, build_id: int) -> Optional[int]:
+    """The oldest release of the definition whose primary artifact is this build, or None.
+    A later manual release from the same build never replaces the automatic one."""
+    listed = rest.list_releases(ado, definition_id, top=MAX_RELEASES_SEARCHED, artifact_version_id=build_id)
+    for item in sorted((r for r in listed if r.get("id")), key=lambda r: int(r["id"])):
+        release = rest.get_release(ado, int(item["id"])) or {}
+        if _primary_build_id(release) == build_id and any(
+                isinstance(a, dict) and a.get("isPrimary") for a in release.get("artifacts") or []):
+            return int(item["id"])
+    return None
+
+
 def _build_status(ado: Any, build_id: int, now: Optional[datetime]) -> Dict[str, Any]:
     build = rest.get_build(ado, build_id) or {}
     status = str(build.get("status") or "").lower()
@@ -265,23 +285,31 @@ def _build_status(ado: Any, build_id: int, now: Optional[datetime]) -> Dict[str,
         return {"state": "failed", "detail": "the build failed: run_explain shows why"}
     if result == "canceled":
         return {"state": "canceled", "detail": "the build was canceled"}
-    if result == "partiallysucceeded":
-        return {"state": "partially_succeeded",
-                "detail": "the build partially succeeded: run_explain shows what failed; no release is awaited"}
-    if result != "succeeded":
+    partial = result == "partiallysucceeded"
+    if not partial and result != "succeeded":
         return {"state": "failed", "detail": f"the build finished with result {build.get('result')!r}"}
+    ok = "partially_succeeded" if partial else "succeeded"
+    what = "partially succeeded: run_explain shows what failed" if partial else "succeeded"
     name = (build.get("definition") or {}).get("name")
     d = _release_definition_of(ado, name) if name else None
     if d is None:
-        return {"state": "succeeded",
-                "detail": f"the build succeeded; there is no release definition named {name}, so no release is expected"}
-    found = rest.list_releases(ado, int(d["id"]), top=5, artifact_version_id=build_id)
-    if found:
-        rid = found[0].get("id")
-        return {"state": "succeeded", "release_id": rid,
-                "detail": f"the build succeeded and release {rid} was created: poll it with run_status(release_id={rid})"}
+        if _is_client_name(name):
+            return {"state": ok if partial else "failed",
+                    "detail": f"no release definition {name}: nothing deploys this build"}
+        return {"state": ok, "detail": f"no release definition named {name}: no release expected"}
+    rid = _automatic_release(ado, int(d["id"]), build_id)
+    if rid is not None:
+        return {"state": ok, "release_id": rid,
+                "detail": f"the build {what}; release {rid} was created: poll it with "
+                          f"run_status(release_id={rid})"}
+    if partial:
+        return {"state": ok, "detail": f"the build {what}; no release was created from it"}
     now = now or datetime.now(timezone.utc)
-    finished = _parse_time(build.get("finishTime")) or now
+    finished = (_parse_time(build.get("finishTime")) or _parse_time(build.get("startTime"))
+                or _parse_time(build.get("queueTime")))
+    if finished is None:
+        return {"state": "failed", "detail": f"{NO_RELEASE} (finish time unknown, so the wait for "
+                                             "a release cannot be timed)"}
     if now - finished >= timedelta(minutes=WAIT_FOR_RELEASE_MINUTES):
         return {"state": "failed", "detail": NO_RELEASE}
     return {"state": "waiting_for_release",

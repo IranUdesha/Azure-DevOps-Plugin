@@ -10,10 +10,18 @@ overwrites ``DAB_info``, so re-running it on a live client breaks that client.
 History (``history``): every release of the Client-Initiate definition (all pages), each
 read in full, matched on its ``client_code`` variable, newest (highest id) first. A
 release that cannot be read is an error, never skipped: a missed release could mean
-``run_dab=true`` on a live client. ``client_code`` is compared trimmed and in lower case
+``run_dab=true`` on a live client. So is a release with no readable ``client_code``
+(missing, empty or secret): the error names the release id. ``client_code`` is compared trimmed and in lower case
 (Client-Initiate takes lower case only; a wider match can only find more history, the
 safe direction). DAB Init *succeeded* means Azure DevOps reports the stage ``succeeded``
 and its jobs were not all skipped (a skipped DAB Init, ``run_dab=false``, set nothing up).
+
+Still running (``History.running_release_id``, ``check_not_running``): a plan, and apply,
+is refused while a matching release (not abandoned) has DB User or DAB Init unfinished:
+either stage ``inProgress``, ``queued``, ``scheduled`` or waiting for an approval; DB User
+``notStarted``/``undefined``; or DAB Init ``notStarted``/``undefined`` after DB User
+succeeded (or partially succeeded). A DAB Init that never starts because DB User failed is
+final. Otherwise a second DAB Init could start while the first is still going.
 
 Re-run rule (decision 6, ``decide_run_dab``): no earlier release -> ``run_dab=true``;
 found with DAB Init succeeded -> ``run_dab=false``; found but DAB Init never succeeded
@@ -40,7 +48,8 @@ confirm them.
 
 Apply (``InitiateEnsurer``, the duplicate guard of ``plans.RunEnsurer``): the run guard;
 values validated again; stale check on the definition id and revision; the DB lock again
-(test phase); the deployment group agent check again; the re-run rule evaluated again must give the planned ``run_dab``
+(test phase); the deployment group agent check again; no earlier release still
+running; the re-run rule evaluated again must give the planned ``run_dab``
 ("Client-Initiate history changed: make a new plan"); then the write-ahead record and
 ``create_release`` with the definition's default artifacts (none sent; LIVE CHECK) and a
 ``description`` starting with the step's marker, which ``check`` searches for.
@@ -61,10 +70,10 @@ from ...core.settings import Settings, initiate_release_problem
 from . import rest
 from .plans import (_BASE, MAX_SUMMARY, RunEnsurer, _finish, _release_definition, _revision, marker,
                     release_by_marker)
-from .verdict import DAB_INIT, PASSED, _job_statuses, initiate_verdict
+from .verdict import DAB_INIT, PASSED, _job_statuses, _waiting, initiate_verdict
 
 __all__ = ["KINDS", "RUN_INITIATE", "REQUIRED_PARAMS", "HISTORY_CHANGED", "History", "history",
-           "decide_run_dab", "initiate_passed", "reference_db", "validate", "plan_run_initiate",
+           "decide_run_dab", "check_not_running", "initiate_passed", "reference_db", "validate", "plan_run_initiate",
            "InitiateEnsurer", "registry"]
 
 RUN_INITIATE = runguard.RUN_INITIATE
@@ -75,6 +84,10 @@ REQUIRED_PARAMS: Dict[str, Tuple[str, ...]] = {
                    "email", "run_dab"),
 }
 HISTORY_CHANGED = "Client-Initiate history changed: make a new plan"
+DB_USER = "db user"
+_ACTIVE = {"inprogress", "queued", "scheduled"}
+_NOT_STARTED = {"notstarted", "undefined", ""}
+_DB_USER_DONE_OK = {"succeeded", "partiallysucceeded"}
 NO_REFERENCE = "test phase: no reference db_server_name/db_name for the template; nothing was planned"
 
 _CODE_RE = re.compile(r"[a-z0-9-]+")
@@ -89,6 +102,7 @@ class History:
     latest_release_id: Optional[int]
     db_server_name: Optional[str]
     db_name: Optional[str]
+    running_release_id: Optional[int] = None    # newest matching release still running
 
 
 # ------------------------------------------------------------------- helpers
@@ -128,7 +142,11 @@ def _matching_releases(ado: Any, settings: Settings, code: str) -> List[Dict[str
     for rid in ids:
         release = rest.get_release(ado, rid)          # an error propagates: never skip a release
         value = _var(release.get("variables"), "client_code")
-        if value is not None and value.strip().lower() == want:
+        if value is None:                             # never skipped: it could be this client's
+            raise ValueError(f"Client-Initiate release {rid} has no readable client_code (missing, empty or "
+                             "secret), so the Client-Initiate history cannot be checked; ask the DevOps "
+                             "Engineer to look at that release")
+        if value.strip().lower() == want:
             out.append(release)
     return out
 
@@ -144,6 +162,28 @@ def _dab_init_succeeded(release: Mapping[str, Any]) -> bool:
     return False
 
 
+def _stage(release: Mapping[str, Any], name: str) -> Optional[Mapping[str, Any]]:
+    for env in release.get("environments") or []:
+        if isinstance(env, dict) and str(env.get("name", "")).strip().lower() == name:
+            return env
+    return None
+
+
+def _still_running(release: Mapping[str, Any]) -> bool:
+    """True while DB User or DAB Init of ``release`` may still run (module docstring)."""
+    if str(release.get("status") or "").lower() == "abandoned":
+        return False
+    db_user, dab = _stage(release, DB_USER), _stage(release, DAB_INIT)
+    for env in (db_user, dab):
+        if env is not None and (str(env.get("status") or "").lower() in _ACTIVE or _waiting(env)):
+            return True
+    db_status = str((db_user or {}).get("status") or "").lower()
+    if db_user is not None and db_status in _NOT_STARTED:
+        return True
+    return dab is not None and str(dab.get("status") or "").lower() in _NOT_STARTED \
+        and (db_user is None or db_status in _DB_USER_DONE_OK)
+
+
 # ------------------------------------------------------------------ history
 def history(ado: Any, settings: Settings, code: str) -> History:
     """Client-Initiate history of client ``code`` (lower case, e.g. ``abc``). Reads only."""
@@ -155,7 +195,17 @@ def history(ado: Any, settings: Settings, code: str) -> History:
                    dab_init_succeeded=any(_dab_init_succeeded(r) for r in releases),
                    latest_release_id=int(latest["id"]),
                    db_server_name=_var(latest.get("variables"), "db_server_name"),
-                   db_name=_var(latest.get("variables"), "db_name"))
+                   db_name=_var(latest.get("variables"), "db_name"),
+                   running_release_id=next((int(r["id"]) for r in releases if _still_running(r)), None))
+
+
+def check_not_running(h: History, tail: str) -> None:
+    """Raise ValueError while an earlier Client-Initiate release of the client is still
+    running (plan time and apply; ``tail`` ends the message)."""
+    if h.running_release_id is not None:
+        raise ValueError(f"an earlier Client-Initiate release {h.running_release_id} is still running: wait for "
+                         "it to finish (or abandon it in Azure DevOps if it will never finish), then make a "
+                         f"new plan; {tail}")
 
 
 def decide_run_dab(h: History) -> Tuple[bool, Optional[str]]:
@@ -278,7 +328,9 @@ def plan_run_initiate(ado: Any, settings: Settings, client: str, db_server_name:
     defn = _release_definition(ado, settings.initiate_release)
     revision = _revision(defn, "release definition")
     _check_agents(ado, defn, db_server_name)
-    run_dab, note = decide_run_dab(history(ado, settings, code))
+    h = history(ado, settings, code)
+    check_not_running(h, "nothing was planned")
+    run_dab, note = decide_run_dab(h)
 
     params = {"target": name, "org": settings.org, "project": settings.project,
               "definition_name": settings.initiate_release, "definition_id": int(defn["id"]),
@@ -328,7 +380,9 @@ class InitiateEnsurer(RunEnsurer):
         self._check_definition(step, ref, (full or {}).get("revision"))
         _check_agents(ado, full or {}, p["db_server_name"], tail="nothing was started")
         _check_db_lock(ado, self.settings, p["db_server_name"], p["db_name"])
-        run_dab, _note = decide_run_dab(history(ado, self.settings, p["client_code"]))
+        h = history(ado, self.settings, p["client_code"])
+        check_not_running(h, "nothing was started")
+        run_dab, _note = decide_run_dab(h)
         if run_dab != p["run_dab"]:
             raise ValueError(f"{HISTORY_CHANGED} (run_dab would now be {'true' if run_dab else 'false'}); "
                              "nothing was started")

@@ -513,3 +513,104 @@ def test_apply_rechecks_deployment_group_agent(settings):
     assert "nothing was planned" not in res[0]["detail"]
     assert _posts(ado) == []
     assert records.RunRecords(settings.home / "runs").load(plan.id, "1") is None
+
+
+# ------------------------------------------- final review: finding 2 (earlier run still running)
+def _running_cases():
+    return {
+        "dab-in-progress": dict(db_user="succeeded", dab="inProgress", dab_jobs=None),
+        "dab-queued": dict(db_user="succeeded", dab="queued", dab_jobs=None),
+        "dab-scheduled": dict(db_user="succeeded", dab="scheduled", dab_jobs=None),
+        "dab-not-started-after-db-user": dict(db_user="succeeded", dab="notStarted", dab_jobs=None),
+        "dab-undefined-after-db-user": dict(db_user="succeeded", dab="undefined", dab_jobs=None),
+        "db-user-in-progress": dict(db_user="inProgress", dab="notStarted", dab_jobs=None),
+        "db-user-not-started": dict(db_user="notStarted", dab="notStarted", dab_jobs=None),
+        "db-user-queued": dict(db_user="queued", dab="notStarted", dab_jobs=None),
+    }
+
+
+@pytest.mark.parametrize("case", sorted(_running_cases()))
+def test_plan_refuses_while_earlier_release_still_running(settings, case):
+    """Probe: DB User succeeded + DAB Init inProgress gave (True, "attention: ...")."""
+    ado = FakeAdo()
+    ado.add_initiate(100, "abc", dab="failed", dab_jobs=("failed",))
+    ado.add_initiate(101, "abc", **_running_cases()[case])
+    with pytest.raises(ValueError) as ei:
+        _plan(ado, settings)
+    msg = str(ei.value)
+    assert "an earlier Client-Initiate release 101 is still running: wait for it" in msg
+    assert _plan_files(settings) == []
+    assert ado.writes() == []
+
+
+def test_plan_refuses_while_dab_init_waits_for_approval(settings):
+    ado = FakeAdo()
+    rel = ado.add_initiate(101, "abc", db_user="succeeded", dab="notStarted", dab_jobs=None)
+    rel["environments"][0]["status"] = "succeeded"
+    rel["environments"][1]["preDeployApprovals"] = [{"status": "pending"}]
+    with pytest.raises(ValueError, match="release 101 is still running"):
+        _plan(ado, settings)
+
+
+def test_running_release_of_another_client_does_not_block(settings):
+    ado = FakeAdo()
+    ado.add_initiate(101, "ril", db_user="inProgress", dab="notStarted", dab_jobs=None)
+    plan, _ = _plan(ado, settings)
+    assert plan.steps[0].params["run_dab"] is True
+
+
+def test_finished_releases_do_not_block(settings):
+    ado = FakeAdo()
+    # DB User failed: DAB Init never starts (final). Abandoned: never runs further.
+    ado.add_initiate(100, "abc", db_user="rejected", dab="notStarted", dab_jobs=None)
+    ado.add_initiate(101, "abc", db_user="inProgress", dab="notStarted", dab_jobs=None)
+    ado.releases[101]["status"] = "abandoned"
+    plan, _ = _plan(ado, settings)
+    assert plan.steps[0].params["run_dab"] is True
+    assert "attention" in plan.steps[0].summary
+
+
+def test_apply_refuses_while_earlier_release_still_running(settings):
+    ado = FakeAdo()
+    ado.add_initiate(100, "abc", dab="failed", dab_jobs=("failed",))
+    plan, _ = _plan(ado, settings)                       # run_dab=true (attention)
+    ado.add_initiate(101, "abc", db_user="succeeded", dab="inProgress", dab_jobs=None)
+    res = _apply(plan, settings, ado)
+    assert res[0]["status"] == "failed"
+    assert "release 101 is still running: wait for it" in res[0]["detail"]
+    assert "nothing was started" in res[0]["detail"]
+    assert _posts(ado) == []
+    assert records.RunRecords(settings.home / "runs").load(plan.id, "1") is None
+
+
+# ---------------------------------------- final review: finding 3 (no readable client_code)
+@pytest.mark.parametrize("variables", [
+    {},
+    {"client_code": {"value": ""}},
+    {"client_code": {"value": "   "}},
+    {"client_code": {"isSecret": True}},
+    {"client_code": {"value": "abc", "isSecret": True}},
+    None,
+])
+def test_history_refuses_release_without_readable_client_code(settings, variables):
+    """Probe: one release with variables {} and DAB Init succeeded gave (True, None)."""
+    ado = FakeAdo()
+    rel = ado.add_initiate(100, "abc")
+    rel["variables"] = variables
+    with pytest.raises(ValueError) as ei:
+        _plan(ado, settings)
+    assert "Client-Initiate release 100 has no readable client_code" in str(ei.value)
+    assert _plan_files(settings) == []
+    with pytest.raises(ValueError, match="release 100 has no readable client_code"):
+        initiate.history(ado, settings, "abc")
+
+
+def test_apply_refuses_release_without_readable_client_code(settings):
+    ado = FakeAdo()
+    plan, _ = _plan(ado, settings)
+    rel = ado.add_initiate(100, "zz")
+    rel["variables"] = {}
+    res = _apply(plan, settings, ado)
+    assert res[0]["status"] == "failed"
+    assert "release 100 has no readable client_code" in res[0]["detail"]
+    assert _posts(ado) == []

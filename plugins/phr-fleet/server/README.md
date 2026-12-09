@@ -621,7 +621,7 @@ Run by the DevOps Engineer on the template (`PHR-ABC`) only, with an admin PAT t
 3. Apply the same CI plan again: `unchanged`, no second build.
 4. `run_plan_redeploy` of one stage: the stage runs again.
 5. `run_plan_release` from an older succeeded build.
-6. `run_plan_initiate` for `abc`: first with no history (`run_dab=true`), then again (`run_dab=false`). Confirm the release is not marked failed when DAB Init's job is skipped by `run_dab=false` (the verdict counts that as a pass).
+6. `run_plan_initiate` for `abc`: first with no history (`run_dab=true`), then again after the first release has finished (`run_dab=false`; while it still runs, the plan is refused). Confirm the release is not marked failed when DAB Init's job is skipped by `run_dab=false` (the verdict counts that as a pass).
 7. Any plan tool for another client is refused at plan time; a hand-edited plan file targeting another client is refused by the run guard at apply.
 8. `run_explain(log_tail=True)` on a DAB stage: no credential appears unmasked.
 

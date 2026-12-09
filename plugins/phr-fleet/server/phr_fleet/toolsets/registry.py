@@ -50,6 +50,7 @@ from .pipelines import plans as pipelines_plans
 from .policies import plans as policies_plans
 from .release import plans as release_plans
 from .repos import plans as repos_plans
+from .runs import initiate as runs_initiate
 from .runs import plans as runs_plans
 from .security import access as security_access
 from .security import members as security_members
@@ -61,7 +62,7 @@ __all__ = ["TOOLSET_PLANS", "KIND_PREFIXES", "GuardedEnsurer", "build_registry",
 
 # Apply order is the plan's step order; this tuple only lists who owns which kinds.
 TOOLSET_PLANS = (release_plans, repos_plans, security_plans, pipelines_plans, policies_plans,
-                 security_access, security_members, runs_plans)
+                 security_access, security_members, runs_plans, runs_initiate)
 
 
 class GuardedEnsurer:

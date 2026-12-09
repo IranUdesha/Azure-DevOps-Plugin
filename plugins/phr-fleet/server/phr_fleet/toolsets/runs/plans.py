@@ -59,7 +59,8 @@ from .records import RunRecord, RunRecords
 
 __all__ = ["KINDS", "RUN_CI", "RUN_RELEASE", "RUN_REDEPLOY", "REDEPLOYABLE", "REQUIRED_PARAMS",
            "OUTCOME_UNKNOWN", "PLAN_EDITED", "PRODUCTION_CI", "REDEPLOY_WARNING", "INITIATE_FIRST", "marker",
-           "runs_dir", "plan_run_ci", "plan_run_release", "plan_run_redeploy", "RunEnsurer", "registry"]
+           "runs_dir", "release_by_marker", "plan_run_ci", "plan_run_release", "plan_run_redeploy", "RunEnsurer",
+           "registry"]
 
 KINDS: Tuple[str, ...] = ("run_ci", "run_release", "run_redeploy")
 RUN_CI, RUN_RELEASE, RUN_REDEPLOY = KINDS
@@ -206,13 +207,26 @@ def _base_params(settings: Settings, name: str, definition: Mapping[str, Any]) -
             "definition_name": name, "definition_id": int(definition["id"])}
 
 
-def _finish(settings: Settings, title: str, step: Step, warnings: List[str]) -> Tuple[Plan, Dict[str, Any]]:
+def release_by_marker(ado: Any, definition_id: int, m: str) -> Optional[int]:
+    """The id of a recent release of ``definition_id`` whose description is the marker
+    ``m`` or starts with ``"<m>:"``; None when there is none."""
+    for r in rest.list_releases(ado, int(definition_id), top=RECENT_RELEASES):
+        desc = str(r.get("description") or "")
+        if r.get("id") and (desc == m or desc.startswith(m + ":")):
+            return int(r["id"])
+    return None
+
+
+def _finish(settings: Settings, title: str, step: Step, warnings: List[str],
+            extra: str = "") -> Tuple[Plan, Dict[str, Any]]:
     plan = new_plan(title, [step], route=ROUTE, route_reason=ROUTE_REASON)
     plan.steps[0].params["plan_id"] = plan.id
     warnings = [scrub(w) for w in warnings]
     plan.warnings = {step.target: warnings} if warnings else {}
     PlanStore(settings.plans_dir).save(plan)
     text = plan.render_text()
+    if extra:
+        text += "\n\n" + extra
     if warnings:
         text += "\n\nWarnings:\n" + "\n".join(f"- {w}" for w in warnings)
     result = {
@@ -335,7 +349,13 @@ def _stale(what: str) -> ValueError:
 
 class RunEnsurer:
     """``core.plans.Ensurer`` for every kind in KINDS. ``check`` reads (and records a run it
-    finds by its marker); ``apply`` starts the run once."""
+    finds by its marker); ``apply`` starts the run once.
+
+    Another toolset's run kind (``run_initiate``) subclasses it: it sets
+    ``required_params`` and overrides ``_prepare`` and ``_search``; the duplicate guard
+    (records, write-ahead, 4xx handling) stays here."""
+
+    required_params: Mapping[str, Tuple[str, ...]] = REQUIRED_PARAMS
 
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -343,7 +363,7 @@ class RunEnsurer:
 
     def _verify(self, step: Step) -> None:
         guard_step(step, self.settings)
-        required = REQUIRED_PARAMS.get(step.kind)
+        required = self.required_params.get(step.kind)
         if required is None:
             raise ValueError(f"unknown run step kind {step.kind!r}")
         missing = [k for k in required if step.params.get(k) is None]
@@ -386,16 +406,14 @@ class RunEnsurer:
                     return int(b["id"])
             return None
         if step.kind == RUN_RELEASE:
-            for r in rest.list_releases(ado, int(p["definition_id"]), top=RECENT_RELEASES):
-                desc = str(r.get("description") or "")
-                if r.get("id") and (desc == m or desc.startswith(m + ":")):
-                    return int(r["id"])
+            return release_by_marker(ado, int(p["definition_id"]), m)
+        if step.kind == RUN_REDEPLOY:
+            release = rest.get_release(ado, int(p["release_id"]))
+            env = _environment(release, env_id=p["env_id"])
+            if env is not None and _attempt(env) > int(p["attempt_at_plan"]):
+                return int(p["release_id"])
             return None
-        release = rest.get_release(ado, int(p["release_id"]))
-        env = _environment(release, env_id=p["env_id"])
-        if env is not None and _attempt(env) > int(p["attempt_at_plan"]):
-            return int(p["release_id"])
-        return None
+        raise ValueError(f"unknown run step kind {step.kind!r}")
 
     # ----------------------------------------------------------------- apply
     def apply(self, step: Step, ado: Any) -> Dict[str, Any]:
@@ -405,12 +423,7 @@ class RunEnsurer:
             raise RuntimeError(OUTCOME_UNKNOWN)
         if rec is not None:
             raise RuntimeError(f"{_started(step.kind, rec.run_id)}; nothing was started")
-        if step.kind == RUN_CI:
-            write, web, finish = self._prepare_ci(step, ado)
-        elif step.kind == RUN_RELEASE:
-            write, web, finish = self._prepare_release(step, ado)
-        else:
-            write, web, finish = self._prepare_redeploy(step, ado)
+        write, web, finish = self._prepare(step, ado)
         # Write-ahead: record "unknown" BEFORE the start call, exclusively. From here on, any
         # interruption (exception, Ctrl-C, process kill) leaves a record that blocks a second
         # start; a concurrent apply of the same plan finds it and refuses. If this write
@@ -439,6 +452,17 @@ class RunEnsurer:
         if note:
             out["detail"] = note
         return out
+
+    def _prepare(self, step: Step, ado: Any) -> Tuple[Callable[[], Any], Optional[str], Callable[[int], str]]:
+        """Stale checks, then ``(write, web url, finish)``; raises (nothing started, no
+        record written) when the step may not start."""
+        if step.kind == RUN_CI:
+            return self._prepare_ci(step, ado)
+        if step.kind == RUN_RELEASE:
+            return self._prepare_release(step, ado)
+        if step.kind == RUN_REDEPLOY:
+            return self._prepare_redeploy(step, ado)
+        raise ValueError(f"unknown run step kind {step.kind!r}")
 
     def _check_definition(self, step: Step, found: Optional[Mapping[str, Any]], revision: Any = None) -> None:
         p = step.params

@@ -27,11 +27,16 @@ Step param conventions (every kind):
   stale check (e.g. the template's revision).
 * Never bodies or secrets (``core.plans.validate_params`` rejects secret-looking keys).
 
+Every kind starts with ``ensure_`` (a write, checked by the write guard) or ``run_``
+(starts a pipeline run, checked by the run guard; ``core.runguard``); any other kind
+raises ValueError when the registry is built, so no kind can sit outside both guards.
+
 Fail closed: a kind registered twice, or a registry that returns kinds other than
 its ``KINDS``, raises ValueError when the registry is built; a step whose kind no
 toolset registered fails (``core.plans.execute`` reports ``Unknown step kind``).
 Every ensurer is wrapped so that ``core.guard.guard_step`` runs right before its
-``apply``: a new kind cannot skip the write guard.
+``apply`` (the write guard, or the run guard for ``run_`` kinds): a new kind cannot
+skip its guard.
 """
 from __future__ import annotations
 
@@ -39,6 +44,7 @@ from typing import Any, Dict, List, Mapping
 
 from ..core.guard import guard_step
 from ..core.plans import Plan, PlanStore, Step, execute
+from ..core.runguard import RUN_KIND_PREFIX
 from ..core.settings import Settings
 from .pipelines import plans as pipelines_plans
 from .policies import plans as policies_plans
@@ -48,7 +54,9 @@ from .security import access as security_access
 from .security import members as security_members
 from .security import plans as security_plans
 
-__all__ = ["TOOLSET_PLANS", "GuardedEnsurer", "build_registry", "apply_plan", "apply_plan_id"]
+KIND_PREFIXES = ("ensure_", RUN_KIND_PREFIX)
+
+__all__ = ["TOOLSET_PLANS", "KIND_PREFIXES", "GuardedEnsurer", "build_registry", "apply_plan", "apply_plan_id"]
 
 # Apply order is the plan's step order; this tuple only lists who owns which kinds.
 TOOLSET_PLANS = (release_plans, repos_plans, security_plans, pipelines_plans, policies_plans,
@@ -86,6 +94,8 @@ def build_registry(settings: Settings, modules: Any = None) -> Dict[str, Guarded
         if set(reg) != kinds:
             raise ValueError(f"{name}: registry kinds {sorted(reg)} differ from KINDS {sorted(kinds)}")
         for kind, ensurer in reg.items():
+            if not isinstance(kind, str) or not kind.startswith(KIND_PREFIXES):
+                raise ValueError(f"{name}: step kind {kind!r} must start with 'ensure_' or 'run_'")
             if kind in merged:
                 raise ValueError(f"step kind {kind!r} is registered by both {owner[kind]} and {name}")
             merged[kind] = GuardedEnsurer(ensurer, settings)

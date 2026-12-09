@@ -265,6 +265,8 @@ USER_CONFIG_ENV = {"ADO_ORG": "ado_org_url", "ADO_PROJECT": "ado_project",
 BATCH_ENV = {"PHR_BATCH_MAX": "batch_max", "PHR_APPLY_WORKERS": "apply_workers",
              "PHR_MCP_BATCH_MAX": "mcp_batch_max"}
 BATCH_DEFAULTS = {"batch_max": "100", "apply_workers": "4", "mcp_batch_max": "20"}
+RUN_ENV = {"PHR_INITIATE_RELEASE": "phr_initiate_release"}
+OPTIONAL_ENV = {**BATCH_ENV, **RUN_ENV}   # optional plugin options (required: false)
 
 
 def _load(rel):
@@ -280,7 +282,7 @@ def test_mcp_json_passes_every_setting_to_the_server():
     assert set(USER_CONFIG_ENV) == {*REQUIRED_ENV, PAT_ENV}
     for name, key in USER_CONFIG_ENV.items():
         assert env.get(name) == "${user_config." + key + "}", name
-    for name, key in BATCH_ENV.items():
+    for name, key in OPTIONAL_ENV.items():
         assert env.get(name) == "${user_config." + key + "}", name
     assert env.get("PHR_FLEET_HOME") == "${PHR_FLEET_HOME:-}"
     assert env.get("UV_LINK_MODE") == "copy"
@@ -306,11 +308,11 @@ def test_mcp_json_user_config_keys_exist_in_plugin_json():
     text = (PLUGIN_DIR / ".mcp.json").read_text(encoding="utf-8")
     used = set(_re.findall(r"\$\{user_config\.([A-Za-z0-9_]+)\}", text))
     options = _load(".claude-plugin/plugin.json")["userConfig"]
-    assert used == set(USER_CONFIG_ENV.values()) | set(BATCH_ENV.values())
+    assert used == set(USER_CONFIG_ENV.values()) | set(OPTIONAL_ENV.values())
     assert used <= set(options)
     for key, opt in options.items():
         assert opt["type"] == "string" and opt["title"] and opt["description"], key
-        assert opt.get("required") is (key not in BATCH_ENV.values()), key
+        assert opt.get("required") is (key not in OPTIONAL_ENV.values()), key
     assert options["ado_pat"].get("sensitive") is True
     assert "default" not in options["ado_pat"]
     assert options["ado_org_url"]["default"] == "https://dev.azure.com/PeoplesHR"
@@ -318,6 +320,8 @@ def test_mcp_json_user_config_keys_exist_in_plugin_json():
     assert options["phr_repo_template"]["default"] == "PHR-ABC"
     assert options["phr_repo_template"]["title"] == "Template repository"
     assert options["phr_release_template"]["default"] == "PHR-ABC"
+    assert options["phr_initiate_release"]["default"] == "Client-Initiate"
+    assert options["phr_initiate_release"]["title"] == "Client-Initiate release pipeline"
 
 
 def test_plugin_versions_match():

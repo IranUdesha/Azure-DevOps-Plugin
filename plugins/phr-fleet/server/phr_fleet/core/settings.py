@@ -11,6 +11,7 @@
 | PHR_BATCH_MAX        | no       | Most clients one batch may hold (default 100)  |
 | PHR_APPLY_WORKERS    | no       | Clients a batch applies at once, 1-8 (default 4) |
 | PHR_MCP_BATCH_MAX    | no       | Most clients a batch run from the MCP server may hold (default 20) |
+| PHR_INITIATE_RELEASE | no       | Client-Initiate release definition, run only (default Client-Initiate) |
 
 ``Settings.release_template`` holds PHR_RELEASE_TEMPLATE; ``Settings.repo_template`` holds
 PHR_REPO_TEMPLATE. The release setting's old name is never read (see RENAMED_ENV).
@@ -30,8 +31,10 @@ Write rule (ADR-0020): ``can_write(name)`` is True for any client name that is n
 release template nor the repo template. There is no allowlist: every apply instead needs
 the user to type the plan (or batch) id and the number of clients it changes
 (``core.guard.check_confirm``). The old PHR_WRITE_TARGETS variable is ignored; when it is
-set, ``Settings.notices`` says so. An empty batch setting means its default (the
-plugin's userConfig may pass an empty string).
+set, ``Settings.notices`` says so. An empty batch setting (or an empty
+PHR_INITIATE_RELEASE) means its default (the plugin's userConfig may pass an empty string).
+PHR_INITIATE_RELEASE names the Client-Initiate release definition; the plugin only runs it,
+never writes it (``core.runguard``).
 """
 from __future__ import annotations
 
@@ -56,6 +59,7 @@ DEFAULT_BATCH_MAX = 100
 DEFAULT_APPLY_WORKERS = 4
 MAX_APPLY_WORKERS = 8
 DEFAULT_MCP_BATCH_MAX = 20
+DEFAULT_INITIATE_RELEASE = "Client-Initiate"
 
 # Azure DevOps organization names: letters, digits and hyphens, starting and ending
 # with a letter or digit, at most 50 characters.
@@ -82,6 +86,7 @@ class Settings:
     batch_max: int = DEFAULT_BATCH_MAX
     apply_workers: int = DEFAULT_APPLY_WORKERS
     mcp_batch_max: int = DEFAULT_MCP_BATCH_MAX
+    initiate_release: str = DEFAULT_INITIATE_RELEASE
     notices: Tuple[str, ...] = ()
 
     @classmethod
@@ -105,6 +110,7 @@ class Settings:
         kwargs["apply_workers"] = _positive_int(env, "PHR_APPLY_WORKERS", DEFAULT_APPLY_WORKERS,
                                                 maximum=MAX_APPLY_WORKERS)
         kwargs["mcp_batch_max"] = _positive_int(env, "PHR_MCP_BATCH_MAX", DEFAULT_MCP_BATCH_MAX)
+        kwargs["initiate_release"] = _value(env, "PHR_INITIATE_RELEASE") or DEFAULT_INITIATE_RELEASE
         if _value(env, WRITE_TARGETS_ENV) is not None:
             kwargs["notices"] = (WRITE_TARGETS_NOTICE,)
         return cls(

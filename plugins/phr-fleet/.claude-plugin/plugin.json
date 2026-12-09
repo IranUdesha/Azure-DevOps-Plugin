@@ -56,6 +56,13 @@
       "required": false,
       "default": "20"
     },
+    "phr_initiate_release": {
+      "type": "string",
+      "title": "Client-Initiate release pipeline",
+      "description": "Release definition that prepares a new client's database (DB User and DAB Init stages). The plugin only runs it, never changes it. Leave the default unless told otherwise.",
+      "required": false,
+      "default": "Client-Initiate"
+    },
     "ado_pat": {
       "type": "string",
       "title": "Azure DevOps personal access token (PAT)",

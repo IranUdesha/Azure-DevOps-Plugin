@@ -37,13 +37,14 @@ Read the plan with the user: the step, the warnings and what it will deploy. A r
 
 Then ask the user to type `"<plan id> 1"`: the plan id, a space, and 1 (a run plan changes one client). Never fill in the confirmation yourself. Call `apply` only after the user typed it and answered the permission prompt for `apply` themselves. `apply` returns at once with the run id and link: it does not wait for the run.
 
-**Apply twice never starts two runs.** Each started run is recorded locally, before the start call. If the answer was lost, the step fails with "outcome unknown": run `run_list` to see whether it started, and do not apply the plan again; a re-apply refuses until the run is found, or the user makes a new plan.
+**Apply twice never starts two runs.** Each started run is recorded locally, before the start call. If the answer was lost, the step fails with "outcome unknown": run `run_list` to see whether it started, and do not apply the plan again; a re-apply refuses until the run is found. If `run_list` shows the run, poll it with `run_status`; do not make a new plan. Make a new plan only when no run started.
 
 ## Watch the run
 
 Call `run_status` with the run id, then again every 30 to 60 seconds until the state is final. A release takes minutes; do not poll faster.
 - For a build: when it succeeds, the state is `waiting_for_release` until the automatic release exists, and `run_status` then gives its `release_id`. Keep polling with `run_status(release_id=...)` until the verdict is final. No release 10 minutes after the build finished is a failure ("no release was created: check the CD trigger").
-- A failed run: call `run_explain`, tell the user what failed and stop. Do not redeploy or re-queue unless the user asks.
-- `waiting_for_approval`: report it and stop polling until the user says it was approved.
+- A failed run, or a build that is `partially_succeeded` (a failure here too): call `run_explain`, tell the user what failed and stop. Do not redeploy or re-queue unless the user asks.
+- `waiting_for_approval`: report who the stage waits on (see `run_show`) and stop polling until the user says it was approved.
+- If the user leaves while the run is still going, do not keep polling: give the run id and say to ask again for `run_status` of it later.
 
 For onboarding steps 9 and 10, use the `client-onboard` skill.

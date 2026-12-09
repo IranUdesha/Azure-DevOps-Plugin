@@ -337,7 +337,7 @@ Design: `docs/superpowers/specs/2026-12-09-pipeline-runs-design.md`. Plugin 0.11
 - [x] `client_inspect` last runs, a `runs` probe in `check_connection`, setting `PHR_INITIATE_RELEASE`
 - [x] Skill `client-runs`; onboarding steps 9 (Client-Initiate) and 10 (the client's CI and automatic release) in `client-onboard`
 - [x] README, `CLAUDE.md`, ADR-0025, ADR-0026 and plugin 0.11.0
-- [ ] Live check on the template `PHR-ABC` (README, "Live check for the run tools"), then the follow-up to ADR-0026: `RUN_SCOPE = "project"` in a later version
+- [ ] Live check on the template `PHR-ABC` (README, "Live check for the run tools"), then lifting the scope: `RUN_SCOPE = "project"` in a later version, with a new ADR that supersedes ADR-0026 in part
 
 Done when: the eight items of the live check (design section 7) pass on the template.
 

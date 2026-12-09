@@ -72,8 +72,8 @@ RECENT_RELEASES = 50       # releases searched for a marker
 TAGGED_BUILDS = 5
 
 REDEPLOYABLE = ("succeeded", "partiallySucceeded", "rejected", "canceled")
-OUTCOME_UNKNOWN = ("outcome unknown: the earlier apply may have started this run; look at run_list, "
-                   "then make a new plan")
+OUTCOME_UNKNOWN = ("outcome unknown: the earlier apply may have started this run; look at run_list; "
+                   "if the run is there, poll it with run_status; make a new plan only if no run started")
 PRODUCTION_CI = "on main this creates a release and deploys to the client's servers (PRODUCTION)"
 PRODUCTION_RELEASE = "this release deploys to the client's servers (PRODUCTION)"
 REDEPLOY_WARNING = "a redeploy reuses the variables copied when the release was created"

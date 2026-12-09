@@ -303,8 +303,8 @@ def test_run_ci_timeout_then_reapply_never_double_queues(settings, initiate):
 
     [r2] = _apply(plan, settings, ado)          # no tagged build: refuse, never POST again
     assert r2["status"] == "failed"
-    assert ("outcome unknown: the earlier apply may have started this run; look at run_list, "
-            "then make a new plan") in r2["detail"]
+    assert ("outcome unknown: the earlier apply may have started this run; look at run_list; "
+            "if the run is there, poll it with run_status; make a new plan only if no run started") in r2["detail"]
     assert len(_posts(ado)) == 1
 
     ado.builds[queued]["tags"].append(plans.marker(plan.id, "1"))   # the user's run_list shows it

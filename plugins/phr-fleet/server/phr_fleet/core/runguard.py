@@ -1,0 +1,109 @@
+"""The run guard: what ``apply`` checks before a run step starts a pipeline (spec 5.2, 5.5).
+
+Run steps (kinds starting with ``run_``: ``run_ci``, ``run_release``, ``run_redeploy``,
+``run_initiate``) start a CI build or a release; they never change a definition. They
+are checked by ``guard_run`` instead of the write guard (``core.guard.guard_step``
+dispatches by kind), because the template's pipelines may be run although they are
+never written. Definition writes keep ``guard_target`` and ``guard_not_template``.
+
+Every run step carries in its params ``target`` (the canonical client name, equal to
+``Step.target``), ``org``, ``project`` and ``definition_name``; ``run_initiate`` also
+carries ``client_code``. ``guard_run`` fails closed (PermissionError) unless:
+
+1. ``params["target"]`` is present and equals ``step.target``;
+2. the target is a canonical client name (``PHR-ABC``);
+3. ``org`` and ``project`` equal the current settings;
+4. ``check_run_target`` accepts the target (the test-phase scope below);
+5. the definition is the target's own: for ``run_ci``, ``run_release`` and
+   ``run_redeploy`` ``definition_name`` equals the target (the client's CI definition
+   and release definition are both named ``PHR-<CODE>``); for ``run_initiate``
+   ``definition_name`` equals ``Settings.initiate_release`` and ``client_code`` is the
+   target's code in lower case. Any other run kind is refused.
+
+Test phase (ADR-0026): ``RUN_SCOPE = "template"`` is a module constant, never a setting.
+While it holds, only the release template's pipelines may run (``PHR_RELEASE_TEMPLATE``,
+e.g. ``PHR-ABC``; Client-Initiate with ``client_code`` ``abc``); every other target is
+refused with ``TEST_PHASE_MESSAGE``. Plan builders call ``check_run_target`` too, so no
+plan for another client is saved. ``RUN_SCOPE = "project"`` (a later version, with its
+own ADR) accepts any canonical client.
+"""
+from __future__ import annotations
+
+from typing import Any
+
+from .naming import client_code, client_name
+from .plans import Step
+from .settings import Settings, _canon
+
+__all__ = ["RUN_SCOPE", "RUN_KIND_PREFIX", "TEST_PHASE_MESSAGE", "RUN_KINDS_OWN_DEFINITION",
+           "RUN_INITIATE", "is_run_kind", "check_run_target", "template_code", "guard_run"]
+
+RUN_SCOPE: str = "template"
+RUN_KIND_PREFIX = "run_"
+TEST_PHASE_MESSAGE = "run tools are in their test phase: only the template's pipelines may run"
+RUN_KINDS_OWN_DEFINITION = ("run_ci", "run_release", "run_redeploy")   # definition named like the target
+RUN_INITIATE = "run_initiate"
+
+
+def is_run_kind(kind: str) -> bool:
+    """True for a run step kind (``run_ci``); False for ``ensure_*`` and anything else."""
+    return isinstance(kind, str) and kind.startswith(RUN_KIND_PREFIX)
+
+
+def template_code(settings: Settings) -> str:
+    """The release template's client code in lower case (``PHR-ABC`` -> ``abc``)."""
+    return client_code(settings.release_template).lower()
+
+
+def check_run_target(settings: Settings, target: Any) -> None:
+    """Raise PermissionError unless a run may target client ``target`` (any case) under
+    ``RUN_SCOPE``. Used by the run plan builders at plan time and by ``guard_run``."""
+    try:
+        canonical = client_name(target)
+    except ValueError:
+        canonical = None
+    if canonical is None:
+        raise PermissionError(f"run guard: {target!r} is not a client name")
+    if RUN_SCOPE == "project":
+        return
+    if RUN_SCOPE == "template" and canonical == _canon(settings.release_template):
+        return
+    raise PermissionError(f"run guard: {canonical}: {TEST_PHASE_MESSAGE}")
+
+
+def _refuse(step: Step, why: str) -> PermissionError:
+    return PermissionError(f"run guard: plan step {step.id} ({step.kind}) {why}; "
+                           "the plan file is invalid, create a new plan")
+
+
+def guard_run(step: Step, settings: Settings) -> None:
+    """Raise PermissionError unless run step ``step`` may start (see the module docstring)."""
+    params = step.params if isinstance(step.params, dict) else {}
+    target = params.get("target")
+    if not isinstance(target, str) or not target.strip():
+        raise _refuse(step, "has no target param")
+    if step.target != target:
+        raise _refuse(step, f"names {step.target!r} but its target param is {target!r}")
+    try:
+        canonical = client_name(target)
+    except ValueError:
+        canonical = None
+    if canonical != target:
+        raise _refuse(step, f"target {target!r} is not a canonical client name (like PHR-ABC)")
+    for key, want in (("org", settings.org), ("project", settings.project)):
+        if params.get(key) != want:
+            raise _refuse(step, f"was made for {key} {params.get(key)!r}, not {want!r}")
+    check_run_target(settings, target)
+    definition = params.get("definition_name")
+    if step.kind in RUN_KINDS_OWN_DEFINITION:
+        if definition != target:
+            raise _refuse(step, f"names definition {definition!r}, which is not {target}'s own")
+    elif step.kind == RUN_INITIATE:
+        if definition != settings.initiate_release:
+            raise _refuse(step, f"names definition {definition!r}, not the Client-Initiate release "
+                                f"{settings.initiate_release!r} (PHR_INITIATE_RELEASE)")
+        if params.get("client_code") != client_code(target).lower():
+            raise _refuse(step, f"has client_code {params.get('client_code')!r}, not "
+                                f"{client_code(target).lower()!r}")
+    else:
+        raise _refuse(step, "is not a known run kind")

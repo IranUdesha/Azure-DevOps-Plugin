@@ -78,7 +78,7 @@ def _verify(settings: Settings, batch: Batch) -> Dict[str, Plan]:
         except ValueError as err:
             raise refuse(str(err)) from None
         try:
-            guard_plan(plan, settings)
+            guard_plan(plan, settings, allow_runs=False)
         except PermissionError as err:
             raise ValueError(f"batch {batch.id}: {e.client}: {err}") from None   # err ends "nothing was applied"
         targets = affected_clients(plan)

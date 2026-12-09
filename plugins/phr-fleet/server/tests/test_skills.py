@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 SKILLS = Path(__file__).resolve().parents[2] / "skills"
-NAMES = ["setup", "bulk-change", "client-onboard", "client-change", "client-inspect", "client-members"]
+NAMES = ["setup", "bulk-change", "client-onboard", "client-change", "client-inspect", "client-members", "client-runs"]
 
 
 def _text(name: str) -> str:
@@ -133,3 +133,46 @@ def test_client_members_remove_names_the_group_and_compares_it():
 def test_client_members_explains_the_branch_policy_precondition():
     body = _text("client-members")
     assert "policy_plan_apply" in body and "branch policy" in body
+
+
+RUN_TOOLS = ("run_list", "run_show", "run_status", "run_explain",
+             "run_plan_ci", "run_plan_release", "run_plan_redeploy", "run_plan_initiate")
+
+
+def test_onboard_has_steps_9_and_10():
+    body = _text("client-onboard")
+    for word in ("run_plan_initiate", "run_plan_ci", "run_status", "step 9", "step 10", "no_stages_selected",
+                 "srv-<db_server_name>"):
+        assert word in body, word
+    assert "only after step 9 passed" in body
+    # the user confirms the App Configuration entries and the database before step 9 is planned
+    assert body.index("srv-<db_server_name>") < body.index("run_plan_initiate")
+
+
+def test_client_runs_covers_the_flow():
+    body = _text("client-runs")
+    for tool in RUN_TOOLS:
+        assert f"`{tool}`" in body, tool
+    assert "30" in body
+    assert "Never fill in the confirmation" in body
+    assert "test phase" in body.lower()
+    assert "only the template's pipelines may run" in body
+    assert "log_tail" in body and "credentials" in body
+    assert "<plan id> 1" in body
+    assert "waiting_for_approval" in body and "unknown" in body
+
+
+def test_runs_skills_never_offer_rotate_or_update_location():
+    """Client-Initiate always runs with rotate_password and update_location off; no skill offers to change that."""
+    for name in ("client-runs", "client-onboard"):
+        body = _text(name)
+        for line in body.splitlines():
+            low = line.lower()
+            if "rotate_password" in low or "update_location" in low:
+                assert "never" in low or "always" in low or "false" in low, (name, line)
+        assert not re.search(r"(set|pass|turn on|enable)\s+`?(rotate_password|update_location)", body, re.I)
+
+
+def test_client_inspect_mentions_last_runs():
+    body = _text("client-inspect")
+    assert "last runs" in body and "client-runs" in body

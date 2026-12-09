@@ -125,7 +125,7 @@ PHR-Onboarding pipeline        runs the plugin's code as a service principal
 
 ## Toolsets and tools
 
-Every write tool only produces a plan; nothing changes until `apply` runs that plan. Every apply step is an idempotent `ensure_*` action, so re-running a plan skips what is already done.
+Every write tool only produces a plan; nothing changes until `apply` runs that plan. Every apply step is an idempotent `ensure_*` action, so re-running a plan skips what is already done. A run step (`run_*`, ADR-0025) starts a pipeline run exactly once: re-applying it finds the run it already started.
 
 | Toolset | Tools | Read or write | Purpose |
 | --- | --- | --- | --- |
@@ -138,6 +138,7 @@ Every write tool only produces a plan; nothing changes until `apply` runs that p
 | security | `group_show`, `group_plan_create`, `permissions_plan_apply`, `group_plan_add_members`, `group_plan_remove_members` | Read / write | Create the client's security groups; set repo permissions from `standards/`; add users to the client's group by e-mail (onboarding step 8, ADR-0023); remove them only in a removal-only plan the user explicitly approved |
 | clients | `client_inspect`, `client_plan_onboard`, `client_plan_change` | Read / write | Show a client's state; one plan to onboard a new client (every step in order) or change an existing one |
 | batch | `batch_sheet_template`, `batch_plan_from_sheet`, `batch_show`, `batch_plan_replace`, `batch_plan_sync_all`, `batch_plan_rollback` | Read / write (plan) | Spreadsheet batches, template-wide sync in rounds, batch rollback |
+| runs | `run_list`, `run_show`, `run_status`, `run_explain`, `run_plan_ci`, `run_plan_release`, `run_plan_redeploy`, `run_plan_initiate` | Read / write (plan) | Read builds and releases, their verdicts and failures; plan queuing a client's CI, creating a release, redeploying a stage or running Client-Initiate (`apply` starts it). Test phase: only the template's pipelines may run (ADR-0026) |
 
 **Skills**
 
@@ -147,6 +148,7 @@ Every write tool only produces a plan; nothing changes until `apply` runs that p
 | `client-inspect` | Someone asks what a client looks like or whether it drifted from the standards |
 | `client-change` | One existing client: template sync and/or new values |
 | `client-members` | Add users to, or remove users from, one client's group by e-mail; asks for explicit approval before any removal plan |
+| `client-runs` | Read builds and releases and why one failed; queue a client's CI, create a release, redeploy a stage or run Client-Initiate, each only after the user's typed approval; poll until the run is final |
 | `bulk-change` | Many clients at once: a sheet, a list sync or a sync of every client, reviewed and approved as one batch |
 | `setup` | First-time settings and PAT scopes |
 
@@ -324,6 +326,20 @@ Design: `docs/superpowers/specs/2026-12-07-phase-6-bulk-onboarding-design.md`.
 - [ ] Live check on throwaway clients (README, "Live check for Phase 6"), then a first real round of 1–2 clients
 
 Done when: one sheet onboards two throwaway test clients, a second sheet changes them, a failed client resumes, and a batch rollback restores the release definitions.
+
+### Pipeline runs (ADR-0025, ADR-0026; after Phase 6, before Phase 7)
+
+Design: `docs/superpowers/specs/2026-12-09-pipeline-runs-design.md`. Plugin 0.11.0.
+
+- [x] `run_list`, `run_show`, `run_status`, `run_explain`: read builds and releases, expected stages from the build tags, the verdict (`passed`, `failed`, `running`, `waiting_for_approval`, `no_stages_selected`, `unknown`) and the failure text, with `log_tail` masked (code-complete; live check pending)
+- [x] `run_plan_ci`, `run_plan_release`, `run_plan_redeploy`, `run_plan_initiate`: run plans started by `apply` after the typed `"<plan id> 1"`; run records written before the start call so a plan never starts two runs; the Client-Initiate re-run rule (code-complete; live check pending)
+- [x] Run guard and the test-phase scope: `RUN_SCOPE = "template"`, only the template's pipelines may run, with a database lock on Client-Initiate (ADR-0026) (code-complete; live check pending)
+- [x] `client_inspect` last runs, a `runs` probe in `check_connection`, setting `PHR_INITIATE_RELEASE`
+- [x] Skill `client-runs`; onboarding steps 9 (Client-Initiate) and 10 (the client's CI and automatic release) in `client-onboard`
+- [x] README, `CLAUDE.md`, ADR-0025, ADR-0026 and plugin 0.11.0
+- [ ] Live check on the template `PHR-ABC` (README, "Live check for the run tools"), then the follow-up to ADR-0026: `RUN_SCOPE = "project"` in a later version
+
+Done when: the eight items of the live check (design section 7) pass on the template.
 
 ### Phase 7 · Hybrid privileged route
 

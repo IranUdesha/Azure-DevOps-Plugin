@@ -30,6 +30,8 @@ Each record explains one decision: its context, what was chosen, the alternative
 | [ADR-0022](0022-onboarding-order-groups-after-release.md) | Onboard a client as repo → CI → release → groups → permissions → policies → access: groups after the release pipeline (supersedes the order of ADR-0018 and ADR-0019) | Accepted (order extended by ADR-0023) |
 | [ADR-0023](0023-client-group-members-from-supplied-emails.md) | Add client group members from supplied e-mails as the last onboarding step (… → access → members); never add anyone to the organization; remove only in removal-only plans with explicit approval (amends ADR-0018's member line and ADR-0022's order) | Accepted |
 | [ADR-0024](0024-store-names-in-shared-variable-group.md) | Keep the Key Vault and App Configuration names (`vault_name`, `appconfig_endpoint`) in one shared variable group, `PHR Azure Resources`, linked at release scope; no same-name release variables | Accepted |
+| [ADR-0025](0025-runs-are-plan-steps.md) | Runs are plan steps applied by `apply` (`run_plan_*`; a run guard instead of the write guard); templates may be run, never written; onboarding steps 9 and 10 | Accepted |
+| [ADR-0026](0026-run-tools-test-phase-scope.md) | Test phase for the run tools: `RUN_SCOPE = "template"` (only the template's pipelines may run) plus a database lock for Client-Initiate; lifted only by a later version after the live check passes | Accepted |
 
 ADRs 0001 to 0020 were written when the plugin was called `phr-devops`; read that name as `phr-fleet` (ADR-0021).
 

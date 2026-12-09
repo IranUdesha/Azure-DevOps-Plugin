@@ -55,6 +55,9 @@ INSTRUCTIONS = (
     "A step marked pending needs something "
     "an earlier step or plan creates: apply that first (a step still pending at apply fails "
     "and writes nothing), then make the plan again if needed. "
+    "Run tools: run_list, run_show, run_status and run_explain only read builds and releases; "
+    "poll run_status every 30-60 seconds until its state is final, and use run_explain to see why a run "
+    "failed (log_tail prints task log lines that may carry credentials: warn the user first). "
     "For a missing PAT, 401/403 or other connection problem, run check_connection and point "
     "the user to /phr-fleet:setup."
 )
@@ -70,6 +73,7 @@ TOOLSET_MODULES: List[str] = [
     "phr_fleet.toolsets.onboarding.tools",
     "phr_fleet.toolsets.clients.tools",
     "phr_fleet.toolsets.batch.tools",
+    "phr_fleet.toolsets.runs.tools",
 ]
 
 

@@ -530,3 +530,93 @@ def test_long_lines_scrub_in_linear_time_round4(shape):
     out = logs.scrub_lines([line], set())
     assert time.perf_counter() - t0 < 2.0, shape
     assert len(out[0]) <= logs.MAX_LINE_CHARS
+
+
+# ------------------------------------------------------- final review: finding 4
+def test_url_creds_with_empty_user_masked():
+    out = logs.scrub_lines(["git fetch https://:fixture-secret-value@host/repo.git"], set())[0]
+    assert SECRET not in out
+    assert out == f"git fetch https://{MASK}@host/repo.git"
+
+
+def test_macro_variable_arrow_form_masked():
+    out = logs.scrub_lines(["##[debug]$(dbpw) => fixture-secret-value",
+                            "##[debug]$(server) => db01"], set())
+    assert SECRET not in out[0] and MASK in out[0]
+    assert out[1] == "##[debug]$(server) => db01"
+
+
+@pytest.mark.parametrize("line", [
+    "<Password><![CDATA[a]]>fixture-secret-value</Password>",
+    "<Password><![CDATA[a]]> fixture-secret-value <![CDATA[b]]></Password>",
+    "<Password>a<![CDATA[fixture-secret-value]]></Password>",
+    "<Password><![CDATA[a]]>fixture-secret-value",
+])
+def test_secret_element_masked_to_its_closing_tag(line):
+    out = logs.scrub_lines([line], set())[0]
+    assert SECRET not in out and MASK in out
+
+
+def test_secret_element_mask_keeps_closing_tag_and_rest():
+    out = logs.scrub_lines(["<Password><![CDATA[a]]>fixture-secret-value</Password><Server>db01</Server>"],
+                           set())[0]
+    assert out == f"<Password>{MASK}</Password><Server>db01</Server>"
+
+
+@pytest.mark.parametrize("line", [
+    '-DbPassword "a fixture-secret-value"',
+    "-DbPassword 'a fixture-secret-value' -Server db01",
+    "-DbPassword fixture-secret-value -Server db01",
+    "Invoke-Thing -Server db01 -ApiToken fixture-secret-value",
+    '-DbPassword "a fixture-secret-value',                      # no closing quote
+])
+def test_powershell_space_separated_secret_param_masked(line):
+    out = logs.scrub_lines([line], set())[0]
+    assert SECRET not in out and MASK in out
+
+
+def test_powershell_secret_param_keeps_other_params():
+    out = logs.scrub_lines(["-DbPassword 'a fixture-secret-value' -Server db01"], set())[0]
+    assert out == f"-DbPassword '{MASK}' -Server db01"
+    line = "Invoke-Thing -Server db01 -Name web"
+    assert logs.scrub_lines([line], set()) == [line]
+
+
+@pytest.mark.parametrize("line", [
+    'ConvertTo-SecureString "fixture-secret-value" -AsPlainText -Force',
+    "ConvertTo-SecureString 'fixture-secret-value' -AsPlainText -Force",
+    "convertto-securestring fixture-secret-value -AsPlainText",
+    "ConvertTo-SecureString -String 'fixture-secret-value' -AsPlainText",
+    "ConvertTo-SecureString -AsPlainText -Force -String \"fixture-secret-value\"",
+    "$p = ConvertTo-SecureString -AsPlainText \"fixture-secret-value\" -Force",
+])
+def test_convertto_securestring_argument_masked(line):
+    out = logs.scrub_lines([line], set())[0]
+    assert SECRET not in out and MASK in out
+    assert "-AsPlainText" in out
+
+
+def _final_shapes():
+    return {
+        "ps-param-run": "-DbPassword " * (_N // 12),
+        "ps-param-quote-run": '-pw "' * (_N // 5),
+        "ps-param-long-bare": "-pw " + "a" * _N,
+        "ps-param-long-quote": '-pw "' + "a" * _N,
+        "xml-unclosed-values": "<Pwd>x" * (_N // 6),
+        "xml-distinct-unclosed": "".join(f"<Pwd{i}>x" for i in range(_N // 10)),
+        "xml-close-run": "<Pwd>x</Pwd>" * (_N // 12),
+        "securestring-run": "ConvertTo-SecureString " * (_N // 23),
+        "securestring-dash-run": "ConvertTo-SecureString" + " -a" * (_N // 3),
+        "url-empty-user-run": "https://:" * (_N // 9) + "@",
+        "macro-run": "$(a)" * (_N // 4),
+    }
+
+
+@pytest.mark.parametrize("shape", sorted(_final_shapes()))
+def test_long_lines_scrub_in_linear_time_final(shape):
+    import time
+    line = _final_shapes()[shape]
+    t0 = time.perf_counter()
+    out = logs.scrub_lines([line], set())
+    assert time.perf_counter() - t0 < 2.0, shape
+    assert len(out[0]) <= logs.MAX_LINE_CHARS

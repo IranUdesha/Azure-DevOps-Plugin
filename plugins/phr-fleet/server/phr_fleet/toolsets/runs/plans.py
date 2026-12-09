@@ -34,10 +34,13 @@ PATCH is never retried. Right before it, after the stale checks, apply creates t
 Only a 4xx answer (nothing started) deletes it; success overwrites it with ``started``.
 So after a timeout, a dropped connection, a 5xx, an answer without a run id or an
 interrupted apply the record stays ``unknown``, and every later apply refuses ("outcome unknown ...") until the run is found
-by its marker or the user makes a new plan.
+by its marker or the user makes a new plan. The refusal names the ``run_list`` call
+that shows the run (``where_to_look``).
 
 Stale checks at apply: the definition's id (and, for ``run_ci``/``run_release``, its
-revision) must equal the plan's; the build must still have succeeded; the stage must
+revision) must equal the plan's; for ``run_release`` the plan's ``ci_definition_id`` must be
+the target's CI definition, resolved again by name, and the build one of its builds that
+still succeeded; the stage must
 still be redeployable. Apply returns at once with ``run_id`` and ``web_url``; it does
 not wait for the run.
 """
@@ -55,10 +58,10 @@ from ...core.redact import scrub
 from ...core.runguard import check_run_target
 from ...core.settings import Settings
 from . import rest
-from .records import RunRecord, RunRecords
+from .records import POLL_FIRST, RunRecord, RunRecords
 
 __all__ = ["KINDS", "RUN_CI", "RUN_RELEASE", "RUN_REDEPLOY", "REDEPLOYABLE", "REQUIRED_PARAMS",
-           "OUTCOME_UNKNOWN", "PLAN_EDITED", "PRODUCTION_CI", "REDEPLOY_WARNING", "INITIATE_FIRST", "marker",
+           "OUTCOME_UNKNOWN", "NON_MAIN_CI", "where_to_look", "outcome_unknown", "PLAN_EDITED", "PRODUCTION_CI", "REDEPLOY_WARNING", "INITIATE_FIRST", "marker",
            "runs_dir", "release_by_marker", "plan_run_ci", "plan_run_release", "plan_run_redeploy", "RunEnsurer",
            "registry"]
 
@@ -72,9 +75,10 @@ RECENT_RELEASES = 50       # releases searched for a marker
 TAGGED_BUILDS = 5
 
 REDEPLOYABLE = ("succeeded", "partiallySucceeded", "rejected", "canceled")
-OUTCOME_UNKNOWN = ("outcome unknown: the earlier apply may have started this run; look at run_list; "
-                   "if the run is there, poll it with run_status; make a new plan only if no run started")
+OUTCOME_UNKNOWN = f"outcome unknown: the earlier apply may have started this run; {POLL_FIRST}"
 PRODUCTION_CI = "on main this creates a release and deploys to the client's servers (PRODUCTION)"
+NON_MAIN_CI = ("the client's CD trigger is expected on main: builds on branches other than main may not trigger "
+               "a release, so run_status may report \"no release was created\" for this build")
 PRODUCTION_RELEASE = "this release deploys to the client's servers (PRODUCTION)"
 REDEPLOY_WARNING = "a redeploy reuses the variables copied when the release was created"
 INITIATE_FIRST = "run Client-Initiate first (run_plan_initiate)"
@@ -100,6 +104,21 @@ _BRANCH_RE = re.compile(r"[A-Za-z0-9._\-][A-Za-z0-9._/\-]{0,199}")
 def marker(plan_id: str, step_id: str) -> str:
     """The step's marker: a build tag and the start of a release description."""
     return f"phr-fleet-{plan_id}-{step_id}"
+
+
+def where_to_look(step: Step) -> str:
+    """The ``run_list`` call that shows the run ``step`` may have started."""
+    p = step.params if isinstance(step.params, dict) else {}
+    if step.kind == RUN_CI:
+        return f'run_list(client="{step.target}", kind="ci")'
+    if step.kind == "run_initiate":
+        return f'run_list(definition="{p.get("definition_name")}", kind="release")'
+    return f'run_list(client="{step.target}", kind="release")'
+
+
+def outcome_unknown(step: Step) -> str:
+    """OUTCOME_UNKNOWN plus where to look for this step's run."""
+    return f"{OUTCOME_UNKNOWN} (look here: {where_to_look(step)})"
 
 
 def runs_dir(settings: Settings):
@@ -261,7 +280,8 @@ def plan_run_ci(ado: Any, settings: Settings, client: str, branch: str = "main")
               "branch": branch}
     step = Step("1", RUN_CI, name, scrub(f"Queue CI build {name} (definition {defn['id']}) on {branch}",
                                          cap=MAX_SUMMARY), PERMISSIONS[RUN_CI], params)
-    return _finish(settings, f"Run CI: {name} on {branch}", step, [PRODUCTION_CI])
+    warnings = [PRODUCTION_CI] if branch == "main" else [PRODUCTION_CI, NON_MAIN_CI]
+    return _finish(settings, f"Run CI: {name} on {branch}", step, warnings)
 
 
 def plan_run_release(ado: Any, settings: Settings, client: str,
@@ -372,6 +392,13 @@ class RunEnsurer:
         if not isinstance(step.params["plan_id"], str) or PLAN_ID_RE.fullmatch(step.params["plan_id"]) is None:
             raise ValueError(f"plan step {step.id} has an invalid plan_id: {PLAN_EDITED}")
 
+    def _load(self, step: Step) -> Optional[RunRecord]:
+        """The step's record; an unreadable one is refused, naming where to look."""
+        try:
+            return self.records.load(step.params["plan_id"], step.id)
+        except ValueError as e:
+            raise ValueError(f"{e} (look here: {where_to_look(step)})") from None
+
     def _save(self, step: Step, run_id: Optional[int], state: str) -> None:
         self.records.save(RunRecord(plan_id=step.params["plan_id"], step_id=step.id, kind=step.kind,
                                     definition_id=int(step.params["definition_id"]), run_id=run_id,
@@ -387,7 +414,7 @@ class RunEnsurer:
         """``"already started: <kind> run <id>"`` when this step has started its run;
         False when it has not (or the outcome is unknown: ``apply`` then refuses)."""
         self._verify(step)
-        rec = self.records.load(step.params["plan_id"], step.id)
+        rec = self._load(step)
         if rec is not None and rec.state == "started":
             return _started(step.kind, rec.run_id)
         found = self._search(step, ado)
@@ -418,9 +445,9 @@ class RunEnsurer:
     # ----------------------------------------------------------------- apply
     def apply(self, step: Step, ado: Any) -> Dict[str, Any]:
         self._verify(step)
-        rec = self.records.load(step.params["plan_id"], step.id)
+        rec = self._load(step)
         if rec is not None and rec.state == "unknown":
-            raise RuntimeError(OUTCOME_UNKNOWN)
+            raise RuntimeError(outcome_unknown(step))
         if rec is not None:
             raise RuntimeError(f"{_started(step.kind, rec.run_id)}; nothing was started")
         write, web, finish = self._prepare(step, ado)
@@ -431,7 +458,7 @@ class RunEnsurer:
         try:
             self._create_unknown(step)
         except FileExistsError:
-            raise RuntimeError(OUTCOME_UNKNOWN) from None
+            raise RuntimeError(outcome_unknown(step)) from None
         try:
             res = write()
         except AdoError as e:
@@ -441,7 +468,7 @@ class RunEnsurer:
         res = res if isinstance(res, dict) else {}
         run_id = int(step.params["release_id"]) if step.kind == RUN_REDEPLOY else res.get("id")
         if isinstance(run_id, bool) or not isinstance(run_id, int):
-            raise RuntimeError(f"the start call returned no run id; {OUTCOME_UNKNOWN}")
+            raise RuntimeError(f"the start call returned no run id; {outcome_unknown(step)}")
         try:
             self._save(step, run_id, "started")
         except Exception:
@@ -496,6 +523,10 @@ class RunEnsurer:
         ref = rest.get_release_definition_by_name(ado, p["definition_name"])
         full = ado.get_json(f"{ado.rm}/definitions/{int(ref['id'])}") if ref and ref.get("id") else None
         self._check_definition(step, ref, (full or {}).get("revision"))
+        ci = rest.get_build_definition_by_name(ado, p["definition_name"])   # the target's own CI
+        if not ci or not ci.get("id") or ci.get("id") != p["ci_definition_id"]:
+            raise _stale(f"the plan's CI definition (id {p['ci_definition_id']}) is not {step.target}'s CI "
+                         f"definition {p['definition_name']} (id {(ci or {}).get('id')})")
         bid = int(p["build_id"])
         try:
             build = rest.get_build(ado, bid)

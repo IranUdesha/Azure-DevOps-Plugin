@@ -27,7 +27,12 @@ from typing import Optional
 
 from ...core.plans import PLAN_ID_RE
 
-__all__ = ["STATES", "RunRecord", "RunRecords"]
+__all__ = ["STATES", "POLL_FIRST", "RunRecord", "RunRecords"]
+
+# What to do when a run may have started (an unknown or unreadable record); plans.OUTCOME_UNKNOWN
+# starts with "outcome unknown: ..." and ends with this.
+POLL_FIRST = ("look at run_list; if the run is there, poll it with run_status; make a new plan only if "
+              "no run started")
 
 STATES = ("started", "unknown")
 _STEP_ID_RE = re.compile(r"[A-Za-z0-9_]{1,32}")
@@ -76,8 +81,8 @@ class RunRecords:
             d = json.loads(path.read_text(encoding="utf-8"))
             rec = RunRecord(**{k: d[k] for k in RunRecord.__dataclass_fields__})
         except (OSError, ValueError, KeyError, TypeError) as e:
-            raise ValueError(f"run record {path.name} cannot be read ({type(e).__name__}); "
-                             "look at run_list before doing anything, then make a new plan") from None
+            raise ValueError(f"run record {path.name} cannot be read ({type(e).__name__}); the earlier apply "
+                             f"may have started this run: {POLL_FIRST}") from None
         if (rec.plan_id, rec.step_id) != (plan_id, step_id):
             raise ValueError(f"run record {path.name} is for {rec.plan_id}-{rec.step_id}")
         return rec

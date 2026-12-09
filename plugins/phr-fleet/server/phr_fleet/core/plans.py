@@ -325,9 +325,15 @@ def audit_event(audit_dir: Path, record: Mapping[str, Any]) -> None:
             fh.write(json.dumps(line) + "\n")
 
 
-def _audit(audit_dir: Path, plan: Plan, step: Step, status: str) -> None:
-    audit_event(audit_dir, {"plan_id": plan.id, "step_id": step.id, "kind": step.kind,
-                            "target": step.target, "status": status})
+def _audit(audit_dir: Path, plan: Plan, step: Step, res: "StepResult") -> None:
+    """One audit line. A run step (kind ``run_*``) that started a run also logs its
+    ``run_id`` (an id only: never a log line, a detail or a link)."""
+    record: Dict[str, Any] = {"plan_id": plan.id, "step_id": step.id, "kind": step.kind,
+                              "target": step.target, "status": res.status}
+    run_id = (res.result or {}).get("run_id") if isinstance(res.result, Mapping) else None
+    if str(step.kind).startswith("run_") and isinstance(run_id, int) and not isinstance(run_id, bool):
+        record["run_id"] = run_id
+    audit_event(audit_dir, record)
 
 
 PRIOR_FAILED = ("an earlier step did not succeed; members are added only after every earlier step "
@@ -382,7 +388,7 @@ def execute(plan: Plan, registry: Mapping[str, Ensurer], ado: Any, *, apply: boo
         results.append(res)
         if auditing:
             try:
-                _audit(Path(audit_dir), plan, step, res.status)
+                _audit(Path(audit_dir), plan, step, res)
             except OSError as e:
                 note = f"audit write failed: {type(e).__name__}"
                 res.detail = f"{res.detail}; {note}" if res.detail else note

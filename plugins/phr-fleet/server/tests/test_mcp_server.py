@@ -24,7 +24,7 @@ DUMMY = "dummy-not-a-token"
 
 # Tools the server must expose: 9 read-only (Phase 1) + 4 release plan tools,
 # plan_show and apply (Phase 2) + check_connection (setup) + 5 provisioning plan
-# tools (Phase 5) + 2 client plan tools and 6 batch tools (Phase 6) + 2 group member plan tools + 4 run read tools. Only apply writes.
+# tools (Phase 5) + 2 client plan tools and 6 batch tools (Phase 6) + 2 group member plan tools + 4 run read tools + 4 run plan tools. Only apply writes.
 EXPECTED_TOOLS: list[str] = [
     "whoami", "check_connection", "release_list", "release_show", "release_diff", "repo_show",
     "ci_show", "policy_show", "group_show", "client_inspect",
@@ -35,6 +35,7 @@ EXPECTED_TOOLS: list[str] = [
     "batch_sheet_template", "batch_plan_from_sheet", "batch_show", "batch_plan_replace",
     "batch_plan_sync_all", "batch_plan_rollback",
     "run_list", "run_show", "run_status", "run_explain",
+    "run_plan_ci", "run_plan_release", "run_plan_redeploy", "run_plan_initiate",
     "plan_show", "apply",
 ]
 WRITE_TOOLS = {"apply"}
@@ -252,7 +253,7 @@ def test_run_tool_maps_shape_errors(exc):
 
 def test_all_tools_but_apply_annotated_read_only():
     tools = anyio.run(server.build_server().list_tools)
-    assert len(EXPECTED_TOOLS) == 36
+    assert len(EXPECTED_TOOLS) == 40
     assert {t.name for t in tools} == set(EXPECTED_TOOLS)
     for t in tools:
         assert t.annotations is not None, t.name

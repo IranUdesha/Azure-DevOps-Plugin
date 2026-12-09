@@ -26,6 +26,7 @@ _NO_CAP = 10 ** 9        # core.redact.scrub caps; we cap afterwards, at MAX_LIN
 # https://user:secret@host -> https://<masked>@host
 # https://user:secret@host: _mask_url_creds scans each "://" segment once (no length bound).
 _URL_SEGMENT_RE = re.compile(r"[^\s@]*")
+_URL_USER_RE = re.compile(r"[^:/]*")      # a credential's user part: up to ":" or "/"
 # Authorization: Bearer <token> / Basic <token>
 _AUTH_RE = re.compile(r"(?P<pre>\b(?:bearer|basic)\s+)[A-Za-z0-9._~+/=\-]{8,}", re.I)
 # Connection strings: Password=...; / Pwd=...;
@@ -34,9 +35,9 @@ _CONN_RE = re.compile(r"(?P<pre>\b(?:password|pwd)\s*=\s*)(?P<val>[^;]*)", re.I)
 # the key is judged by _secret_key. Only the key and separator are matched here: the
 # value's end is found in _mask_kv_pairs (closing quote, else ";" or end of line).
 # The lookbehind stops a key from starting inside a word (else time is quadratic in the
-# line length); ``-{0,2}`` takes ``-Password:``/``--token=``; a key may start with a digit
+# line length); ``-*`` takes ``-Password:``/``--token=``; a key may start with a digit
 # (``2fa_token``); ``\]?`` takes the bracket form ``variables['dbpw'] => value``.
-_KEY_RE = re.compile(r"(?P<q>[\"']?)(?<![\w.\-])-{0,2}(?P<key>[A-Za-z0-9_][\w.\-]*)(?P=q)\]?"
+_KEY_RE = re.compile(r"(?P<q>[\"']?)(?<![\w.\-])-*(?P<key>[A-Za-z0-9_][\w.\-]*)(?P=q)\]?"
                      r"(?P<sep>\s*(?:=>|[:=])\s*)")
 # A quoted value, honouring backslash-escaped quotes.
 _QUOTED_RE = {"\"": re.compile(r'"((?:[^"\\]|\\.)*)"', re.S),
@@ -59,9 +60,26 @@ _TYPE_RANK = {"Stage": 0, "Phase": 1, "Job": 2, "Task": 3}
 
 
 # ------------------------------------------------------------------ scrubbing
+def _url_cred_start(text: str, start: int, end: int) -> int:
+    """Where ``user:secret`` begins in the segment ``text[start:end]`` (followed by ``@``),
+    or -1. Tries ``start`` and then the place after each later ``://`` (as in
+    ``https://h/p,https://u:p@h``), left to right. A user part is read up to the first ``:``
+    or ``/``, which comes no later than the next ``://``, so the segment is read in linear time."""
+    c = start
+    while True:
+        u = _URL_USER_RE.match(text, c, end).end()
+        if u > c and u < end - 1 and text[u] == ":":   # user, ":", non-empty secret
+            return c
+        j = text.find("://", c, end)
+        if j == -1:
+            return -1
+        c = j + 3
+
+
 def _mask_url_creds(text: str) -> str:
     """``://user:secret@`` -> ``://<masked>@``. Each segment after ``://`` (up to whitespace
-    or ``@``) is scanned once and the next search starts where it stopped: linear time."""
+    or ``@``) is scanned once and the next search starts where it stopped: linear time.
+    A segment ending at ``@`` is checked at every ``://`` inside it (_url_cred_start)."""
     out: List[str] = []
     pos = 0
     while True:
@@ -70,10 +88,9 @@ def _mask_url_creds(text: str) -> str:
             break
         start = i + 3
         end = _URL_SEGMENT_RE.match(text, start).end()
-        seg = text[start:end]
-        user, colon, pw = seg.partition(":")
-        if end < len(text) and text[end] == "@" and colon and user and pw and "/" not in user:
-            out.append(text[pos:start] + MASK + "@")
+        c = _url_cred_start(text, start, end) if end < len(text) and text[end] == "@" else -1
+        if c != -1:
+            out.append(text[pos:c] + MASK + "@")
             pos = end + 1
         else:
             out.append(text[pos:end])

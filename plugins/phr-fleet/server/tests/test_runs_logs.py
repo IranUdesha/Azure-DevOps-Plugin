@@ -484,3 +484,49 @@ def test_url_without_credentials_readable():
 def test_dash_and_digit_prefixed_keys_masked(line):
     out = logs.scrub_lines([line], set())[0]
     assert SECRET not in out and MASK in out
+
+
+# ------------------------------------------------------------- fix round 4
+@pytest.mark.parametrize("line", [
+    "see https://host/path,https://u:fixture-secret-value@host2",
+    '{"url":"https://x.com/a","remote":"https://u:fixture-secret-value@host"}',
+    "https://a.com/x;https://u:fixture-secret-value@h",
+    "mirror=https://h/p|https://u:fixture-secret-value@h",
+    "https://host/a?next=https://u:fixture-secret-value@h",
+])
+def test_url_creds_after_earlier_url_in_segment_masked(line):
+    out = logs.scrub_lines([line], set())[0]
+    assert SECRET not in out
+    assert f"https://{MASK}@h" in out
+
+
+def test_url_creds_after_earlier_url_keeps_first_url():
+    out = logs.scrub_lines(["see https://host/path,https://u:fixture-secret-value@host2"],
+                           set())[0]
+    assert out == f"see https://host/path,https://{MASK}@host2"
+
+
+def test_many_dashes_before_secret_key_masked():
+    out = logs.scrub_lines(["---token=a fixture-secret-value"], set())[0]
+    assert SECRET not in out and MASK in out
+
+
+def _round4_shapes():
+    return {
+        "url-list-cred": "https://a/b," * (_N // 12) + "https://u:p@h",
+        "colon-slashes-at": "://" * (_N // 3) + "@",
+        "nested-url-at": "a://b/c://" * (_N // 10) + "@",
+        "url-colon-run-at": "://" + ":" * _N + "@",
+        "dashes": "-" * _N,
+        "dash-key-run": "---a" * (_N // 4),
+    }
+
+
+@pytest.mark.parametrize("shape", sorted(_round4_shapes()))
+def test_long_lines_scrub_in_linear_time_round4(shape):
+    import time
+    line = _round4_shapes()[shape]
+    t0 = time.perf_counter()
+    out = logs.scrub_lines([line], set())
+    assert time.perf_counter() - t0 < 2.0, shape
+    assert len(out[0]) <= logs.MAX_LINE_CHARS

@@ -385,3 +385,69 @@ def test_config_add_key_value_masked():
                             "<add key='Server' value='db01'/>"], set())
     assert out[0] == f'<add key="DbPassword" value="{MASK}"/>'
     assert out[1] == "<add key='Server' value='db01'/>"
+
+
+# ------------------------------------------------------------- fix round 2
+_N = 50_000
+
+
+def _long_shapes():
+    return {
+        "word": "a" * _N,
+        "password-run": "password" * (_N // 8),
+        "password-spaced": "password " * (_N // 9),
+        "kv-run": "a=" * (_N // 2),
+        "secret-kv-run": "pw=" * (_N // 3),
+        "url-cred": "://a:b" * (_N // 6),
+        "url-start": "://" + "a" * _N,
+        "xml-open": "<a " * (_N // 3),
+        "xml-tags": "<Pwd>" * (_N // 5),
+        "cdata-open": "<Pwd><![CDATA[" * (_N // 14),
+        "add-key": 'key="pw" value="' * (_N // 16),
+        "quotes": '"' * _N,
+        "bearer": "bearer " * (_N // 7),
+        "conn": "password=" * (_N // 9),
+        "dash-p": " -p" * (_N // 3),
+    }
+
+
+@pytest.mark.parametrize("shape", sorted(_long_shapes()))
+def test_long_lines_scrub_in_linear_time(shape):
+    import time
+    line = _long_shapes()[shape]
+    t0 = time.perf_counter()
+    out = logs.scrub_lines([line], set())
+    assert time.perf_counter() - t0 < 2.0, shape
+    assert len(out[0]) <= logs.MAX_LINE_CHARS
+
+
+def test_escaped_quote_in_quoted_value_masked():
+    out = logs.scrub_lines(['"password":"ab\\"fixture-secret-value","user":"u"'], set())[0]
+    assert SECRET not in out
+    assert out == '"password":"' + MASK + '","user":"u"'
+
+
+@pytest.mark.parametrize("line", [
+    "##[debug]Evaluating: variables['dbpw'] => fixture-secret-value",
+    '##[debug]Evaluating: variables["dbpw"] => fixture-secret-value',
+    "##[debug]Evaluating: variables[dbpw] => fixture-secret-value",
+])
+def test_bracket_variable_form_masked(line):
+    out = logs.scrub_lines([line], set())[0]
+    assert SECRET not in out and MASK in out
+
+
+def test_bracket_non_secret_variable_readable():
+    line = "##[debug]Evaluating: variables['server'] => db01"
+    assert logs.scrub_lines([line], set()) == [line]
+
+
+def test_cdata_in_secret_element_masked():
+    out = logs.scrub_lines(["<Pwd><![CDATA[fixture-secret-value]]></Pwd>",
+                            "<Password><![CDATA[fixture-secret-value",
+                            "<Server><![CDATA[db01]]></Server>",
+                            "<Config><![CDATA[<Password>fixture-secret-value</Password>]]></Config>"],
+                           set())
+    assert all(SECRET not in line for line in out)
+    assert out[0] == f"<Pwd><![CDATA[{MASK}]]></Pwd>"
+    assert out[2] == "<Server><![CDATA[db01]]></Server>"

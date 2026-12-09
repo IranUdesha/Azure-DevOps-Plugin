@@ -500,3 +500,16 @@ def test_initiate_kind_is_in_the_combined_registry(settings):
     reg = combined.build_registry(settings)
     assert "run_initiate" in reg
     assert set(initiate.registry(settings)) == set(initiate.KINDS)
+
+
+# ------------------------------------------------- final review: finding 1 (agents at apply)
+def test_apply_rechecks_deployment_group_agent(settings):
+    ado = FakeAdo()
+    plan, _ = _plan(ado, settings)
+    ado.targets[GROUP_ID] = [{"id": 1, "agent": {"name": "qa-1"}, "tags": ["some-other-sql"]}]
+    res = _apply(plan, settings, ado)
+    assert res[0]["status"] == "failed"
+    assert f"deployment group {GROUP_ID}" in res[0]["detail"] and "nothing was started" in res[0]["detail"]
+    assert "nothing was planned" not in res[0]["detail"]
+    assert _posts(ado) == []
+    assert records.RunRecords(settings.home / "runs").load(plan.id, "1") is None

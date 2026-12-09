@@ -17,13 +17,16 @@ carries ``client_code``. ``guard_run`` fails closed (PermissionError) unless:
 5. the definition is the target's own: for ``run_ci``, ``run_release`` and
    ``run_redeploy`` ``definition_name`` equals the target (the client's CI definition
    and release definition are both named ``PHR-<CODE>``); for ``run_initiate``
-   ``definition_name`` equals ``Settings.initiate_release`` and ``client_code`` is the
-   target's code in lower case. Any other run kind is refused.
+   ``definition_name`` equals ``Settings.initiate_release``, which may not name a client
+   or a template (``core.settings.initiate_release_problem``, checked again here because
+   Settings can be changed after it is made), and ``client_code`` is the target's code in
+   lower case. Any other run kind is refused.
 
 Test phase (ADR-0026): ``RUN_SCOPE = "template"`` is a module constant, never a setting.
-While it holds, only the release template's pipelines may run (``PHR_RELEASE_TEMPLATE``,
-e.g. ``PHR-ABC``; Client-Initiate with ``client_code`` ``abc``); every other target is
-refused with ``TEST_PHASE_MESSAGE``. Plan builders call ``check_run_target`` too, so no
+While it holds, only the template's pipelines may run: the target must equal both
+``PHR_RELEASE_TEMPLATE`` and ``PHR_REPO_TEMPLATE`` (e.g. ``PHR-ABC``; Client-Initiate with
+``client_code`` ``abc``). When the two settings name different clients, nothing may run.
+Every other target is refused with ``TEST_PHASE_MESSAGE``. Plan builders call ``check_run_target`` too, so no
 plan for another client is saved. ``RUN_SCOPE = "project"`` (a later version, with its
 own ADR) accepts any canonical client.
 """
@@ -33,7 +36,7 @@ from typing import Any
 
 from .naming import client_code, client_name
 from .plans import Step
-from .settings import Settings, _canon
+from .settings import Settings, _canon, initiate_release_problem
 
 __all__ = ["RUN_SCOPE", "RUN_KIND_PREFIX", "TEST_PHASE_MESSAGE", "RUN_KINDS_OWN_DEFINITION",
            "RUN_INITIATE", "is_run_kind", "check_run_target", "template_code", "guard_run"]
@@ -66,9 +69,11 @@ def check_run_target(settings: Settings, target: Any) -> None:
         raise PermissionError(f"run guard: {target!r} is not a client name")
     if RUN_SCOPE == "project":
         return
-    if RUN_SCOPE == "template" and canonical == _canon(settings.release_template):
+    if RUN_SCOPE == "template" and canonical == _canon(settings.release_template) \
+            and canonical == _canon(settings.repo_template):
         return
-    raise PermissionError(f"run guard: {canonical}: {TEST_PHASE_MESSAGE}")
+    raise PermissionError(f"run guard: {canonical}: {TEST_PHASE_MESSAGE} (the target must be both "
+                          "PHR_RELEASE_TEMPLATE and PHR_REPO_TEMPLATE)")
 
 
 def _refuse(step: Step, why: str) -> PermissionError:
@@ -99,6 +104,9 @@ def guard_run(step: Step, settings: Settings) -> None:
         if definition != target:
             raise _refuse(step, f"names definition {definition!r}, which is not {target}'s own")
     elif step.kind == RUN_INITIATE:
+        problem = initiate_release_problem(settings)
+        if problem:
+            raise PermissionError(f"run guard: {problem}; nothing was started")
         if definition != settings.initiate_release:
             raise _refuse(step, f"names definition {definition!r}, not the Client-Initiate release "
                                 f"{settings.initiate_release!r} (PHR_INITIATE_RELEASE)")

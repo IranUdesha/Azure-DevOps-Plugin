@@ -40,7 +40,7 @@ confirm them.
 
 Apply (``InitiateEnsurer``, the duplicate guard of ``plans.RunEnsurer``): the run guard;
 values validated again; stale check on the definition id and revision; the DB lock again
-(test phase); the re-run rule evaluated again must give the planned ``run_dab``
+(test phase); the deployment group agent check again; the re-run rule evaluated again must give the planned ``run_dab``
 ("Client-Initiate history changed: make a new plan"); then the write-ahead record and
 ``create_release`` with the definition's default artifacts (none sent; LIVE CHECK) and a
 ``description`` starting with the step's marker, which ``check`` searches for.
@@ -57,7 +57,7 @@ from ...core.naming import client_name
 from ...core.plans import Plan, Step
 from ...core.redact import scrub
 from ...core.runguard import check_run_target, template_code
-from ...core.settings import Settings
+from ...core.settings import Settings, initiate_release_problem
 from . import rest
 from .plans import (_BASE, MAX_SUMMARY, RunEnsurer, _finish, _release_definition, _revision, marker,
                     release_by_marker)
@@ -219,7 +219,7 @@ def validate(code: Any, db_server_name: Any, db_name: Any, site_name: Any, email
 
 
 # ------------------------------------------------------------- prerequisites
-def _deployment_groups(defn: Mapping[str, Any]) -> List[Tuple[int, str]]:
+def _deployment_groups(defn: Mapping[str, Any], tail: str = "nothing was planned") -> List[Tuple[int, str]]:
     """``(deployment group id, "stage / job")`` of every deployment-group job."""
     out: List[Tuple[int, str]] = []
     for env in defn.get("environments") or []:
@@ -232,16 +232,19 @@ def _deployment_groups(defn: Mapping[str, Any]) -> List[Tuple[int, str]]:
             qid = (ph.get("deploymentInput") or {}).get("queueId")
             if isinstance(qid, bool) or not isinstance(qid, int) or qid <= 0:
                 raise ValueError(f"{defn.get('name')}: stage '{env.get('name')}' / job '{ph.get('name')}' has "
-                                 "no deployment group; nothing was planned")
+                                 f"no deployment group; {tail}")
             out.append((qid, f"{env.get('name')} / {ph.get('name')}"))
     return out
 
 
-def _check_agents(ado: Any, defn: Mapping[str, Any], db_server_name: str) -> None:
-    groups = _deployment_groups(defn)
+def _check_agents(ado: Any, defn: Mapping[str, Any], db_server_name: str,
+                  tail: str = "nothing was planned") -> None:
+    """Every deployment group of ``defn``'s deployment-group jobs has a target tagged
+    ``db_server_name``. Plan time and apply (``tail`` ends each refusal)."""
+    groups = _deployment_groups(defn, tail)
     if not groups:
         raise ValueError(f"{defn.get('name')} has no deployment group job, so no deployment group agent "
-                         f"tagged {db_server_name} can be checked; nothing was planned")
+                         f"tagged {db_server_name} can be checked; {tail}")
     seen = set()
     for gid, where in groups:
         if gid in seen:
@@ -253,7 +256,7 @@ def _check_agents(ado: Any, defn: Mapping[str, Any], db_server_name: str) -> Non
         if not tagged:
             raise ValueError(f"deployment group {gid} (used by {defn.get('name')} {where}) has no target "
                              f"tagged {db_server_name}: add the tag to the DB server's agent first; "
-                             "nothing was planned")
+                             f"{tail}")
 
 
 # ------------------------------------------------------------------ planning
@@ -261,6 +264,9 @@ def plan_run_initiate(ado: Any, settings: Settings, client: str, db_server_name:
                       site_name: str, email: str) -> Tuple[Plan, Dict[str, Any]]:
     """Plan a Client-Initiate release for ``client`` and save it. Reads only."""
     check_run_target(settings, client)
+    problem = initiate_release_problem(settings)
+    if problem:
+        raise PermissionError(f"{problem}; nothing was planned")
     name = client_name(client)
     code = _client_code(name).lower()
     validate(code, db_server_name, db_name, site_name, email)
@@ -320,6 +326,7 @@ class InitiateEnsurer(RunEnsurer):
         ref = rest.get_release_definition_by_name(ado, p["definition_name"])
         full = ado.get_json(f"{ado.rm}/definitions/{int(ref['id'])}") if ref and ref.get("id") else None
         self._check_definition(step, ref, (full or {}).get("revision"))
+        _check_agents(ado, full or {}, p["db_server_name"], tail="nothing was started")
         _check_db_lock(ado, self.settings, p["db_server_name"], p["db_name"])
         run_dab, _note = decide_run_dab(history(ado, self.settings, p["client_code"]))
         if run_dab != p["run_dab"]:

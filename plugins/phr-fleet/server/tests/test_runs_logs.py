@@ -309,3 +309,79 @@ def test_url_and_bearer_credentials_masked():
                             "Authorization: Bearer fixtureTOKENvalue123"], set())
     assert all(SECRET not in line and "fixtureTOKENvalue123" not in line for line in out)
     assert out[0] == f"git clone https://{MASK}@host/repo"
+
+
+# ------------------------------------------------------------- fix round 1
+@pytest.mark.parametrize("line", [
+    '{"password": "fixture-secret-value"}',
+    '{"adminPassword":"fixture-secret-value","user":"u"}',
+    "{'db_pw': 'fixture secret-value fixture-secret-value'}",
+    '"apiKey" : "a,fixture-secret-value"',
+])
+def test_quoted_json_keys_masked(line):
+    out = logs.scrub_lines([line], set())[0]
+    assert SECRET not in out and "secret-value" not in out
+    assert MASK in out
+
+
+def test_quoted_json_key_kept_and_other_pairs_readable():
+    out = logs.scrub_lines(['{"adminPassword":"fixture-secret-value","user":"u"}'], set())[0]
+    assert out == '{"adminPassword":"' + MASK + '","user":"u"}'
+
+
+@pytest.mark.parametrize("line", [
+    "api_key=abc,fixture-secret-value",
+    "password: my fixture-secret-value",
+    "db_pw = one two fixture-secret-value",
+])
+def test_secret_key_masks_rest_of_value(line):
+    out = logs.scrub_lines([line], set())[0]
+    assert SECRET not in out and MASK in out
+
+
+def test_secret_key_value_stops_at_semicolon():
+    out = logs.scrub_lines(["db_pw=one two;Server=db01"], set())[0]
+    assert out == f"db_pw={MASK};Server=db01"
+
+
+def test_url_password_with_slash_masked():
+    out = logs.scrub_lines(["https://u:pa/fixture-secret-value@host/x"], set())[0]
+    assert SECRET not in out
+    assert out == f"https://{MASK}@host/x"
+
+
+def test_xml_secret_element_masked():
+    out = logs.scrub_lines(["<Password>fixture-secret-value</Password>",
+                            '<add key="x"><DbPwd attr="1">fixture-secret-value</DbPwd>',
+                            "<Server>db01</Server>"], set())
+    assert all(SECRET not in line for line in out)
+    assert out[0] == f"<Password>{MASK}</Password>"
+    assert out[2] == "<Server>db01</Server>"
+
+
+def test_debug_arrow_separator_masked():
+    out = logs.scrub_lines(["##[debug]Evaluating: variables.dbpw => fixture-secret-value",
+                            "##[debug]Evaluating: variables.server => db01"], set())
+    assert SECRET not in out[0] and MASK in out[0]
+    assert out[1] == "##[debug]Evaluating: variables.server => db01"
+
+
+def test_first_failure_capped(monkeypatch):
+    tl = {"records": [_rec("t", "Task", "n" * 300, "failed", issues=[
+        {"type": "error", "message": "m" * 300}])]}
+    Calls(monkeypatch, timeline=tl)
+    assert len(logs.explain_build(object(), 7)["first_failure"]) <= logs.MAX_LINE_CHARS
+    rel = {"id": 58, "environments": [_env(1, "s" * 200, "rejected", [
+        _task(1, "t" * 200, "failed", "2026-12-09T10:00:00Z",
+              [{"issueType": "Error", "message": "e" * 300}])])]}
+    rel["environments"][0]["deploySteps"][0]["releaseDeployPhases"][0]["deploymentJobs"][0][
+        "job"]["name"] = "j" * 200
+    Calls(monkeypatch, release=rel)
+    assert len(logs.explain_release(object(), 58)["first_failure"]) <= logs.MAX_LINE_CHARS
+
+
+def test_config_add_key_value_masked():
+    out = logs.scrub_lines(['<add key="DbPassword" value="fixture-secret-value"/>',
+                            "<add key='Server' value='db01'/>"], set())
+    assert out[0] == f'<add key="DbPassword" value="{MASK}"/>'
+    assert out[1] == "<add key='Server' value='db01'/>"

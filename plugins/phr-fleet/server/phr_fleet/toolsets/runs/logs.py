@@ -24,14 +24,23 @@ _MIN_SECRET_LEN = 4      # shorter values would mask ordinary words
 _NO_CAP = 10 ** 9        # core.redact.scrub caps; we cap afterwards, at MAX_LINE_CHARS
 
 # https://user:secret@host -> https://<masked>@host
-_URL_CRED_RE = re.compile(r"(?P<pre>://)[^/\s:@]+:[^/\s@]+@")
+_URL_CRED_RE = re.compile(r"(?P<pre>://)[^/\s:@]+:[^\s@]+@")
 # Authorization: Bearer <token> / Basic <token>
 _AUTH_RE = re.compile(r"(?P<pre>\b(?:bearer|basic)\s+)[A-Za-z0-9._~+/=\-]{8,}", re.I)
 # Connection strings: Password=...; / Pwd=...;
 _CONN_RE = re.compile(r"(?P<pre>\b(?:password|pwd)\s*=\s*)(?P<val>[^;]*)", re.I)
-# key=value / key: value; the key is judged by core.redact.is_secret_name
-_KV_RE = re.compile(r"(?P<key>[A-Za-z_][\w.\-]*)(?P<sep>\s*[:=]\s*)"
-                    r"(?P<val>\"[^\"]*\"|'[^']*'|[^\s;,]+)")
+# key=value / key: value / key => value, key optionally quoted ("password": ...);
+# the key is judged by _secret_key. Only the key and separator are matched here: the
+# value's end is found in _mask_kv_pairs (closing quote, else ";" or end of line).
+_KEY_RE = re.compile(r"(?P<q>[\"']?)(?P<key>[A-Za-z_][\w.\-]*)(?P=q)"
+                     r"(?P<sep>\s*(?:=>|[:=])\s*)")
+# <add key="DbPassword" value="..."/> (web.config appSettings): the name is in key=
+_ADD_KEY_RE = re.compile(r"(?P<pre>\bkey\s*=\s*(?P<q>[\"'])(?P<name>[^\"']*)(?P=q)\s+value\s*=\s*"
+                         r"(?P<q2>[\"']))(?P<val>[^\"']*)(?P=q2)")
+_VALUE_ATTR_RE = re.compile(r"\s+value\s*=")
+_KEY_TAIL_RE = re.compile(r"(pw|pwd|password|passwd|secret|token)$", re.I)   # variables.dbpw
+# <Password>value</Password> or <DbPwd attr="1">value (element name is a secret name)
+_XML_RE = re.compile(r"(?P<pre><(?P<tag>[A-Za-z_][\w.\-:]*)(?:\s[^<>]*)?>)(?P<val>[^<]*)")
 # Splits a core.redact.SECRET_VALUE_RE match into the keyword part (kept) and the value.
 _SV_SPLIT_RE = re.compile(r"(?P<pre>.*?(?:password|pwd|secret|token|apikey|api_key|-p|--pass)"
                           r"\s*[:= ]\s*)(?P<val>.*)", re.I | re.S)
@@ -41,10 +50,58 @@ _TYPE_RANK = {"Stage": 0, "Phase": 1, "Job": 2, "Task": 3}
 
 
 # ------------------------------------------------------------------ scrubbing
-def _mask_kv(m: "re.Match[str]") -> str:
-    if not is_secret_name(m.group("key")) or MASK in m.group("val"):
+def _secret_key(key: str) -> bool:
+    return is_secret_name(key) or _KEY_TAIL_RE.search(key) is not None
+
+
+def _value_end(text: str, start: int) -> tuple:
+    """(value start, value end) after a separator: up to the closing quote for a quoted
+    value, else up to the next ";" or the end of the line (spaces and commas included)."""
+    if start < len(text) and text[start] in "\"'":
+        close = text.find(text[start], start + 1)
+        if close != -1:
+            return start + 1, close
+    semi = text.find(";", start)
+    return start, (len(text) if semi == -1 else semi)
+
+
+def _mask_kv_pairs(text: str) -> str:
+    out: List[str] = []
+    pos = 0
+    while True:
+        m = _KEY_RE.search(text, pos)
+        if m is None:
+            break
+        if not _secret_key(m.group("key")):
+            out.append(text[pos:m.end()])
+            pos = m.end()
+            continue
+        vs, ve = _value_end(text, m.end())
+        value = text[vs:ve]
+        if (m.group("key").lower() == "key" and vs > m.end()
+                and _VALUE_ATTR_RE.match(text, ve + 1)):
+            out.append(text[pos:ve])   # key="Name" value="..." names a setting (_ADD_KEY_RE)
+        elif not value.strip() or value.strip() == MASK:
+            out.append(text[pos:ve])
+        else:
+            out.append(text[pos:vs] + MASK)
+        pos = ve
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _mask_add_key(m: "re.Match[str]") -> str:
+    val = m.group("val")
+    if not _secret_key(m.group("name")) or not val.strip() or val == MASK:
         return m.group(0)
-    return f"{m.group('key')}{m.group('sep')}{MASK}"
+    return m.group("pre") + MASK + m.group("q2")
+
+
+def _mask_xml(m: "re.Match[str]") -> str:
+    val = m.group("val")
+    if not _secret_key(m.group("tag")) or not val.strip() or val.strip() == MASK:
+        return m.group(0)
+    return m.group("pre") + MASK
 
 
 def _mask_conn(m: "re.Match[str]") -> str:
@@ -71,11 +128,15 @@ def _scrub_line(line: Any, values: List[str]) -> str:
     text = _URL_CRED_RE.sub(lambda m: m.group("pre") + MASK + "@", text)
     text = _AUTH_RE.sub(lambda m: m.group("pre") + MASK, text)
     text = _CONN_RE.sub(_mask_conn, text)
-    text = _KV_RE.sub(_mask_kv, text)
+    text = _ADD_KEY_RE.sub(_mask_add_key, text)
+    text = _XML_RE.sub(_mask_xml, text)
+    text = _mask_kv_pairs(text)
     text = SECRET_VALUE_RE.sub(_mask_secret_value, text)
-    if len(text) > MAX_LINE_CHARS:
-        text = text[:MAX_LINE_CHARS - 3] + "..."
-    return text
+    return _cap(text)
+
+
+def _cap(text: str) -> str:
+    return text[:MAX_LINE_CHARS - 3] + "..." if len(text) > MAX_LINE_CHARS else text
 
 
 def _values(secret_values: Iterable[str]) -> List[str]:
@@ -87,7 +148,9 @@ def scrub_lines(lines: List[str], secret_values: Set[str]) -> List[str]:
     """Each line with credentials masked (``core.redact.MASK``) and capped at MAX_LINE_CHARS.
 
     Masks: the PAT (``core.redact.scrub``); every value in ``secret_values`` (4+ chars);
-    ``key=value`` / ``key: value`` where ``key`` is a secret name; connection-string
+    ``key=value`` / ``key: value`` / ``key => value`` (key optionally quoted, as in JSON)
+    where ``key`` is a secret name, to the closing quote or else to ``;`` / end of line;
+    XML elements named like a secret (``<Password>...``); connection-string
     ``Password=...;`` / ``Pwd=...;``; URL credentials and Bearer/Basic tokens; anything
     matching ``core.redact.SECRET_VALUE_RE`` (as ``looks_secret_value`` does).
     """
@@ -133,7 +196,8 @@ def _issues(raw: Any, values: List[str]) -> List[Dict[str, Any]]:
 def _summary(where: str, issues: List[Dict[str, Any]]) -> str:
     errors = [i for i in issues if str(i.get("type") or "").lower() == "error"]
     first = (errors or issues or [None])[0]
-    return f"{where}: {first['message']}" if first and first.get("message") else f"{where}: failed"
+    text = f"{where}: {first['message']}" if first and first.get("message") else f"{where}: failed"
+    return _cap(text)
 
 
 def _start_key(start: Any, order: Any = 0) -> tuple:

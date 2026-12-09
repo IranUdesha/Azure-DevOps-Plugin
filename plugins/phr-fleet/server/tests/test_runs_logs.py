@@ -451,3 +451,36 @@ def test_cdata_in_secret_element_masked():
     assert all(SECRET not in line for line in out)
     assert out[0] == f"<Pwd><![CDATA[{MASK}]]></Pwd>"
     assert out[2] == "<Server><![CDATA[db01]]></Server>"
+
+
+# ------------------------------------------------------------- fix round 3
+@pytest.mark.parametrize("size", [300, 2000])
+def test_long_url_password_masked(size):
+    token = "fixtureTOKEN" * (size // 12 + 1)
+    out = logs.scrub_lines([f"git fetch https://u:{token}@host/repo.git"], set())[0]
+    assert "fixtureTOKEN" not in out
+    assert out == f"git fetch https://{MASK}@host/repo.git"
+
+
+def test_long_url_user_masked():
+    user = "fixtureUSER" * 40
+    out = logs.scrub_lines([f"https://{user}:pw@host"], set())[0]
+    assert "fixtureUSER" not in out and out == f"https://{MASK}@host"
+
+
+def test_url_without_credentials_readable():
+    lines = ["see https://dev.azure.com/org/p/_build?id=1 and mailto:a@b",
+             "https://host/path:x@y", "https://host:8080/x"]
+    assert logs.scrub_lines(lines, set()) == lines
+
+
+@pytest.mark.parametrize("line", [
+    '-Password:"a fixture-secret-value"',
+    "-token:a fixture-secret-value",
+    "--api_key=a fixture-secret-value",
+    "1password=a fixture-secret-value",
+    "2fa_token=x fixture-secret-value",
+])
+def test_dash_and_digit_prefixed_keys_masked(line):
+    out = logs.scrub_lines([line], set())[0]
+    assert SECRET not in out and MASK in out

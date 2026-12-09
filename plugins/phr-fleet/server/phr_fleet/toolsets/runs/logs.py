@@ -24,8 +24,8 @@ _MIN_SECRET_LEN = 4      # shorter values would mask ordinary words
 _NO_CAP = 10 ** 9        # core.redact.scrub caps; we cap afterwards, at MAX_LINE_CHARS
 
 # https://user:secret@host -> https://<masked>@host
-# Bounded parts keep this linear on long lines with many "://".
-_URL_CRED_RE = re.compile(r"(?P<pre>://)[^/\s:@]{1,256}:[^\s@]{1,256}@")
+# https://user:secret@host: _mask_url_creds scans each "://" segment once (no length bound).
+_URL_SEGMENT_RE = re.compile(r"[^\s@]*")
 # Authorization: Bearer <token> / Basic <token>
 _AUTH_RE = re.compile(r"(?P<pre>\b(?:bearer|basic)\s+)[A-Za-z0-9._~+/=\-]{8,}", re.I)
 # Connection strings: Password=...; / Pwd=...;
@@ -34,8 +34,9 @@ _CONN_RE = re.compile(r"(?P<pre>\b(?:password|pwd)\s*=\s*)(?P<val>[^;]*)", re.I)
 # the key is judged by _secret_key. Only the key and separator are matched here: the
 # value's end is found in _mask_kv_pairs (closing quote, else ";" or end of line).
 # The lookbehind stops a key from starting inside a word (else time is quadratic in the
-# line length); ``\]?`` takes the bracket form ``variables['dbpw'] => value``.
-_KEY_RE = re.compile(r"(?P<q>[\"']?)(?<![\w.\-])(?P<key>[A-Za-z_][\w.\-]*)(?P=q)\]?"
+# line length); ``-{0,2}`` takes ``-Password:``/``--token=``; a key may start with a digit
+# (``2fa_token``); ``\]?`` takes the bracket form ``variables['dbpw'] => value``.
+_KEY_RE = re.compile(r"(?P<q>[\"']?)(?<![\w.\-])-{0,2}(?P<key>[A-Za-z0-9_][\w.\-]*)(?P=q)\]?"
                      r"(?P<sep>\s*(?:=>|[:=])\s*)")
 # A quoted value, honouring backslash-escaped quotes.
 _QUOTED_RE = {"\"": re.compile(r'"((?:[^"\\]|\\.)*)"', re.S),
@@ -58,6 +59,29 @@ _TYPE_RANK = {"Stage": 0, "Phase": 1, "Job": 2, "Task": 3}
 
 
 # ------------------------------------------------------------------ scrubbing
+def _mask_url_creds(text: str) -> str:
+    """``://user:secret@`` -> ``://<masked>@``. Each segment after ``://`` (up to whitespace
+    or ``@``) is scanned once and the next search starts where it stopped: linear time."""
+    out: List[str] = []
+    pos = 0
+    while True:
+        i = text.find("://", pos)
+        if i == -1:
+            break
+        start = i + 3
+        end = _URL_SEGMENT_RE.match(text, start).end()
+        seg = text[start:end]
+        user, colon, pw = seg.partition(":")
+        if end < len(text) and text[end] == "@" and colon and user and pw and "/" not in user:
+            out.append(text[pos:start] + MASK + "@")
+            pos = end + 1
+        else:
+            out.append(text[pos:end])
+            pos = end
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def _secret_key(key: str) -> bool:
     return is_secret_name(key) or _KEY_TAIL_RE.search(key) is not None
 
@@ -155,7 +179,7 @@ def _scrub_line(line: Any, values: List[str]) -> str:
     for v in values:                                    # values of isSecret variables
         if v in text:
             text = text.replace(v, MASK)
-    text = _URL_CRED_RE.sub(lambda m: m.group("pre") + MASK + "@", text)
+    text = _mask_url_creds(text)
     text = _AUTH_RE.sub(lambda m: m.group("pre") + MASK, text)
     text = _CONN_RE.sub(_mask_conn, text)
     text = _ADD_KEY_RE.sub(_mask_add_key, text)

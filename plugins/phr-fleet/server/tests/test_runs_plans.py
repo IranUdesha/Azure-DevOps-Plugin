@@ -368,6 +368,147 @@ def test_record_save_failure_still_tags_the_build(settings, initiate, monkeypatc
     assert r2["status"] == "unchanged" and len(_posts(ado)) == 1
 
 
+# ------------------------------------------------------------------ write-ahead record (fix round 1)
+def test_interrupt_during_post_then_reapply_never_double_queues(settings, initiate):
+    ado = FakeAdo()
+    ado.add_build(100)
+    plan, _ = plans.plan_run_ci(ado, settings, "PHR-ABC")
+    ado.post_raises = KeyboardInterrupt()
+    ado.create_on_raise = True                 # Ctrl-C after the server queued the build
+    with pytest.raises(KeyboardInterrupt):
+        _apply(plan, settings, ado)
+    assert _record(settings, plan).state == "unknown"
+    [r2] = _apply(plan, settings, ado)
+    assert r2["status"] == "failed" and "outcome unknown" in r2["detail"]
+    assert len(_posts(ado)) == 1
+
+
+def test_write_ahead_record_failure_means_no_post(settings, initiate, monkeypatch):
+    ado = FakeAdo()
+    ado.add_build(100)
+    plan, _ = plans.plan_run_ci(ado, settings, "PHR-ABC")
+
+    def broken(self, rec):
+        raise OSError("disk full")
+    monkeypatch.setattr(records.RunRecords, "create", broken)
+    [r] = _apply(plan, settings, ado)
+    assert r["status"] == "failed" and "disk full" in r["detail"]
+    assert _posts(ado) == [] and _record(settings, plan) is None
+
+
+def test_existing_unknown_record_blocks_post(settings, initiate):
+    ado = FakeAdo()
+    ado.add_build(100)
+    plan, _ = plans.plan_run_ci(ado, settings, "PHR-ABC")
+    records.RunRecords(settings.home / "runs").save(records.RunRecord(
+        plan_id=plan.id, step_id="1", kind="run_ci", definition_id=CI_DEF_ID, run_id=None,
+        state="unknown", created="2026-12-09T12:00:00Z"))
+    [r] = _apply(plan, settings, ado)
+    assert r["status"] == "failed" and "outcome unknown" in r["detail"] and _posts(ado) == []
+
+
+def test_concurrent_apply_sees_write_ahead_record(settings, initiate):
+    """A second apply whose check ran before the first apply's record existed must not POST."""
+    ado = FakeAdo()
+    ado.add_build(100)
+    plan, _ = plans.plan_run_ci(ado, settings, "PHR-ABC")
+    ens = plans.RunEnsurer(settings)
+    step = plan.steps[0]
+    assert ens.check(step, ado) is False        # both applies checked: nothing yet
+    store = records.RunRecords(settings.home / "runs")
+    store.create(records.RunRecord(plan_id=plan.id, step_id="1", kind="run_ci", definition_id=CI_DEF_ID,
+                                   run_id=None, state="unknown", created="2026-12-09T12:00:00Z"))
+    with pytest.raises(RuntimeError) as ei:     # the other apply wrote its record first
+        ens.apply(step, ado)
+    assert "outcome unknown" in str(ei.value) and _posts(ado) == []
+
+
+def test_race_between_load_and_create_is_refused(settings, initiate, monkeypatch):
+    """The other apply writes its record after ours loaded none: the exclusive create refuses."""
+    ado = FakeAdo()
+    ado.add_build(100)
+    plan, _ = plans.plan_run_ci(ado, settings, "PHR-ABC")
+    real = records.RunRecords.create
+
+    def racing(self, rec):
+        real(self, rec)                         # the other apply got there first
+        return real(self, rec)
+    monkeypatch.setattr(records.RunRecords, "create", racing)
+    [r] = _apply(plan, settings, ado)
+    assert r["status"] == "failed" and "outcome unknown" in r["detail"] and _posts(ado) == []
+
+
+def test_records_create_is_exclusive(tmp_path):
+    store = records.RunRecords(tmp_path / "runs")
+    rec = records.RunRecord(plan_id="20261209-120000-abcdef", step_id="1", kind="run_ci", definition_id=11,
+                            run_id=None, state="unknown", created="x")
+    store.create(rec)
+    with pytest.raises(FileExistsError):
+        store.create(rec)
+    store.delete("20261209-120000-abcdef", "1")
+    assert store.load("20261209-120000-abcdef", "1") is None
+    store.delete("20261209-120000-abcdef", "1")   # absent: no error
+
+
+def test_4xx_leaves_no_record_and_reapply_can_post(settings, initiate):
+    ado = FakeAdo()
+    ado.add_build(100)
+    plan, _ = plans.plan_run_ci(ado, settings, "PHR-ABC")
+    ado.post_raises = AdoError(403, "missing scope", BUILDS)
+    [r1] = _apply(plan, settings, ado)
+    assert r1["status"] == "failed" and _record(settings, plan) is None
+    [r2] = _apply(plan, settings, ado)
+    assert r2["status"] == "changed" and len(_posts(ado)) == 2
+
+
+# ------------------------------------------------------------------ plan_id check (fix round 1)
+def _edit_step_params(settings, plan, **over):
+    path = settings.plans_dir / f"{plan.id}.json"
+    d = json.loads(path.read_text(encoding="utf-8"))
+    d["steps"][0]["params"].update(over)
+    path.write_text(json.dumps(d), encoding="utf-8")
+
+
+@pytest.mark.parametrize("bad", ["20261209-120000-ffffff", "../x", None])
+def test_apply_refuses_step_plan_id_not_the_plans(settings, initiate, bad):
+    ado = FakeAdo()
+    ado.add_build(100)
+    plan, _ = plans.plan_run_ci(ado, settings, "PHR-ABC")
+    _edit_step_params(settings, plan, plan_id=bad)
+    ado.calls.clear()
+    [r] = combined.apply_plan_id(ado, settings, plan.id)
+    assert r["status"] == "failed" and "make a new plan" in r["detail"]
+    assert ado.calls == []
+
+
+def test_verify_refuses_malformed_plan_id_without_plan_context(settings, initiate):
+    ado = FakeAdo()
+    ado.add_build(100)
+    plan, _ = plans.plan_run_ci(ado, settings, "PHR-ABC")
+    plan.steps[0].params["plan_id"] = "../evil"
+    [r] = _apply(plan, settings, ado)
+    assert r["status"] == "failed" and ado.writes() == []
+
+
+# ------------------------------------------------------------------ revision required (fix round 1)
+def test_plan_ci_refuses_definition_without_revision(settings, initiate):
+    ado = FakeAdo()
+    ado.add_build(100)
+    del ado.build_defs[CI_DEF_ID]["revision"]
+    with pytest.raises(ValueError) as ei:
+        plans.plan_run_ci(ado, settings, "PHR-ABC")
+    assert "revision" in str(ei.value) and _plan_files(settings) == []
+
+
+def test_plan_release_refuses_definition_without_revision(settings):
+    ado = FakeAdo()
+    ado.add_build(100)
+    del ado.release_defs[REL_DEF_ID]["revision"]
+    with pytest.raises(ValueError) as ei:
+        plans.plan_run_release(ado, settings, "PHR-ABC")
+    assert "revision" in str(ei.value) and _plan_files(settings) == []
+
+
 def test_http_error_on_post_records_nothing(settings, initiate):
     ado = FakeAdo()
     ado.add_build(100)
@@ -448,7 +589,7 @@ def test_plan_release_defaults_to_latest_succeeded_main_build(settings):
     plan, res = plans.plan_run_release(ado, settings, "PHR-ABC")
     p = plan.steps[0].params
     assert plan.steps[0].kind == "run_release"
-    assert p["build_id"] == 101 and p["branch"] == "main"
+    assert p["build_id"] == 101 and p["branch"] == "main" and p["ci_definition_id"] == CI_DEF_ID
     assert p["definition_name"] == "PHR-ABC" and p["definition_id"] == REL_DEF_ID
     assert p["definition_revision"] == 9 and p["artifact_alias"] == "_PHR-ABC"
     assert "PRODUCTION" in res["text"]
@@ -528,6 +669,15 @@ def test_release_stale_when_build_no_longer_succeeded(settings):
     ado.builds[100]["result"] = "failed"
     [r] = _apply(plan, settings, ado)
     assert r["status"] == "failed" and ado.writes() == []
+
+
+def test_release_stale_when_build_definition_id_differs(settings):
+    ado = FakeAdo()
+    ado.add_build(100)
+    plan, _ = plans.plan_run_release(ado, settings, "PHR-ABC")
+    ado.builds[100]["definition"]["id"] = 99     # same name, other definition
+    [r] = _apply(plan, settings, ado)
+    assert r["status"] == "failed" and "not a build of" in r["detail"] and ado.writes() == []
 
 
 def test_release_stale_definition_revision_refuses(settings):

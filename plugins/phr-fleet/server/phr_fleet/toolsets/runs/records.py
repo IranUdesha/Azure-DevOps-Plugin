@@ -1,14 +1,17 @@
 """Run records: which run a run plan step started (spec 5.2, 5.8). No MCP code.
 
 One JSON file per step, ``<runs_dir>/<plan id>-<step id>.json`` (``runs_dir`` is
-``~/.phr-fleet/runs``), written atomically. A record holds ids and a state only, never a
+``~/.phr-fleet/runs``), created exclusively and updated atomically. A record holds ids and a state only, never a
 secret or a log line:
 
+* ``unknown``: written right before the POST/PATCH (write-ahead, with an exclusive
+  create, so two applies of the same plan cannot both start a run) and kept whenever the
+  outcome is not known: a timeout, a dropped connection, a 5xx answer, a 2xx answer
+  without a run id, or an apply interrupted (Ctrl-C, process killed) before the result
+  was known. ``run_id`` is None. A re-apply refuses until the run is found by its marker
+  or the user makes a new plan. A 4xx answer (nothing started) deletes the record.
 * ``started``: the POST/PATCH returned and ``run_id`` is the run it started (for a
   redeploy, the release id). A re-apply of the step is ``unchanged``.
-* ``unknown``: the POST/PATCH timed out or the connection dropped, so the run may or may
-  not exist (``run_id`` is None). A re-apply refuses until the run is found by its
-  marker or the user makes a new plan.
 
 A record that cannot be read is an error, never "no record": treating it as absent
 could start a second run.
@@ -78,6 +81,21 @@ class RunRecords:
         if (rec.plan_id, rec.step_id) != (plan_id, step_id):
             raise ValueError(f"run record {path.name} is for {rec.plan_id}-{rec.step_id}")
         return rec
+
+    def create(self, rec: RunRecord) -> None:
+        """Write a NEW record; FileExistsError when the step already has one (exclusive
+        create, so of two concurrent applies only one gets past this point). A crash
+        mid-write leaves an unreadable file, which ``load`` refuses (fail closed)."""
+        path = self._path(rec.plan_id, rec.step_id)
+        self.runs_dir.mkdir(parents=True, exist_ok=True)
+        with path.open("x", encoding="utf-8") as fh:
+            fh.write(json.dumps(asdict(rec), indent=2))
+            fh.flush()
+            os.fsync(fh.fileno())
+
+    def delete(self, plan_id: str, step_id: str) -> None:
+        """Remove a step's record (only when its run certainly did not start)."""
+        self._path(plan_id, step_id).unlink(missing_ok=True)
 
     def save(self, rec: RunRecord) -> None:
         """Write the record atomically (temp file + replace), overwriting an earlier one."""

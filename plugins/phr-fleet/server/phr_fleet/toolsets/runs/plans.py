@@ -17,9 +17,10 @@ Step kinds:
 
 Step params (no bodies, no secrets): ``target, org, project, definition_name,
 definition_id`` for every kind, plus ``definition_revision, branch`` (``run_ci``,
-``run_release``), ``build_id, artifact_alias`` (``run_release``) and ``release_id,
+``run_release``), ``build_id, artifact_alias, ci_definition_id`` (``run_release``) and ``release_id,
 env_id, stage, attempt_at_plan`` (``run_redeploy``). Every step also stores
-``plan_id``: the ensurer sees only the step, and the plan id names the step's run record
+``plan_id`` (apply refuses it unless it is the applied plan's id): the ensurer sees only the step,
+and the plan id names the step's run record
 and its marker.
 
 No duplicate runs (spec 5.2, 5.8). Each step's marker is ``phr-fleet-<plan id>-<step id>``
@@ -28,9 +29,11 @@ No duplicate runs (spec 5.2, 5.8). Each step's marker is ``phr-fleet-<plan id>-<
 this step already started its run?": a ``started`` run record, or else a run found by its
 marker (builds of the definition tagged with it; recent releases whose description starts
 with it; a stage attempt above ``attempt_at_plan``), which is then recorded. A POST or
-PATCH is never retried; when it times out, the connection drops, Azure DevOps answers
-5xx or the answer has no run id, the record says ``unknown`` (only a 4xx answer means
-nothing started) and every later apply refuses ("outcome unknown ...") until the run is found
+PATCH is never retried. Right before it, after the stale checks, apply creates the record
+``unknown`` exclusively (write-ahead; a concurrent apply of the same plan then refuses).
+Only a 4xx answer (nothing started) deletes it; success overwrites it with ``started``.
+So after a timeout, a dropped connection, a 5xx, an answer without a run id or an
+interrupted apply the record stays ``unknown``, and every later apply refuses ("outcome unknown ...") until the run is found
 by its marker or the user makes a new plan.
 
 Stale checks at apply: the definition's id (and, for ``run_ci``/``run_release``, its
@@ -47,7 +50,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from ...core.ado import AdoError
 from ...core.guard import guard_step
 from ...core.naming import client_code, client_name
-from ...core.plans import Plan, PlanStore, Step, new_plan
+from ...core.plans import PLAN_ID_RE, Plan, PlanStore, Step, new_plan
 from ...core.redact import scrub
 from ...core.runguard import check_run_target
 from ...core.settings import Settings
@@ -55,7 +58,7 @@ from . import rest
 from .records import RunRecord, RunRecords
 
 __all__ = ["KINDS", "RUN_CI", "RUN_RELEASE", "RUN_REDEPLOY", "REDEPLOYABLE", "REQUIRED_PARAMS",
-           "OUTCOME_UNKNOWN", "PRODUCTION_CI", "REDEPLOY_WARNING", "INITIATE_FIRST", "marker",
+           "OUTCOME_UNKNOWN", "PLAN_EDITED", "PRODUCTION_CI", "REDEPLOY_WARNING", "INITIATE_FIRST", "marker",
            "runs_dir", "plan_run_ci", "plan_run_release", "plan_run_redeploy", "RunEnsurer", "registry"]
 
 KINDS: Tuple[str, ...] = ("run_ci", "run_release", "run_redeploy")
@@ -74,6 +77,7 @@ PRODUCTION_CI = "on main this creates a release and deploys to the client's serv
 PRODUCTION_RELEASE = "this release deploys to the client's servers (PRODUCTION)"
 REDEPLOY_WARNING = "a redeploy reuses the variables copied when the release was created"
 INITIATE_FIRST = "run Client-Initiate first (run_plan_initiate)"
+PLAN_EDITED = "plan file was edited; make a new plan"
 
 PERMISSIONS = {
     RUN_CI: "Build (Read & execute)",
@@ -84,7 +88,7 @@ PERMISSIONS = {
 _BASE = ("target", "org", "project", "definition_name", "definition_id", "plan_id")
 REQUIRED_PARAMS: Dict[str, Tuple[str, ...]] = {
     RUN_CI: (*_BASE, "definition_revision", "branch"),
-    RUN_RELEASE: (*_BASE, "definition_revision", "branch", "build_id", "artifact_alias"),
+    RUN_RELEASE: (*_BASE, "definition_revision", "branch", "build_id", "artifact_alias", "ci_definition_id"),
     RUN_REDEPLOY: (*_BASE, "release_id", "env_id", "stage", "attempt_at_plan"),
 }
 
@@ -189,6 +193,14 @@ def _attempt(env: Mapping[str, Any]) -> int:
                default=0)
 
 
+def _revision(defn: Mapping[str, Any], what: str) -> int:
+    rev = defn.get("revision")
+    if isinstance(rev, bool) or not isinstance(rev, int):
+        raise ValueError(f"{what} {defn.get('name')} (id {defn.get('id')}) reports no revision, so a change "
+                         "to it could not be detected at apply; nothing was planned")
+    return rev
+
+
 def _base_params(settings: Settings, name: str, definition: Mapping[str, Any]) -> Dict[str, Any]:
     return {"target": name, "org": settings.org, "project": settings.project,
             "definition_name": name, "definition_id": int(definition["id"])}
@@ -231,7 +243,7 @@ def plan_run_ci(ado: Any, settings: Settings, client: str, branch: str = "main")
             not _initiate_passed(ado, settings, client_code(name).lower()):
         raise ValueError(f"{name} has no succeeded CI build on main and no passed Client-Initiate release: "
                          f"{INITIATE_FIRST}")
-    params = {**_base_params(settings, name, defn), "definition_revision": defn.get("revision"),
+    params = {**_base_params(settings, name, defn), "definition_revision": _revision(defn, "CI build definition"),
               "branch": branch}
     step = Step("1", RUN_CI, name, scrub(f"Queue CI build {name} (definition {defn['id']}) on {branch}",
                                          cap=MAX_SUMMARY), PERMISSIONS[RUN_CI], params)
@@ -266,8 +278,9 @@ def plan_run_release(ado: Any, settings: Settings, client: str,
                          f"result {build.get('result')})")
     rdef = _release_definition(ado, name)
     alias = _primary_alias(rdef, int(ci["id"]))
-    params = {**_base_params(settings, name, rdef), "definition_revision": rdef.get("revision"),
-              "branch": _short_branch(build.get("sourceBranch")), "build_id": bid, "artifact_alias": alias}
+    params = {**_base_params(settings, name, rdef), "definition_revision": _revision(rdef, "release definition"),
+              "branch": _short_branch(build.get("sourceBranch")), "build_id": bid, "artifact_alias": alias,
+              "ci_definition_id": int(ci["id"])}
     step = Step("1", RUN_RELEASE, name,
                 scrub(f"Create a release of {name} (definition {rdef['id']}) from build {bid} "
                       f"({build.get('buildNumber')})", cap=MAX_SUMMARY), PERMISSIONS[RUN_RELEASE], params)
@@ -336,11 +349,18 @@ class RunEnsurer:
         missing = [k for k in required if step.params.get(k) is None]
         if missing:
             raise ValueError(f"plan step {step.id} is missing {missing}; create a new plan")
+        if not isinstance(step.params["plan_id"], str) or PLAN_ID_RE.fullmatch(step.params["plan_id"]) is None:
+            raise ValueError(f"plan step {step.id} has an invalid plan_id: {PLAN_EDITED}")
 
     def _save(self, step: Step, run_id: Optional[int], state: str) -> None:
         self.records.save(RunRecord(plan_id=step.params["plan_id"], step_id=step.id, kind=step.kind,
                                     definition_id=int(step.params["definition_id"]), run_id=run_id,
                                     state=state, created=_now()))
+
+    def _create_unknown(self, step: Step) -> None:
+        self.records.create(RunRecord(plan_id=step.params["plan_id"], step_id=step.id, kind=step.kind,
+                                      definition_id=int(step.params["definition_id"]), run_id=None,
+                                      state="unknown", created=_now()))
 
     # ----------------------------------------------------------------- check
     def check(self, step: Step, ado: Any):
@@ -391,21 +411,23 @@ class RunEnsurer:
             write, web, finish = self._prepare_release(step, ado)
         else:
             write, web, finish = self._prepare_redeploy(step, ado)
+        # Write-ahead: record "unknown" BEFORE the start call, exclusively. From here on, any
+        # interruption (exception, Ctrl-C, process kill) leaves a record that blocks a second
+        # start; a concurrent apply of the same plan finds it and refuses. If this write
+        # fails, nothing has started.
+        try:
+            self._create_unknown(step)
+        except FileExistsError:
+            raise RuntimeError(OUTCOME_UNKNOWN) from None
         try:
             res = write()
         except AdoError as e:
             if 400 <= e.status < 500:     # refused by Azure DevOps: nothing started
-                raise
-            self._save(step, None, "unknown")   # a 5xx may come after the run started
-            raise
-        except Exception:
-            # Timeout, dropped connection, unreadable body...: the run may have started.
-            self._save(step, None, "unknown")
-            raise
+                self.records.delete(step.params["plan_id"], step.id)
+            raise                         # anything else keeps the "unknown" record
         res = res if isinstance(res, dict) else {}
         run_id = int(step.params["release_id"]) if step.kind == RUN_REDEPLOY else res.get("id")
         if isinstance(run_id, bool) or not isinstance(run_id, int):
-            self._save(step, None, "unknown")
             raise RuntimeError(f"the start call returned no run id; {OUTCOME_UNKNOWN}")
         try:
             self._save(step, run_id, "started")
@@ -457,8 +479,9 @@ class RunEnsurer:
             if e.status == 404:
                 raise _stale(f"build {bid} no longer exists") from None
             raise
-        if str((build.get("definition") or {}).get("name", "")).lower() != step.target.lower():
-            raise _stale(f"build {bid} is not a build of {step.target}")
+        if (build.get("definition") or {}).get("id") != p["ci_definition_id"]:
+            raise _stale(f"build {bid} is not a build of {step.target}'s CI definition "
+                         f"(id {p['ci_definition_id']})")
         if not _build_ok(build):
             raise _stale(f"build {bid} is no longer succeeded (status {build.get('status')}, "
                          f"result {build.get('result')})")

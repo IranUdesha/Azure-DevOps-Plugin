@@ -29,6 +29,7 @@ Each record explains one decision: its context, what was chosen, the alternative
 | [ADR-0021](0021-rename-plugin-to-phr-fleet.md) | Rename the plugin `phr-devops` to `phr-fleet` (package, commands, skills, `PHR_FLEET_HOME`, `~/.phr-fleet/`); the marketplace keeps `phr-devops-plugins`; ADRs 0001-0020 keep the old name | Accepted |
 | [ADR-0022](0022-onboarding-order-groups-after-release.md) | Onboard a client as repo → CI → release → groups → permissions → policies → access: groups after the release pipeline (supersedes the order of ADR-0018 and ADR-0019) | Accepted (order extended by ADR-0023) |
 | [ADR-0023](0023-client-group-members-from-supplied-emails.md) | Add client group members from supplied e-mails as the last onboarding step (… → access → members); never add anyone to the organization; remove only in removal-only plans with explicit approval (amends ADR-0018's member line and ADR-0022's order) | Accepted |
+| [ADR-0024](0024-store-names-in-shared-variable-group.md) | Keep the Key Vault and App Configuration names (`vault_name`, `appconfig_endpoint`) in one shared variable group, `PHR Azure Resources`, linked at release scope; no same-name release variables | Accepted |
 
 ADRs 0001 to 0020 were written when the plugin was called `phr-devops`; read that name as `phr-fleet` (ADR-0021).
 

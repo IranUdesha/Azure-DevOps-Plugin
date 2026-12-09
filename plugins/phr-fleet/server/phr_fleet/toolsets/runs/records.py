@@ -1,0 +1,88 @@
+"""Run records: which run a run plan step started (spec 5.2, 5.8). No MCP code.
+
+One JSON file per step, ``<runs_dir>/<plan id>-<step id>.json`` (``runs_dir`` is
+``~/.phr-fleet/runs``), written atomically. A record holds ids and a state only, never a
+secret or a log line:
+
+* ``started``: the POST/PATCH returned and ``run_id`` is the run it started (for a
+  redeploy, the release id). A re-apply of the step is ``unchanged``.
+* ``unknown``: the POST/PATCH timed out or the connection dropped, so the run may or may
+  not exist (``run_id`` is None). A re-apply refuses until the run is found by its
+  marker or the user makes a new plan.
+
+A record that cannot be read is an error, never "no record": treating it as absent
+could start a second run.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Optional
+
+from ...core.plans import PLAN_ID_RE
+
+__all__ = ["STATES", "RunRecord", "RunRecords"]
+
+STATES = ("started", "unknown")
+_STEP_ID_RE = re.compile(r"[A-Za-z0-9_]{1,32}")
+
+
+def _check_ids(plan_id: object, step_id: object) -> None:
+    if not isinstance(plan_id, str) or PLAN_ID_RE.fullmatch(plan_id) is None:
+        raise ValueError(f"invalid plan id {plan_id!r} for a run record")
+    if not isinstance(step_id, str) or _STEP_ID_RE.fullmatch(step_id) is None:
+        raise ValueError(f"invalid step id {step_id!r} for a run record")
+
+
+@dataclass(frozen=True)
+class RunRecord:
+    plan_id: str
+    step_id: str
+    kind: str
+    definition_id: int
+    run_id: Optional[int]
+    state: str
+    created: str
+
+    def __post_init__(self) -> None:
+        _check_ids(self.plan_id, self.step_id)
+        if self.state not in STATES:
+            raise ValueError(f"run record state {self.state!r} is not one of {STATES}")
+
+
+class RunRecords:
+    """Run records under ``runs_dir`` (created on the first save)."""
+
+    def __init__(self, runs_dir: Path):
+        self.runs_dir = Path(runs_dir)
+
+    def _path(self, plan_id: str, step_id: str) -> Path:
+        _check_ids(plan_id, step_id)
+        return self.runs_dir / f"{plan_id}-{step_id}.json"
+
+    def load(self, plan_id: str, step_id: str) -> Optional[RunRecord]:
+        """The record of a step, or None when there is none. ValueError when the file
+        exists but cannot be read (fail closed)."""
+        path = self._path(plan_id, step_id)
+        if not path.exists():
+            return None
+        try:
+            d = json.loads(path.read_text(encoding="utf-8"))
+            rec = RunRecord(**{k: d[k] for k in RunRecord.__dataclass_fields__})
+        except (OSError, ValueError, KeyError, TypeError) as e:
+            raise ValueError(f"run record {path.name} cannot be read ({type(e).__name__}); "
+                             "look at run_list before doing anything, then make a new plan") from None
+        if (rec.plan_id, rec.step_id) != (plan_id, step_id):
+            raise ValueError(f"run record {path.name} is for {rec.plan_id}-{rec.step_id}")
+        return rec
+
+    def save(self, rec: RunRecord) -> None:
+        """Write the record atomically (temp file + replace), overwriting an earlier one."""
+        path = self._path(rec.plan_id, rec.step_id)
+        self.runs_dir.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(asdict(rec), indent=2), encoding="utf-8")
+        os.replace(tmp, path)

@@ -34,7 +34,10 @@ the user to type the plan (or batch) id and the number of clients it changes
 set, ``Settings.notices`` says so. An empty batch setting (or an empty
 PHR_INITIATE_RELEASE) means its default (the plugin's userConfig may pass an empty string).
 PHR_INITIATE_RELEASE names the Client-Initiate release definition; the plugin only runs it,
-never writes it (``core.runguard``).
+never writes it (``core.runguard``). It may not name a client's or a template's definition
+(``initiate_release_problem``): a value like ``PHR-RIL`` (or ``ril`` naming a template) would
+let a ``run_initiate`` step start that client's release, so Settings refuses it (ConfigError)
+and ``core.runguard.guard_run`` refuses it again at apply.
 """
 from __future__ import annotations
 
@@ -88,6 +91,11 @@ class Settings:
     mcp_batch_max: int = DEFAULT_MCP_BATCH_MAX
     initiate_release: str = DEFAULT_INITIATE_RELEASE
     notices: Tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        problem = initiate_release_problem(self)
+        if problem:
+            raise ConfigError(problem)
 
     @classmethod
     def from_env(cls, env: Optional[Mapping[str, str]] = None) -> "Settings":
@@ -157,6 +165,29 @@ class Settings:
         if value is None:
             raise ConfigError(f"Environment variable {PAT_ENV} is not set (Azure DevOps PAT).")
         return value
+
+
+def initiate_release_problem(settings: "Settings") -> Optional[str]:
+    """Why ``settings.initiate_release`` may not be used, or None when it may. Refused: a
+    client name in the ``PHR-<CODE>`` form (any case: a client's own release definition) and
+    either template (compared in canonical form, so ``abc`` names ``PHR-ABC`` too). A bare
+    name such as ``Client-Initiate`` is accepted, although ``client_name`` would also read it
+    as a code: only the ``PHR-`` form names a client's definition."""
+    value = settings.initiate_release
+    if not isinstance(value, str) or not value.strip():
+        return "PHR_INITIATE_RELEASE is empty: give the Client-Initiate release definition's name"
+    raw = value.strip()
+    names_client = False
+    if raw.upper().startswith("PHR-"):
+        try:
+            client_name(raw)
+            names_client = True
+        except ValueError:
+            pass
+    if names_client or settings.is_template(raw):
+        return (f"PHR_INITIATE_RELEASE {raw!r} names a client's or a template's release definition, "
+                "not Client-Initiate: set it to the Client-Initiate release definition's name")
+    return None
 
 
 def parse_org(value: str) -> str:

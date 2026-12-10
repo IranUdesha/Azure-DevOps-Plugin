@@ -794,3 +794,77 @@ def test_records_refuse_bad_ids_and_corrupt_files(tmp_path):
     (tmp_path / "runs" / "20261209-120000-abcdef-1.json").write_text("{not json", encoding="utf-8")
     with pytest.raises(ValueError):
         store.load("20261209-120000-abcdef", "1")
+
+
+# ------------------------------------------------ final review: findings 5, 6, 7, 10
+def _unknown_record(settings, plan):
+    records.RunRecords(settings.home / "runs").create(records.RunRecord(
+        plan_id=plan.id, step_id="1", kind=plan.steps[0].kind,
+        definition_id=int(plan.steps[0].params["definition_id"]), run_id=None, state="unknown",
+        created="2026-12-10T00:00:00Z"))
+
+
+def test_outcome_unknown_names_where_to_look_for_ci(settings, initiate):
+    ado = FakeAdo()
+    ado.add_build(100)
+    plan, _ = plans.plan_run_ci(ado, settings, "PHR-ABC")
+    _unknown_record(settings, plan)
+    [r] = _apply(plan, settings, ado)
+    assert r["status"] == "failed" and plans.OUTCOME_UNKNOWN in r["detail"]
+    assert 'run_list(client="PHR-ABC", kind="ci")' in r["detail"]
+
+
+def test_outcome_unknown_names_where_to_look_for_release(settings):
+    ado = FakeAdo()
+    ado.add_build(100)
+    plan, _ = plans.plan_run_release(ado, settings, "PHR-ABC")
+    _unknown_record(settings, plan)
+    [r] = _apply(plan, settings, ado)
+    assert r["status"] == "failed" and plans.OUTCOME_UNKNOWN in r["detail"]
+    assert 'run_list(client="PHR-ABC", kind="release")' in r["detail"]
+    st = plan.steps[0]
+    st.kind = "run_redeploy"
+    assert plans.where_to_look(st) == 'run_list(client="PHR-ABC", kind="release")'
+    st.kind = "run_initiate"
+    st.params["definition_name"] = "Client-Initiate"
+    assert plans.where_to_look(st) == 'run_list(definition="Client-Initiate", kind="release")'
+
+
+def test_unreadable_run_record_uses_poll_first_wording(settings, initiate):
+    ado = FakeAdo()
+    ado.add_build(100)
+    plan, _ = plans.plan_run_ci(ado, settings, "PHR-ABC")
+    d = settings.home / "runs"
+    d.mkdir(parents=True)
+    (d / f"{plan.id}-1.json").write_text("{not json", encoding="utf-8")
+    [r] = _apply(plan, settings, ado)
+    assert r["status"] == "failed"
+    assert "then make a new plan" not in r["detail"]
+    assert "poll it with run_status; make a new plan only if no run started" in r["detail"]
+    assert 'run_list(client="PHR-ABC", kind="ci")' in r["detail"]
+    assert _posts(ado) == []
+    with pytest.raises(ValueError) as ei:
+        _record(settings, plan)
+    assert "make a new plan only if no run started" in str(ei.value)
+
+
+def test_apply_release_refuses_hand_edited_ci_definition(settings):
+    """A plan edited to release another client's build (build 200 of PHR-RIL's CI)."""
+    ado = FakeAdo()
+    ado.add_build(100)
+    ado.add_build(200, definition_id=12)
+    plan, _ = plans.plan_run_release(ado, settings, "PHR-ABC")
+    _edit_step_params(settings, plan, build_id=200, ci_definition_id=12)
+    [r] = combined.apply_plan_id(ado, settings, plan.id)
+    assert r["status"] == "failed" and "CI definition" in r["detail"] and "nothing was started" in r["detail"]
+    assert ado.writes() == []
+
+
+def test_plan_ci_on_other_branch_says_no_release_may_follow(settings, initiate):
+    ado = FakeAdo()
+    ado.add_build(100)
+    _, res = plans.plan_run_ci(ado, settings, "PHR-ABC", branch="feature/x")
+    assert plans.NON_MAIN_CI in res["text"]
+    assert "branches other than main may not trigger a release" in plans.NON_MAIN_CI
+    _, res = plans.plan_run_ci(ado, settings, "PHR-ABC")
+    assert plans.NON_MAIN_CI not in res["text"]

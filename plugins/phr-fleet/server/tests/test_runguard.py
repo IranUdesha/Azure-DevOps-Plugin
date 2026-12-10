@@ -134,3 +134,44 @@ class _FakeModule:
 def test_registry_refuses_unknown_kind_prefix():
     with pytest.raises(ValueError, match="make_x"):
         combined.build_registry(make(), modules=[_FakeModule()])
+
+
+# ------------------------------------------------- final review: findings 1 and 12
+@pytest.mark.parametrize("bad", ["PHR-RIL", "phr-ril", " PHR-ABC ", "PHR-ABC", "ABC", "abc", "PHR-XYZ"])
+def test_settings_refuse_initiate_release_naming_a_client_or_template(bad):
+    from phr_fleet.core.settings import ConfigError
+    with pytest.raises(ConfigError, match="PHR_INITIATE_RELEASE"):
+        make(initiate_release=bad, repo_template="PHR-XYZ")
+
+
+def test_settings_from_env_refuse_initiate_release_naming_a_client():
+    from phr_fleet.core.settings import ConfigError
+    env = {"ADO_ORG": "o", "ADO_PROJECT": "p", "PHR_RELEASE_TEMPLATE": "PHR-ABC",
+           "PHR_REPO_TEMPLATE": "PHR-ABC", "PHR_INITIATE_RELEASE": "PHR-RIL"}
+    with pytest.raises(ConfigError, match="PHR_INITIATE_RELEASE"):
+        Settings.from_env(env)
+
+
+@pytest.mark.parametrize("ok", ["Client-Initiate", "CI-2", "Client Initiate (QA)"])
+def test_settings_accept_ordinary_initiate_release(ok):
+    assert make(initiate_release=ok).initiate_release == ok
+
+
+@pytest.mark.parametrize("bad", ["PHR-RIL", "PHR-ABC", "abc"])
+def test_guard_run_refuses_initiate_release_naming_a_client(bad):
+    """Probe: initiate_release='PHR-RIL' let a run_initiate step for PHR-ABC name PHR-RIL."""
+    s = make()
+    s.initiate_release = bad                 # changed after construction: guard_run re-checks
+    with pytest.raises(PermissionError, match="PHR_INITIATE_RELEASE"):
+        guard_run(run_step("run_initiate", definition_name=bad), s)
+
+
+def test_check_run_target_requires_both_templates():
+    s = make(repo_template="PHR-XYZ")
+    for target in ("PHR-ABC", "PHR-XYZ"):
+        with pytest.raises(PermissionError) as ei:
+            check_run_target(s, target)
+        assert TEST_PHASE_MESSAGE in str(ei.value)
+    with pytest.raises(PermissionError, match=TEST_PHASE_MESSAGE):
+        guard_run(run_step("run_ci"), s)
+    check_run_target(make(repo_template="abc"), "PHR-ABC")     # same client, any form

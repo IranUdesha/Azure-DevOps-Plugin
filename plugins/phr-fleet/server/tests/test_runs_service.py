@@ -343,3 +343,14 @@ def test_people_are_shown_by_display_name_only(monkeypatch):
                                  "createdBy": {"uniqueName": "someone@example.com"}}])
     out = service.run_list(None, _settings(), client="abc", kind="release")
     assert out["runs"][0]["created_by"] is None and "someone@example.com" not in json.dumps(out)
+
+
+# ------------------------------------------------------- final review: finding 10
+def test_run_status_no_release_on_other_branch_says_why(monkeypatch):
+    finish = NOW - timedelta(minutes=10, seconds=1)
+    Fake(monkeypatch, build=_build(finishTime=finish.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                   sourceBranch="refs/heads/feature/x"))
+    out = service.run_status(None, _settings(), build_id=4001, now=NOW)
+    assert out["state"] == "failed"
+    assert out["detail"].startswith("no release was created: check the CD trigger")
+    assert "builds on branches other than main may not trigger a release" in out["detail"]

@@ -248,3 +248,53 @@ def test_cli_apply_refuses_a_run_plan_for_another_client(env, monkeypatch, capsy
     assert cli.main(["apply", plan.id]) == 1
     assert "only the template's pipelines may run" in capsys.readouterr().err
     assert ado.writes() == [] and len(ado.builds) == 1
+
+
+# ------------------------------------------------------- final review: findings 8 and 9
+def _audit_lines():
+    lines = []
+    for f in Settings.from_env().audit_dir.glob("audit-*.jsonl"):
+        lines += [json.loads(x) for x in f.read_text(encoding="utf-8").splitlines() if x.strip()]
+    return lines
+
+
+def test_apply_shows_tag_failure_detail_and_audits_run_id(env):
+    from phr_fleet.core.ado import AdoError
+    ado, srv = env
+    pid = _data(_call(srv, "run_plan_ci", {"client": "abc"}))["plan_id"]
+    ado.tag_raises = AdoError(500, "tag service down", "builds")
+    res = _data(_call(srv, "apply", {"plan_id": pid, "confirm": f"{pid} 1"}))
+    step = res["steps"][0]
+    assert step["status"] == "changed" and isinstance(step["run_id"], int)
+    assert "was not added" in step["detail"] and "tag" in step["detail"]
+    [line] = [ln for ln in _audit_lines() if ln.get("plan_id") == pid]
+    assert line["run_id"] == step["run_id"] and line["status"] == "changed" and line["kind"] == "run_ci"
+    assert "detail" not in line and "web_url" not in line            # ids and statuses only
+
+
+def test_audit_has_no_run_id_for_other_kinds(tmp_path):
+    from phr_fleet.core.plans import execute
+
+    class Ens:
+        def check(self, step, ado):
+            return False
+
+        def apply(self, step, ado):
+            return {"run_id": 5, "id": 1}
+    plan = new_plan("t", [Step("1", "ensure_thing", "PHR-RIL", "s", "perm", {})])
+    execute(plan, {"ensure_thing": Ens()}, None, apply=True, audit_dir=tmp_path)
+    [f] = list(tmp_path.glob("audit-*.jsonl"))
+    assert "run_id" not in json.loads(f.read_text(encoding="utf-8").splitlines()[0])
+
+
+def test_cli_apply_prints_run_id_link_and_detail(env, monkeypatch, capsys):
+    from phr_fleet.core.ado import AdoError
+    ado, srv = env
+    pid = _data(_call(srv, "run_plan_ci", {"client": "abc"}))["plan_id"]
+    ado.tag_raises = AdoError(500, "tag service down", "builds")
+    monkeypatch.setattr("builtins.input", lambda prompt="": f"{pid} 1")
+    assert cli.main(["apply", pid]) == 0
+    out = capsys.readouterr().out
+    run_id = max(ado.builds)
+    assert f"run id: {run_id}" in out and f"https://web/build/{run_id}" in out
+    assert "note:" in out and "was not added" in out

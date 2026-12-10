@@ -18,6 +18,7 @@ WAIT_FOR_RELEASE_MINUTES = 10
 MAX_TOP = 100
 MAX_RELEASES_SEARCHED = 50
 NO_RELEASE = "no release was created: check the CD trigger"
+NON_MAIN_NOTE = "builds on branches other than main may not trigger a release"
 LOG_WARNING = ("log_tail shows raw task log lines: release logs are known to print credentials. Lines are "
                "masked on a best-effort basis (known patterns and secret variable values), so some may "
                "still leak. Treat the output as sensitive and do not paste it elsewhere.")
@@ -273,6 +274,13 @@ def _automatic_release(ado: Any, definition_id: int, build_id: int) -> Optional[
     return None
 
 
+def _branch_note(build: Dict[str, Any]) -> str:
+    """``"; builds on branches other than main ..."`` for a build not on main, else ``""``."""
+    branch = str(build.get("sourceBranch") or "")
+    return "" if branch in ("refs/heads/main", "main") else f"; {NON_MAIN_NOTE} (this build is on " \
+        f"{branch[len('refs/heads/'):] if branch.startswith('refs/heads/') else branch or 'an unknown branch'})"
+
+
 def _build_status(ado: Any, build_id: int, now: Optional[datetime]) -> Dict[str, Any]:
     build = rest.get_build(ado, build_id) or {}
     status = str(build.get("status") or "").lower()
@@ -309,9 +317,9 @@ def _build_status(ado: Any, build_id: int, now: Optional[datetime]) -> Dict[str,
                 or _parse_time(build.get("queueTime")))
     if finished is None:
         return {"state": "failed", "detail": f"{NO_RELEASE} (finish time unknown, so the wait for "
-                                             "a release cannot be timed)"}
+                                             f"a release cannot be timed){_branch_note(build)}"}
     if now - finished >= timedelta(minutes=WAIT_FOR_RELEASE_MINUTES):
-        return {"state": "failed", "detail": NO_RELEASE}
+        return {"state": "failed", "detail": NO_RELEASE + _branch_note(build)}
     return {"state": "waiting_for_release",
             "detail": f"the build succeeded; waiting for its release (up to {WAIT_FOR_RELEASE_MINUTES} minutes "
                       "after the build finished)"}

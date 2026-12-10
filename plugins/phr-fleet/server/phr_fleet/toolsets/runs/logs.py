@@ -10,6 +10,7 @@ release logs are known to print credentials. Nothing here is written to disk.
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
 from typing import Any, Dict, Iterable, List, Optional, Set
 
 from ...core.redact import MASK, SECRET_VALUE_RE, is_secret_name, scrub
@@ -36,8 +37,9 @@ _CONN_RE = re.compile(r"(?P<pre>\b(?:password|pwd)\s*=\s*)(?P<val>[^;]*)", re.I)
 # value's end is found in _mask_kv_pairs (closing quote, else ";" or end of line).
 # The lookbehind stops a key from starting inside a word (else time is quadratic in the
 # line length); ``-*`` takes ``-Password:``/``--token=``; a key may start with a digit
-# (``2fa_token``); ``\]?`` takes the bracket form ``variables['dbpw'] => value``.
-_KEY_RE = re.compile(r"(?P<q>[\"']?)(?<![\w.\-])-*(?P<key>[A-Za-z0-9_][\w.\-]*)(?P=q)\]?"
+# (``2fa_token``); ``[\])]?`` takes the bracket form ``variables['dbpw'] => value`` and the
+# macro form ``$(dbpw) => value``.
+_KEY_RE = re.compile(r"(?P<q>[\"']?)(?<![\w.\-])-*(?P<key>[A-Za-z0-9_][\w.\-]*)(?P=q)[\])]?"
                      r"(?P<sep>\s*(?:=>|[:=])\s*)")
 # A quoted value, honouring backslash-escaped quotes.
 _QUOTED_RE = {"\"": re.compile(r'"((?:[^"\\]|\\.)*)"', re.S),
@@ -48,8 +50,19 @@ _ADD_KEY_RE = re.compile(r"(?P<pre>\bkey\s*=\s*(?P<q>[\"'])(?P<name>[^\"']*)(?P=
 _VALUE_ATTR_RE = re.compile(r"\s+value\s*=")
 _KEY_TAIL_RE = re.compile(r"(pw|pwd|password|passwd|secret|token)$", re.I)   # variables.dbpw
 # <Password>value</Password>, <DbPwd attr="1">value, <Pwd><![CDATA[value]]> (element name
-# is a secret name). Only the opening tag is matched; _mask_xml finds the value's end.
+# is a secret name). Only the opening tag is matched; _mask_xml masks the whole content up
+# to the element's closing tag (found among the closing tags listed once per line, so the
+# line is read in linear time), or to the end of the line when there is none.
 _XML_TAG_RE = re.compile(r"<(?P<tag>[A-Za-z_][\w.\-:]*)(?:\s[^<>]*)?>")
+_XML_CLOSE_RE = re.compile(r"</(?P<tag>[A-Za-z_][\w.\-:]*)\s*>")
+# PowerShell parameters with a space before the value: -DbPassword "a b" / -ApiToken x.
+# The lookbehind stops a parameter from starting inside a word (linear time).
+_PS_PARAM_RE = re.compile(r"(?<![\w.\-])--?(?P<key>[A-Za-z_]\w*)[ \t]+")
+_BARE_RE = re.compile(r"\S+")
+_TOKEN_RE = re.compile(r"\s*")
+# ConvertTo-SecureString "value" -AsPlainText (or -String value): the string argument.
+_SECURESTRING_RE = re.compile(r"\bConvertTo-SecureString\b", re.I)
+_COMMAND_END = "|;)}"
 _CDATA_OPEN, _CDATA_CLOSE = "<![CDATA[", "]]>"
 # Splits a core.redact.SECRET_VALUE_RE match into the keyword part (kept) and the value.
 _SV_SPLIT_RE = re.compile(r"(?P<pre>.*?(?:password|pwd|secret|token|apikey|api_key|-p|--pass)"
@@ -68,7 +81,7 @@ def _url_cred_start(text: str, start: int, end: int) -> int:
     c = start
     while True:
         u = _URL_USER_RE.match(text, c, end).end()
-        if u > c and u < end - 1 and text[u] == ":":   # user, ":", non-empty secret
+        if u >= c and u < end - 1 and text[u] == ":":  # user (may be empty), ":", non-empty secret
             return c
         j = text.find("://", c, end)
         if j == -1:
@@ -146,9 +159,26 @@ def _mask_add_key(m: "re.Match[str]") -> str:
     return m.group("pre") + MASK + m.group("q2")
 
 
+def _closing_tags(text: str) -> Dict[str, List[int]]:
+    """Start of every closing tag ``</name>`` in ``text``, by name (one pass)."""
+    out: Dict[str, List[int]] = {}
+    for m in _XML_CLOSE_RE.finditer(text):
+        out.setdefault(m.group("tag"), []).append(m.start())
+    return out
+
+
+def _blank(value: str) -> bool:
+    return not value.strip() or value.strip() == MASK
+
+
 def _mask_xml(text: str) -> str:
+    """The content of an element named like a secret, up to its closing tag, masked
+    (``<Password><masked></Password>``); one CDATA section that is the whole content keeps
+    its wrapper (``<Pwd><![CDATA[<masked>]]></Pwd>``). With no closing tag, the rest of the
+    line is masked."""
     out: List[str] = []
     pos = 0
+    closes: Optional[Dict[str, List[int]]] = None
     while True:
         m = _XML_TAG_RE.search(text, pos)
         if m is None:
@@ -157,20 +187,88 @@ def _mask_xml(text: str) -> str:
             out.append(text[pos:m.end()])
             pos = m.end()
             continue
+        if closes is None:
+            closes = _closing_tags(text)
         vs = m.end()
-        if text.startswith(_CDATA_OPEN, vs):          # mask the CDATA content, to "]]>"
-            vs += len(_CDATA_OPEN)
-            close = text.find(_CDATA_CLOSE, vs)
-            ve = len(text) if close == -1 else close
-        else:                                          # text up to the next tag
-            lt = text.find("<", vs)
-            ve = len(text) if lt == -1 else lt
+        starts = closes.get(m.group("tag")) or []
+        i = bisect_left(starts, vs)
+        ve = starts[i] if i < len(starts) else len(text)
         value = text[vs:ve]
-        if not value.strip() or value.strip() == MASK:
+        inner = value[len(_CDATA_OPEN):-len(_CDATA_CLOSE)] if (
+            len(value) >= len(_CDATA_OPEN) + len(_CDATA_CLOSE) and value.startswith(_CDATA_OPEN)
+            and value.endswith(_CDATA_CLOSE)) else None
+        if inner is not None and _CDATA_CLOSE not in inner:
+            out.append(text[pos:vs] + (value if _blank(inner) else _CDATA_OPEN + MASK + _CDATA_CLOSE))
+        elif _blank(value):
             out.append(text[pos:ve])
         else:
             out.append(text[pos:vs] + MASK)
         pos = ve
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _mask_value_at(text: str, v: int) -> tuple:
+    """(kept text with the value at ``v`` masked, end of what was read). A quoted value is
+    masked inside its quotes (no closing quote: the rest of the line); a bare value up to
+    the next whitespace. A value that is blank or already masked is kept."""
+    if text[v] in _QUOTED_RE:
+        q = _QUOTED_RE[text[v]].match(text, v)
+        vs, ve = (q.start(1), q.end(1)) if q is not None else (v + 1, len(text))
+    else:
+        vs, ve = v, _BARE_RE.match(text, v).end()
+    if _blank(text[vs:ve]):
+        return text[v:ve], ve
+    return text[v:vs] + MASK, ve
+
+
+def _mask_ps_params(text: str) -> str:
+    """``-DbPassword "a b"`` / ``-ApiToken x``: the value after a parameter named like a
+    secret, separated by spaces, masked. A next parameter (``-Server``) is not a value."""
+    out: List[str] = []
+    pos = 0
+    while True:
+        m = _PS_PARAM_RE.search(text, pos)
+        if m is None:
+            break
+        v = m.end()
+        if v >= len(text) or text[v] == "-" or not _secret_key(m.group("key")):
+            out.append(text[pos:v])
+            pos = v
+            continue
+        masked, ve = _mask_value_at(text, v)
+        out.append(text[pos:v] + masked)
+        pos = ve
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _mask_securestring(text: str) -> str:
+    """``ConvertTo-SecureString "value" -AsPlainText``: the string argument (the first
+    argument that is not a parameter, or the one after ``-String``) masked."""
+    out: List[str] = []
+    pos = 0
+    while True:
+        m = _SECURESTRING_RE.search(text, pos)
+        if m is None:
+            break
+        out.append(text[pos:m.end()])
+        pos = m.end()
+        while True:                                   # read tokens up to the value
+            v = _TOKEN_RE.match(text, pos).end()
+            if v >= len(text) or text[v] in _COMMAND_END:
+                out.append(text[pos:v])
+                pos = v
+                break
+            if text[v] == "-":                        # a parameter (-AsPlainText, -String)
+                e = _BARE_RE.match(text, v).end()
+                out.append(text[pos:e])
+                pos = e
+                continue
+            masked, ve = _mask_value_at(text, v)
+            out.append(text[pos:v] + masked)
+            pos = ve
+            break
     out.append(text[pos:])
     return "".join(out)
 
@@ -201,6 +299,8 @@ def _scrub_line(line: Any, values: List[str]) -> str:
     text = _CONN_RE.sub(_mask_conn, text)
     text = _ADD_KEY_RE.sub(_mask_add_key, text)
     text = _mask_xml(text)
+    text = _mask_securestring(text)
+    text = _mask_ps_params(text)
     text = _mask_kv_pairs(text)
     text = SECRET_VALUE_RE.sub(_mask_secret_value, text)
     return _cap(text)
@@ -221,7 +321,8 @@ def scrub_lines(lines: List[str], secret_values: Set[str]) -> List[str]:
     Masks: the PAT (``core.redact.scrub``); every value in ``secret_values`` (4+ chars);
     ``key=value`` / ``key: value`` / ``key => value`` (key optionally quoted, as in JSON)
     where ``key`` is a secret name, to the closing quote or else to ``;`` / end of line;
-    XML elements named like a secret (``<Password>...``); connection-string
+    XML elements named like a secret, to the closing tag (``<Password>...``); PowerShell
+    ``-DbPassword "value"`` (space-separated) and ``ConvertTo-SecureString "value"``; connection-string
     ``Password=...;`` / ``Pwd=...;``; URL credentials and Bearer/Basic tokens; anything
     matching ``core.redact.SECRET_VALUE_RE`` (as ``looks_secret_value`` does).
     """

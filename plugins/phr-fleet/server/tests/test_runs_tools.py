@@ -29,7 +29,9 @@ ARGS = {
     "run_plan_release": {"client": "abc"},
     "run_plan_redeploy": {"client": "abc", "release_id": 7, "stage": "Customizations"},
     "run_plan_initiate": {"client": "abc", "db_server_name": "sql-qa", "db_name": "phr_abc_qa",
-                          "site_name": "abc", "email": "a@b.lk"},
+                          "site_name": "abc", "email": "a@b.lk", "default_schema": "Peopleshr",
+                          "db_server_ip": "10.56.3.6", "dab_server_name": "az-qa-u02",
+                          "web_server_name": "az-qa-web02", "job_server_name": "az-qa-job02", "port": "10001"},
 }
 # tool -> (module holding the builder, builder name)
 BUILDERS = {
@@ -107,7 +109,8 @@ def test_plan_tools_registered_read_only():
     assert set(tools["run_plan_release"].input_schema["properties"]) == {"client", "build_id"}
     assert set(tools["run_plan_redeploy"].input_schema["properties"]) == {"client", "release_id", "stage"}
     assert set(tools["run_plan_initiate"].input_schema["properties"]) == {
-        "client", "db_server_name", "db_name", "site_name", "email"}
+        "client", "db_server_name", "db_name", "site_name", "email", "default_schema", "db_server_ip",
+        "dab_server_name", "web_server_name", "job_server_name", "port"}
     assert tools["run_plan_ci"].input_schema["properties"]["branch"]["default"] == "main"
 
 

@@ -3,7 +3,11 @@
 
 The Onboarding release (``Settings.initiate_release``) is a classic release with queue-time
 variables ``client_code``, ``db_server_name``, ``db_name``, ``site_name``, ``email``,
-``rotate_password``, ``update_location`` and ``run_dab``. Stage 1 **DB User** is
+``rotate_password``, ``update_location`` and ``run_dab``, and (0.13.0) the six values in
+``LOCATION_VARS``: ``default_schema`` (the client database user's default schema) and the
+client's location ``db_server_ip``, ``dab_server_name``, ``web_server_name``,
+``job_server_name`` and ``port``. Its first job publishes the location to App Configuration
+and refuses a required value left empty, so all six are required here too. Stage 1 **DB User** is
 idempotent; stage 2 **DAB** is NOT: it rotates the DAB user's password and
 overwrites ``DAB_info``, so re-running it on a live client breaks that client.
 
@@ -41,6 +45,15 @@ Validation (as the Onboarding release's Job 1; values are refused, never correct
 ``client_code`` is the canonical target's code in lower case, ``[a-z0-9-]+``;
 ``db_server_name`` only lower-case letters, digits, ``-`` and ``.``; ``db_name`` and
 ``site_name`` non-empty without leading or trailing spaces; ``email`` exactly one ``@``.
+The six ``LOCATION_VARS`` follow the Onboarding tool's own checks (PHR-Pipelines
+``client-config/phrvars/types.py``): the server names as ``db_server_name``; ``db_server_ip`` an
+IPv4 address written canonically; ``port`` 1-65535 without a leading zero; ``default_schema`` text
+sent as typed (1-1024 characters, no control characters, no leading or trailing spaces).
+
+Onboarding variables (``check_initiate_variables``): the Onboarding definition must have a
+release-level variable for each of ``LOCATION_VARS`` (name compared ignoring case, as Azure
+DevOps does) that is settable at release time (``allowOverride``); otherwise the value would be
+dropped without a word. Checked at plan time and again at apply.
 
 Prerequisites at plan time (5.3): the client's release definition ``PHR-<CODE>`` exists;
 every deployment group used by the Onboarding definition's deployment-group jobs has
@@ -59,6 +72,7 @@ running; the re-run rule evaluated again must give the planned ``run_dab``
 """
 from __future__ import annotations
 
+import ipaddress
 import re
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
@@ -75,16 +89,19 @@ from .plans import (_BASE, MAX_SUMMARY, RunEnsurer, _finish, _release_definition
                     release_by_marker)
 from .verdict import DAB_STAGES, PASSED, _job_statuses, _waiting, initiate_verdict
 
-__all__ = ["KINDS", "RUN_INITIATE", "REQUIRED_PARAMS", "HISTORY_CHANGED", "History", "history",
+__all__ = ["KINDS", "RUN_INITIATE", "REQUIRED_PARAMS", "LOCATION_VARS", "validate_location",
+           "check_initiate_variables", "HISTORY_CHANGED", "History", "history",
            "decide_run_dab", "check_not_running", "initiate_passed", "client_db_reference", "check_client_db", "validate", "plan_run_initiate",
            "InitiateEnsurer", "registry"]
 
 RUN_INITIATE = runguard.RUN_INITIATE
 KINDS: Tuple[str, ...] = (RUN_INITIATE,)
 PERMISSION = "Release (Read, write & execute)"
+LOCATION_VARS: Tuple[str, ...] = ("default_schema", "db_server_ip", "dab_server_name", "web_server_name",
+                                   "job_server_name", "port")
 REQUIRED_PARAMS: Dict[str, Tuple[str, ...]] = {
     RUN_INITIATE: (*_BASE, "definition_revision", "client_code", "db_server_name", "db_name", "site_name",
-                   "email", "run_dab"),
+                   "email", *LOCATION_VARS, "run_dab"),
 }
 HISTORY_CHANGED = "Onboarding release history changed: make a new plan"
 DB_USER = "db user"
@@ -95,6 +112,8 @@ CLIENT_DB_VARS: Tuple[str, ...] = ("db_server_name", "db_name")
 
 _CODE_RE = re.compile(r"[a-z0-9-]+")
 _SERVER_RE = re.compile(r"[a-z0-9.\-]+")
+_PORT_RE = re.compile(r"[1-9][0-9]{0,4}", re.ASCII)
+_TEXT_MAX = 1024
 _DEPLOYMENT_GROUP_PHASE = (4, "machinegroupbaseddeployment")
 
 
@@ -287,6 +306,54 @@ def validate(code: Any, db_server_name: Any, db_name: Any, site_name: Any, email
         raise ValueError(f"email {email!r} must contain exactly one '@'")
 
 
+def _server_name(key: str, value: Any) -> None:
+    if not isinstance(value, str) or _SERVER_RE.fullmatch(value) is None:
+        raise ValueError(f"{key} {value!r} must be only lower-case letters, digits, '-' and '.'")
+
+
+def validate_location(values: Mapping[str, Any]) -> None:
+    """Raise ValueError unless the six ``LOCATION_VARS`` pass the Onboarding tool's checks
+    (refused, never corrected). ``values`` must hold every one of them."""
+    schema = values["default_schema"]
+    if (not isinstance(schema, str) or not schema or len(schema) > _TEXT_MAX
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in schema) or schema != schema.strip()):
+        raise ValueError(f"default_schema {schema!r} must be 1-{_TEXT_MAX} characters, without control "
+                         "characters or leading or trailing spaces")
+    ip = values["db_server_ip"]
+    try:
+        ok = isinstance(ip, str) and str(ipaddress.IPv4Address(ip)) == ip
+    except ValueError:
+        ok = False
+    if not ok:
+        raise ValueError(f"db_server_ip {ip!r} must be an IPv4 address such as 10.0.0.1 (four numbers 0-255, "
+                         "no leading zeros, no spaces)")
+    for key in ("dab_server_name", "web_server_name", "job_server_name"):
+        _server_name(key, values[key])
+    port = values["port"]
+    if not isinstance(port, str) or _PORT_RE.fullmatch(port) is None or not 1 <= int(port) <= 65535:
+        raise ValueError(f"port {port!r} must be a number from 1 to 65535 (digits only, no leading zero, "
+                         "no spaces)")
+
+
+def _port_text(port: Any) -> Any:
+    """An integer port is taken as its digits; anything else is left for ``validate_location``."""
+    return str(port) if isinstance(port, int) and not isinstance(port, bool) else port
+
+
+def check_initiate_variables(defn: Mapping[str, Any], tail: str = "nothing was planned") -> None:
+    """The Onboarding definition has a release-level variable for each ``LOCATION_VARS`` value,
+    settable at release time; otherwise the value sent would be dropped."""
+    found = {str(k).lower(): v for k, v in (defn.get("variables") or {}).items()}
+    missing = [n for n in LOCATION_VARS if n not in found]
+    fixed = [n for n in LOCATION_VARS if n in found and not (found[n] or {}).get("allowOverride")]
+    if missing:
+        raise ValueError(f"{defn.get('name')} has no release variable {', '.join(missing)}: add it (settable "
+                         f"at release time) to the Onboarding release definition; {tail}")
+    if fixed:
+        raise ValueError(f"{defn.get('name')} variable {', '.join(fixed)} is not settable at release time: "
+                         f"tick 'Settable at release time' on it in the Onboarding release definition; {tail}")
+
+
 # ------------------------------------------------------------- prerequisites
 def _deployment_groups(defn: Mapping[str, Any], tail: str = "nothing was planned") -> List[Tuple[int, str]]:
     """``(deployment group id, "stage / job")`` of every deployment-group job."""
@@ -330,7 +397,9 @@ def _check_agents(ado: Any, defn: Mapping[str, Any], db_server_name: str,
 
 # ------------------------------------------------------------------ planning
 def plan_run_initiate(ado: Any, settings: Settings, client: str, db_server_name: str, db_name: str,
-                      site_name: str, email: str) -> Tuple[Plan, Dict[str, Any]]:
+                      site_name: str, email: str, *, default_schema: str, db_server_ip: str,
+                      dab_server_name: str, web_server_name: str, job_server_name: str,
+                      port: Any) -> Tuple[Plan, Dict[str, Any]]:
     """Plan an Onboarding release for ``client`` and save it. Reads only."""
     check_run_target(settings, client)
     problem = initiate_release_problem(settings)
@@ -339,6 +408,10 @@ def plan_run_initiate(ado: Any, settings: Settings, client: str, db_server_name:
     name = client_name(client)
     code = _client_code(name).lower()
     validate(code, db_server_name, db_name, site_name, email)
+    location = {"default_schema": default_schema, "db_server_ip": db_server_ip,
+                "dab_server_name": dab_server_name, "web_server_name": web_server_name,
+                "job_server_name": job_server_name, "port": _port_text(port)}
+    validate_location(location)
     own = rest.get_release_definition_by_name(ado, name)
     if not own or not own.get("id"):
         raise ValueError(f"{name}: there is no release definition named {name}; onboard the client "
@@ -346,6 +419,7 @@ def plan_run_initiate(ado: Any, settings: Settings, client: str, db_server_name:
     db_notes = check_client_db(ado, name, db_server_name, db_name)
     defn = _release_definition(ado, settings.initiate_release)
     revision = _revision(defn, "release definition")
+    check_initiate_variables(defn)
     _check_agents(ado, defn, db_server_name)
     h = history(ado, settings, code)
     check_not_running(h, "nothing was planned")
@@ -354,7 +428,7 @@ def plan_run_initiate(ado: Any, settings: Settings, client: str, db_server_name:
     params = {"target": name, "org": settings.org, "project": settings.project,
               "definition_name": settings.initiate_release, "definition_id": int(defn["id"]),
               "definition_revision": revision, "client_code": code, "db_server_name": db_server_name,
-              "db_name": db_name, "site_name": site_name, "email": email, "run_dab": run_dab}
+              "db_name": db_name, "site_name": site_name, "email": email, **location, "run_dab": run_dab}
     flag = "true" if run_dab else "false"
     summary = f"Create a {settings.initiate_release} release (definition {defn['id']}) for {name}: " \
               f"client_code={code}, run_dab={flag}"
@@ -362,7 +436,7 @@ def plan_run_initiate(ado: Any, settings: Settings, client: str, db_server_name:
         summary = "attention: DAB never succeeded before. " + summary
     step = Step("1", RUN_INITIATE, name, scrub(summary, cap=MAX_SUMMARY), PERMISSION, params)
     values = [("client_code", code), ("db_server_name", db_server_name), ("db_name", db_name),
-              ("site_name", site_name), ("email", email), ("run_dab", flag),
+              ("site_name", site_name), ("email", email), *location.items(), ("run_dab", flag),
               ("rotate_password", "false"), ("update_location", "false")]
     extra = "\n".join(
         ["Queue-time values:"] + [f"- {k}={v}" for k, v in values] +
@@ -394,9 +468,11 @@ class InitiateEnsurer(RunEnsurer):
             raise ValueError(f"plan step {step.id} has run_dab {p['run_dab']!r}: plan file was edited; "
                              "make a new plan")
         validate(p["client_code"], p["db_server_name"], p["db_name"], p["site_name"], p["email"])
+        validate_location(p)
         ref = rest.get_release_definition_by_name(ado, p["definition_name"])
         full = ado.get_json(f"{ado.rm}/definitions/{int(ref['id'])}") if ref and ref.get("id") else None
         self._check_definition(step, ref, (full or {}).get("revision"))
+        check_initiate_variables(full or {}, tail="nothing was started")
         _check_agents(ado, full or {}, p["db_server_name"], tail="nothing was started")
         check_client_db(ado, p["target"], p["db_server_name"], p["db_name"], tail="nothing was started")
         h = history(ado, self.settings, p["client_code"])
@@ -408,7 +484,7 @@ class InitiateEnsurer(RunEnsurer):
         flag = "true" if run_dab else "false"
         variables = {"client_code": p["client_code"], "db_server_name": p["db_server_name"],
                      "db_name": p["db_name"], "site_name": p["site_name"], "email": p["email"],
-                     "run_dab": flag, "rotate_password": "false", "update_location": "false"}
+                     **{k: p[k] for k in LOCATION_VARS}, "run_dab": flag, "rotate_password": "false", "update_location": "false"}
         description = (f"{marker(p['plan_id'], step.id)}: Onboarding for {p['client_code']} by phr-fleet "
                        f"(run_dab={flag})")
 

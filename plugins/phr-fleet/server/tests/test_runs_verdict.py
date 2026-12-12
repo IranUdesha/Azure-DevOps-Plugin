@@ -59,6 +59,24 @@ def test_numeric_condition_types_from_definition_export():
     assert release_verdict(release, BOTH).state == "passed"
 
 
+@pytest.mark.parametrize("secondary", [
+    {"alias": "_PHR-Pipelines", "type": "Build", "isPrimary": False},
+    {"alias": "_PHR-Pipelines", "type": "Build"},          # the definition leaves isPrimary out
+    {"alias": "_PHR-Pipelines", "type": "Build", "isPrimary": None},
+])
+def test_secondary_artifact_without_conditions_is_understood(secondary):
+    """PHR-ABC has a second (non-primary) artifact, _PHR-Pipelines, that no stage
+    condition names: the verdict is read from the primary artifact as before."""
+    release = _release()
+    release["artifacts"].append(secondary)
+    stages = _by_name(expected_stages(release, {"dab"}))
+    assert {n for n, s in stages.items() if s.expected} == DAB_STAGES
+    assert release_verdict(release, BOTH).state == "passed"
+    _env(release, "Deploy Scripts")["status"] = "rejected"
+    assert release_verdict(release, BOTH).state == "failed"
+    assert release_verdict(release, {"dab"}).state == "passed"
+
+
 def test_successor_of_unexpected_stage_is_unexpected():
     release = _release()
     # Deploy Web App runs after Deploy DAB, which runs after Deploy DB (tag dab).
@@ -272,9 +290,15 @@ def _secondary_artifact_alias(release):
     return "Deploy Scripts", "_PHR-Pipelines"
 
 
-def _two_release_artifacts(release):
-    release["artifacts"].append({"alias": "_PHR-Pipelines", "type": "Build", "isPrimary": False})
+def _two_primary_artifacts(release):
+    release["artifacts"].append({"alias": "_PHR-Pipelines", "type": "Build", "isPrimary": True})
     return "Deploy DB", "_PHR-ABC"
+
+
+def _condition_on_existing_secondary_artifact(release):
+    release["artifacts"].append({"alias": "_PHR-Pipelines", "type": "Build", "isPrimary": False})
+    _env(release, "Deploy Scripts")["conditions"][1]["name"] = "_PHR-Pipelines"
+    return "Deploy Scripts", "_PHR-Pipelines"
 
 
 def _no_primary_artifact(release):
@@ -291,7 +315,7 @@ def _artifact_only(release):
     _bad_condition_type, _bad_numeric_condition_type, _wildcard_tag, _exclude_tag,
     _two_artifact_sources, _unparsable_artifact_value, _tags_not_a_list, _other_event,
     _unknown_predecessor, _schedule, _artifact_only, _secondary_artifact_alias,
-    _two_release_artifacts, _no_primary_artifact])
+    _two_primary_artifacts, _condition_on_existing_secondary_artifact, _no_primary_artifact])
 def test_unknown_condition_fails_closed(mutate):
     release = _release()
     stage, condition = mutate(release)

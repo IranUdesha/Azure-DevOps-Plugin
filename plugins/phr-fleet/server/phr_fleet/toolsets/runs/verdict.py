@@ -8,8 +8,9 @@ tags and it has a release-start trigger, or every stage it waits on is expected.
 with no automatic trigger (manual only) are not expected. Stages that are not expected
 are listed for information and never counted (design 5.4).
 
-Triggers this module cannot read (an unknown condition type, a schedule, several artifact
-sources, wildcard or exclude tag filters, an unknown predecessor, a cycle) make the
+Triggers this module cannot read (an unknown condition type, a schedule, an artifact
+condition on any artifact but the one primary artifact, several primary artifacts,
+wildcard or exclude tag filters, an unknown predecessor, a cycle) make the
 verdict ``unknown``, naming the stage and the condition; never ``passed`` (design 5.8).
 
 Template v2's loader stage (ADR-0009) changes how stages are selected; it replaces
@@ -77,12 +78,15 @@ def _condition_type(cond: Dict[str, Any]) -> Optional[str]:
 
 
 def _primary_alias(release: Dict[str, Any]) -> Tuple[Optional[str], str]:
-    """The alias of the release's one primary artifact, or (None, why it cannot be used)."""
-    artifacts = list(release.get("artifacts") or [])
-    if len(artifacts) > 1:
-        return None, f"the release has {len(artifacts)} artifacts, which is not understood"
-    primary = [a for a in artifacts if a.get("isPrimary") is True and a.get("alias")]
-    if not primary:
+    """The alias of the release's one primary artifact, or (None, why it cannot be used).
+
+    Other (non-primary) artifacts are allowed: PHR-ABC also carries ``_PHR-Pipelines``.
+    A stage condition on one of them is still not understood (``_read_triggers``)."""
+    artifacts = [a for a in release.get("artifacts") or [] if isinstance(a, dict)]
+    primary = [a for a in artifacts if a.get("isPrimary") is True]
+    if len(primary) > 1:
+        return None, f"the release has {len(primary)} primary artifacts, which is not understood"
+    if not primary or not primary[0].get("alias"):
         return None, "the release has no primary artifact"
     return str(primary[0]["alias"]), ""
 

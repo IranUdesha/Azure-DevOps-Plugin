@@ -122,12 +122,12 @@ def _sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def make_batch(settings, specs, *, entry_client=None):
+def make_batch(settings, specs, *, entry_client=None, kind=KIND):
     """``specs``: [(client, [step params, ...])]; saves each plan and the batch record."""
     store = PlanStore(settings.plans_dir)
     entries = []
     for client, step_params in specs:
-        steps = [Step(str(i), KIND, client, f"set {p['setting']} on {client}", "perm",
+        steps = [Step(str(i), kind, client, f"set {p['setting']} on {client}", "perm",
                       {"target": client, **p}) for i, p in enumerate(step_params, 1)]
         plan = new_plan(f"Change client: {client}", steps)
         path = store.save(plan)
@@ -291,6 +291,14 @@ def test_preflight_refuses_another_target(settings, live, change, message):
     with pytest.raises(ValueError, match=message):
         bapply.apply_batch(settings, batch.id, confirm(batch), ado_factory=Factory())
     assert live.applied == [] and not (settings.batches_dir / f"{batch.id}.lock").exists()
+
+
+def test_preflight_refuses_run_steps(settings, live):
+    batch = make_batch(settings, [("PHR-AAA", [{"setting": "a", "want": "b", "org": "o", "project": "Proj",
+                                                "definition_name": "PHR-AAA"}])], kind="run_ci")
+    with pytest.raises(ValueError, match="run steps are not allowed here"):
+        bapply.apply_batch(settings, batch.id, confirm(batch), ado_factory=Factory())
+    assert live.applied == []
 
 
 def test_preflight_refuses_step_params_for_another_target(settings, live):

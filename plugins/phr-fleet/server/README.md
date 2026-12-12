@@ -17,12 +17,12 @@ Created by Iran Udesha, Senior DevOps Engineer.
 
 ## MCP server
 
-`phr-fleet-mcp` is a stdio MCP server that the plugin's `.mcp.json` starts with `uv`. It gives Claude Code 32 tools for the PRODUCTION Azure DevOps organization and project set in the plugin's options. Thirty-one are read-only or only save a plan (the one local file write is `batch_sheet_template`); `apply` is the one tool that writes. Clients may be named `RIL`, `ril` or `PHR-RIL`.
+`phr-fleet-mcp` is a stdio MCP server that the plugin's `.mcp.json` starts with `uv`. It gives Claude Code 40 tools for the PRODUCTION Azure DevOps organization and project set in the plugin's options. Thirty-nine are read-only or only save a plan (the one local file write is `batch_sheet_template`); `apply` is the one tool that writes. Clients may be named `RIL`, `ril` or `PHR-RIL`.
 
 | Tool | What it does |
 |---|---|
 | `whoami` | Shows the identity behind the PAT and probes which scopes and permissions work. |
-| `check_connection` | Checks the connection and PAT: OK or FAILED, with the missing PAT scope and a one-line fix per problem. |
+| `check_connection` | Checks the connection and PAT: OK or FAILED, with the missing PAT scope and a one-line fix per problem. Includes a read-only `runs` probe (one build and one release of the release template); a 403 names Build (Read) or Release (Read). |
 | `release_list` | Lists classic release pipelines, optionally filtered by name. |
 | `release_show` | Summarises a release pipeline (artifact, triggers, stages, approvals, variables), secrets masked. |
 | `release_diff` | Diffs a client's release pipeline against the release template (structure only, no values). |
@@ -30,7 +30,7 @@ Created by Iran Udesha, Senior DevOps Engineer.
 | `ci_show` | Shows a client's CI pipeline: triggers, variables (names only) and permissions. |
 | `policy_show` | Shows the branch policies on a client repo's branch (default `main`). |
 | `group_show` | Shows the client's security groups and members. |
-| `client_inspect` | Runs the repo, CI, policy, group, release and release-diff checks in one call. Reports facts, no pass/fail. |
+| `client_inspect` | Runs the repo, CI, policy, group, release and release-diff checks in one call, plus a `last_runs` line (latest CI build, latest release, Client-Initiate state; ids and states only). Reports facts, no pass/fail. |
 | `release_plan_create` | Plans a new client release pipeline from the release template. Secrets are passed as names only and are created empty. |
 | `release_plan_sync` | Plans pushing the release template structure to a list of clients (at most `PHR_BATCH_MAX`) and returns a **batch**. Keeps each client's CI definition, trigger branch and secret names. For every client use `batch_plan_sync_all`. |
 | `release_plan_update` | Plans a change to a client's own values: variables, secret names, approvals, branch, deployment group. |
@@ -51,8 +51,16 @@ Created by Iran Udesha, Senior DevOps Engineer.
 | `batch_plan_replace` | Re-plans one client of a batch into a NEW batch that supersedes it. |
 | `batch_plan_sync_all` | Plans a template sync for EVERY client, as batches of at most `PHR_BATCH_MAX`; `first_batch_size` makes a small canary batch first. |
 | `batch_plan_rollback` | Plans a batch that restores the release definitions a batch changed. |
+| `run_list` | Lists recent CI builds or releases of a client, or of a named definition such as Client-Initiate, newest first. Read-only. |
+| `run_show` | Shows one build (status, tags, commit, timeline summary, the releases it created) or one release (every stage, attempt, pending approvals, expected stages, verdict). Read-only. |
+| `run_status` | The short form for polling: state, verdict once finished, and for a build the id of the release it triggered. Read-only. |
+| `run_explain` | Why a build or release failed: failed stage, job and task, the messages Azure DevOps recorded, the first failure. `log_tail=True` adds the last 50 lines of each failed task's log, masked best-effort. Read-only. |
+| `run_plan_ci` | Plans queuing a client's CI (step `run_ci`). On `main` it creates a release and deploys to the client's servers. |
+| `run_plan_release` | Plans creating a release from a succeeded build (step `run_release`), for when the automatic release did not happen. |
+| `run_plan_redeploy` | Plans redeploying one stage of an existing release (step `run_redeploy`). |
+| `run_plan_initiate` | Plans a Client-Initiate release (step `run_initiate`): the client's database users and DAB database setup. Never rotates a password or updates a location. |
 | `plan_show` | Shows a saved plan: steps, summaries and masked parameters. |
-| `apply` | Applies a saved plan or batch. The only write tool. |
+| `apply` | Applies a saved plan or batch, including a run plan (it starts the run). The only write tool. |
 
 ### Plan and apply
 
@@ -188,6 +196,29 @@ The template for the repo, CI, groups, permissions and policies steps is `PHR_RE
 - Symlinks and submodules are refused.
 - The pushed tree is compared with the template's. A mismatch fails the step, unless the template has executable files, which only gives a warning.
 
+### Pipeline runs
+
+Design: `docs/superpowers/specs/2026-12-09-pipeline-runs-design.md`. Decisions: ADR-0025 (runs are plan steps) and ADR-0026 (test phase). The skill is `client-runs`; onboarding steps 9 and 10 are in `client-onboard`.
+
+**Read tools** (`run_list`, `run_show`, `run_status`, `run_explain`) change nothing and need only Build (Read) and Release (Read). **Plan tools** (`run_plan_ci`, `run_plan_release`, `run_plan_redeploy`, `run_plan_initiate`) read Azure DevOps and save a one-step plan; only `apply` starts the run, after you type `<plan id> 1` (a run plan changes one client). `apply` returns at once with the run id and link and does not wait: `run_status` is called again every 30 to 60 seconds until the run is final. Starting a run is a production deployment: a CI run on `main` creates a release, and the release deploys to the client's servers.
+
+| Step kind | Tool | What apply does |
+|---|---|---|
+| `run_ci` | `run_plan_ci` | Queues the client's CI definition on a branch (default `main`). Refused at plan time when the client has no succeeded `main` build and no passed Client-Initiate release. On a branch other than `main` the plan says that no release may follow (the CD trigger is expected on `main`). |
+| `run_release` | `run_plan_release` | Creates a release of the client's release definition from a succeeded build (default: the newest succeeded `main` build), sent as the primary build artifact (alias and build id). At apply, the build must be a build of the client's own CI definition, resolved again by name. |
+| `run_redeploy` | `run_plan_redeploy` | Redeploys one stage of an existing release. Allowed for a stage that is `succeeded`, `partiallySucceeded`, `rejected` or `canceled`; refused for one running or never deployed. A redeploy reuses the variables copied when the release was created. |
+| `run_initiate` | `run_plan_initiate` | Creates a Client-Initiate release (`PHR_INITIATE_RELEASE`) with `client_code`, `db_server_name`, `db_name`, `site_name`, `email`. `rotate_password` and `update_location` are always `false`. `run_dab` is `true` with no earlier release for the code, `false` after an earlier succeeded DAB Init, and `true` (flagged in the plan) after an earlier DAB Init that failed or never ran. The release uses the Client-Initiate definition's default artifacts (none are sent). The plan, and apply again, refuses when the deployment group has no agent tagged with `db_server_name`, while an earlier Client-Initiate release for the code still has DB User or DAB Init unfinished (running, queued, scheduled, not started or waiting for an approval; abandon a release in Azure DevOps that will never finish), and when any Client-Initiate release has no readable `client_code` (the error names the release). |
+
+**Test phase (ADR-0026).** `RUN_SCOPE = "template"` in `core/runguard.py` is a code constant, not a setting. While it holds, only the template's pipelines may run: the target must be both `PHR_RELEASE_TEMPLATE` and `PHR_REPO_TEMPLATE` (when they name different clients, nothing may run): its CI, its release and Client-Initiate for its code (`abc`). Every other client is refused with "run tools are in their test phase: only the template's pipelines may run", at plan time (nothing is saved) and again at apply (a hand-edited plan file). `run_plan_initiate` also takes `db_server_name` and `db_name` only if they equal the values the template already uses (its release definition's variables, or its latest Client-Initiate release), so a typo cannot create a login on a production database server. A later version lifts both, with a new ADR that supersedes ADR-0026 in part, after the live check below passes. Reading runs works for every client.
+
+**One run per apply.** A run record is written to `~/.phr-fleet/runs/<plan id>-<step id>.json` before the start call (exclusive create), and POSTs are never retried. A re-apply of a started step is `unchanged` and names the run id. If the start call fails in any way other than a 4xx answer (timeout, dropped connection, 5xx), the record stays "outcome unknown" and a re-apply refuses until the run is found (a build tag, or a release description, `phr-fleet-<plan id>-<step id>`; a redeploy: the stage's attempt number) or you make a new plan. The refusal names where to look: `run_list(client=..., kind="ci")` for `run_ci`, `run_list(client=..., kind="release")` for `run_release` and `run_redeploy`, `run_list(definition="<PHR_INITIATE_RELEASE>", kind="release")` for `run_initiate`; an unreadable run record says the same. If `run_list` shows the run, poll it with `run_status`; do not make a new plan. Make a new plan only when no run started. A 4xx answer, where nothing started, removes the record. Before it starts, apply checks the definition's id and revision, and, per kind, the build, the release and stage, or the Client-Initiate history, against the plan.
+
+**Verdicts.** A build's tags (`dab`, `customizations`) select the release stages that run: the run passes only when every selected stage `succeeded`. States: `passed`, `failed`, `running`, `waiting_for_approval`, `no_stages_selected` (the tags selected no stage: nothing was deployed) and `unknown` (a stage trigger the plugin cannot read: never treated as passed). Stages not selected are listed, never counted. Approvals are given by a person in Azure DevOps. For a build, `run_status` reports `waiting_for_release` for up to 10 minutes after it finishes; no release by then is `failed` ("no release was created: check the CD trigger"; for a build on a branch other than `main` the detail adds that such builds may not trigger a release). A client CI build with no release definition is `failed`; a build of a definition with no release definition and no client (not a client CI) is `succeeded` with "no release expected". A `partiallySucceeded` build still looks for its release. DAB Init counts as passed when Azure DevOps reports it succeeded, or when it succeeded with every job skipped and `run_dab` is `false`; one marked rejected or `partiallySucceeded` is failed.
+
+**Failure text.** `run_explain` returns the messages Azure DevOps recorded. `log_tail=True` adds the last 50 lines of each failed task's log, masked best-effort: release logs are known to print credentials, so do not paste them anywhere. Log text never goes into a plan, a run record or the audit log, which hold ids and statuses only (the audit line of a run step that started a run carries its `run_id`). `apply` (MCP and CLI) shows a run step's run id, link and any note, such as a build tag that could not be added.
+
+**Not done by the plugin:** approving or rejecting approvals, cancelling runs, deleting releases, batch runs, rotating passwords, moving databases, or editing any definition.
+
 ### Installation & first-time setup
 
 1. Install [uv](https://docs.astral.sh/uv/getting-started/installation/). Nothing else is needed.
@@ -226,7 +257,7 @@ Run `check_connection` first; it names the problem and the fix.
 
 ## What it is
 
-A CLI, `phr-fleet`, and the MCP server for the release-pipeline toolset (`toolsets/release/`) and the provisioning toolsets (`toolsets/{repos,security,pipelines,policies}/`), built on a shared `core/` (Azure DevOps client, settings, write guard, plan/apply engine, backups, diff). The CLI `apply` runs plans of every kind. The same CLI is what the `PHR-Onboarding` pipeline will run in a later phase.
+A CLI, `phr-fleet`, and the MCP server for the release-pipeline toolset (`toolsets/release/`), the provisioning toolsets (`toolsets/{repos,security,pipelines,policies}/`) and the pipeline-run toolset (`toolsets/runs/`), built on a shared `core/` (Azure DevOps client, settings, write guard, plan/apply engine, backups, diff). The CLI `apply` runs plans of every kind. The same CLI is what the `PHR-Onboarding` pipeline will run in a later phase.
 
 ## Requirements
 
@@ -251,7 +282,7 @@ If the repo is on OneDrive, or the uv cache is on another drive than the repo, u
 
 The Azure DevOps target has **no built-in defaults in the code** (ADR-0014). Where the values come from (ADR-0017):
 
-- **MCP server (Claude Code):** the plugin options. `.mcp.json` passes them to the server as environment variables: `ado_org_url` → `ADO_ORG`, `ado_project` → `ADO_PROJECT`, `phr_release_template` → `PHR_RELEASE_TEMPLATE`, `phr_repo_template` → `PHR_REPO_TEMPLATE`, `ado_pat` → `ADO_PAT`. The defaults are in `plugin.json` and shown in the enable dialog. Your own `ADO_*`, `PHR_RELEASE_TEMPLATE` and `PHR_REPO_TEMPLATE` environment variables are not read by the MCP server. The batch options `batch_max`, `apply_workers` and `mcp_batch_max` become `PHR_BATCH_MAX`, `PHR_APPLY_WORKERS` and `PHR_MCP_BATCH_MAX`. `PHR_FLEET_HOME` still comes from your environment.
+- **MCP server (Claude Code):** the plugin options. `.mcp.json` passes them to the server as environment variables: `ado_org_url` → `ADO_ORG`, `ado_project` → `ADO_PROJECT`, `phr_release_template` → `PHR_RELEASE_TEMPLATE`, `phr_repo_template` → `PHR_REPO_TEMPLATE`, `ado_pat` → `ADO_PAT`. The defaults are in `plugin.json` and shown in the enable dialog. Your own `ADO_*`, `PHR_RELEASE_TEMPLATE` and `PHR_REPO_TEMPLATE` environment variables are not read by the MCP server. The batch options `batch_max`, `apply_workers` and `mcp_batch_max` become `PHR_BATCH_MAX`, `PHR_APPLY_WORKERS` and `PHR_MCP_BATCH_MAX`; `phr_initiate_release` becomes `PHR_INITIATE_RELEASE`. `PHR_FLEET_HOME` still comes from your environment.
 - **CLI (and the `PHR-Onboarding` pipeline):** the environment variables below.
 
 A value that is empty, blank or an unexpanded `${...}` counts as unset. A missing value is reported by name: the CLI exits with code 2, and each MCP tool returns the error (the server itself still starts). `ADO_ORG` accepts a name (`PeoplesHR`) or URL (`https://dev.azure.com/PeoplesHR`, `https://PeoplesHR.visualstudio.com`).
@@ -267,6 +298,7 @@ A value that is empty, blank or an unexpanded `${...}` counts as unset. A missin
 | `PHR_BATCH_MAX` | no (default `100`) | | Most clients one batch may hold (ADR-0020). |
 | `PHR_APPLY_WORKERS` | no (default `4`, 1 to 8) | | Clients a batch applies at once. |
 | `PHR_MCP_BATCH_MAX` | no (default `20`) | | Most clients a batch run from the MCP server may hold. |
+| `PHR_INITIATE_RELEASE` | no (default `Client-Initiate`) | `Client-Initiate` | Name of the Client-Initiate release definition. Only run, never written (ADR-0025). A client name (`PHR-<CODE>`) or either template is refused. |
 
 `PHR_WRITE_TARGETS` was removed (ADR-0020); a value still set is ignored with a notice.
 
@@ -320,7 +352,7 @@ Run as `uv run --frozen phr-fleet <command>` from `plugins/phr-fleet/server`.
 | `batch-rollback ID` | Plans restoring the release definitions a batch changed. Changes nothing. |
 | `apply ID [--confirm "<id> <n>"] [--continue-on-error]` | Applies a saved plan or a batch (`B...`) to PRODUCTION. |
 
-Client plans are made with the MCP tools; batches can be planned with either. For a batch of more than `PHR_MCP_BATCH_MAX` clients the CLI is the way to apply: run `phr-fleet apply <batch id>` and type `<batch id> <count>` at the prompt. `apply` prints the plan and asks you to type the plan id and the number of clients it changes (`<plan id> <n>`); `--confirm "<id> <n>"` gives that text instead (for CI). `--continue-on-error` applies to plans only. It exits 0 when every step is `changed` or `unchanged`, and 1 when any step fails or is skipped. Like the MCP `apply`, the CLI refuses the whole plan (exit 1, nothing applied) if any step's target is refused by the write guard (ADR-0018). Without `--continue-on-error` the steps after a failed one are `skipped`; with it they run. A 409 revision conflict fails that step and is never forced.
+Client plans are made with the MCP tools; batches can be planned with either. For a batch of more than `PHR_MCP_BATCH_MAX` clients the CLI is the way to apply: run `phr-fleet apply <batch id>` and type `<batch id> <count>` at the prompt. `apply` prints the plan and asks you to type the plan id and the number of clients it changes (`<plan id> <n>`); `--confirm "<id> <n>"` gives that text instead (for CI). A run plan is applied the same way (the id and `1`). `--continue-on-error` applies to plans only. It exits 0 when every step is `changed` or `unchanged`, and 1 when any step fails or is skipped. Like the MCP `apply`, the CLI refuses the whole plan (exit 1, nothing applied) if any step's target is refused by the write guard (ADR-0018). Without `--continue-on-error` the steps after a failed one are `skipped`; with it they run. A 409 revision conflict fails that step and is never forced.
 
 Example flow, starting with the test client `PHR-ZZTEST`:
 
@@ -370,6 +402,7 @@ Runtime data lives in `~/.phr-fleet/` (or `PHR_FLEET_HOME`), never inside the pl
 | `plans/<plan id>.json` | Saved plans: inputs, revisions and a body hash, never a definition body. |
 | `audit/` | One audit line per applied step; a batch adds one line per client and one for the batch. |
 | `batches/<batch id>.json` | A saved batch record (immutable), plus its review file and its apply result file. Holds no secrets. |
+| `runs/<plan id>-<step id>.json` | Which run a run plan step started (run id, kind, definition, state `started` or `unknown`). Written before the start call. Ids and states only, never a log line. |
 
 ## PAT scopes
 
@@ -382,12 +415,12 @@ Use an organization-scoped PAT (organization `PeoplesHR`) with an expiry as shor
 | Scope | Scope id | Needed for |
 |---|---|---|
 | Code (Read) | `vso.code` | `repo_show`, `policy_show`, `ci_show`, `client_inspect`; reading the template repo, its files and policies in `repo_plan_create` and `policy_plan_apply` |
-| Build (Read) | `vso.build` | `ci_show` (definitions, pipeline permissions); CI lookup in release plans; `ci_plan_create`, `policy_plan_apply` |
-| Release (Read) | `vso.release` | `release_list`, `release_show`, `release_diff`, `release_plan_*` |
+| Build (Read) | `vso.build` | `ci_show` (definitions, pipeline permissions); CI lookup in release plans; `ci_plan_create`, `policy_plan_apply`; `run_list`, `run_show`, `run_status`, `run_explain`, the `run_plan_*` tools, `client_inspect` last runs and the `check_connection` runs probe |
+| Release (Read) | `vso.release` | `release_list`, `release_show`, `release_diff`, `release_plan_*`; the run read and plan tools above (releases, stages, task logs) |
 | Graph (Read) | `vso.graph` | security groups and members (`group_show`, `group_plan_create`, `permissions_plan_apply`, `policy_plan_apply`); member lookups in `group_plan_add_members` and `group_plan_remove_members`. Privileged read. |
 | Identity (Read) | `vso.identity` | approver e-mails to identities; identities behind ACEs and policy reviewers; member e-mails to users |
 | Project and Team (Read) | `vso.project` | project lookups (`group_show`, `whoami`, the provisioning plans) |
-| Deployment Group (Read & manage) | `vso.machinegroup_manage` | deployment group lookups. Microsoft documents no read-only scope: high privilege. |
+| Deployment Group (Read & manage) | `vso.machinegroup_manage` | deployment group lookups; `run_plan_initiate` checks that the deployment group has an agent tagged with `db_server_name`. Microsoft documents no read-only scope: high privilege. |
 | Variable Groups (Read) | `vso.variablegroups_read` | `batch_plan_from_sheet`: reading each variable group id of the sheet's `VariableGroups` tab; the `check_connection` probe |
 
 `permissions_plan_apply` and `access_plan_apply` read permissions (ACL Query, and Security Namespaces for `access_plan_apply`), and Microsoft documents no scope for that call. It may need **Security (Manage)** even to plan, so a developer PAT may get a 403 there. The live check on PHR-ZZTEST answers this.
@@ -398,13 +431,13 @@ Use an organization-scoped PAT (organization `PeoplesHR`) with an expiry as shor
 |---|---|---|
 | Code (Read, write & manage) | `vso.code_manage` | `apply` of `repo_plan_create`: creating the repo and pushing the seed commit |
 | Code (Read & write) | `vso.code_write` | `apply` of `policy_plan_apply`: creating and updating branch policies (covered by Code (Read, write & manage)) |
-| Build (Read & execute) | `vso.build_execute` | `apply` of `ci_plan_create`: creating the CI definition and its folder |
+| Build (Read & execute) | `vso.build_execute` | `apply` of `ci_plan_create`: creating the CI definition and its folder; `apply` of a `run_plan_ci` plan: queuing the build and tagging it |
 | Pipeline Resources (Use & manage) | `vso.pipelineresources_manage` | `apply` of `ci_plan_create`: authorizing the CI definition to check out `PHR-Pipelines` |
 | Graph (Read & manage) | `vso.graph_manage` | `apply` of `group_plan_create`: creating security groups; `apply` of `group_plan_add_members` and `group_plan_remove_members`: adding and removing group members |
 | Security (Manage) | `vso.security_manage` | `apply` of `permissions_plan_apply` and `access_plan_apply`: setting repo, project, CI and release permissions |
-| Release (Read, write & execute) | `vso.release_execute` | `apply` of `release_plan_*`: create, update, sync, rollback release definitions |
+| Release (Read, write & execute) | `vso.release_execute` | `apply` of `release_plan_*`: create, update, sync, rollback release definitions; `apply` of `run_plan_release`, `run_plan_redeploy` and `run_plan_initiate`: creating a release and redeploying a stage |
 
-A 403 on a write names the operation and the scope it most likely needs. The `PHR-Onboarding` pipeline (Phase 7) will also need Build (Read & execute) to queue it.
+The run plans need no new scope: the execute scopes above also serve their applies. A 403 on a write names the operation and the scope it most likely needs. The `PHR-Onboarding` pipeline (Phase 7) will also need Build (Read & execute) to queue it.
 
 Not needed: `vso.release_manage` (only adds deleting release artifacts), Full access. Group members need no new scope: the developer PAT plans with Identity (Read) and Graph (Read), and the admin PAT already carries Graph (Read & manage). Identity (Manage membership, `vso.identity_manage`) is not expected to be needed; the live check under "Group members" confirms it.
 
@@ -426,7 +459,8 @@ phr_fleet/
     ado.py                  Azure DevOps REST client (paging, retries, 409 handling, api-versions)
     settings.py             environment-variable settings (org name or URL)
     naming.py               client names (RIL / ril / PHR-RIL -> PHR-RIL); swap_template, mentions_template
-    guard.py                the one write guard: guard_target, guard_step, guard_plan (params.target)
+    guard.py                the one write guard: guard_target, guard_step, guard_plan (params.target); sends run_ kinds to the run guard
+    runguard.py             the run guard (guard_run) and the test-phase scope RUN_SCOPE (ADR-0025, ADR-0026)
     plans.py                plan/apply engine (saved plans, audit log on apply)
     redact.py               secret name/value patterns, message scrubbing, definition masking
     backup.py               backups before every PUT
@@ -440,7 +474,8 @@ phr_fleet/
     security/               group_show, group_plan_create, permissions_plan_apply (plans.py: ensure_group, ensure_repo_permissions),
                             group_plan_add_members, group_plan_remove_members (members.py: ensure_group_member, ensure_group_member_removed),
                             access_plan_apply (access.py: ensure_project_access, ensure_ci_access, ensure_release_access)
-    onboarding/             client_inspect
+    onboarding/             client_inspect (with last_runs)
+    runs/                   run_list, run_show, run_status, run_explain, run_plan_* (service.py, rest.py, verdict.py, logs.py, records.py, plans.py, initiate.py)
     clients/                client_plan_onboard, client_plan_change (plans.py: compose the per-client plan)
     batch/                  batch_* tools (sheet.py: read, check and write the sheet; batches.py: batch record, plan, show, replace, sync-all, rollback; apply.py: parallel apply)
     registry.py             combined ensurer registry for apply (every toolset's plans.py)
@@ -451,6 +486,7 @@ tests/                      pytest; fixtures hold no real secrets
 
 - **Production target:** planning changes nothing; only `apply` writes, after the plan id and the number of clients are typed back.
 - **Write guard:** the release template and the repo template are never written.
+- **Run guard:** run steps never write a definition; during the test phase only the release template's pipelines may run (ADR-0026).
 - **Stale plans:** apply re-renders and refuses a step if the target or release template revision changed, or a required value is missing. Provisioning steps refuse when the repo template or the client changed since the plan (see "Provisioning a new client").
 - **Backups:** the full definition JSON is saved before every PUT. `plan-rollback` plans a restore with the current revision.
 - **Conflicts:** a 409 revision conflict (someone edited the pipeline after the plan) fails that item. It is never forced.
@@ -575,6 +611,35 @@ Live check for `group_plan_add_members`, `group_plan_remove_members` and the mem
 **After apply**
 - A member can see the client repo, CI and release (ADR-0019), and a required-reviewer policy that names the group no longer blocks pull requests into `main`.
 - Re-plan the add: every user is `unchanged`. Re-plan the removal: nothing to change.
+
+## Live check for the run tools
+
+Run by the DevOps Engineer on the template (`PHR-ABC`) only, with an admin PAT that has Build (Read & execute) and Release (Read, write & execute); the run tools stay in their test phase (ADR-0026) until every item below holds. Claude never runs `apply` against Azure DevOps during development. The code is tested against fakes only. Note each answer; a "no" means a code change before the scope is lifted. Lifting the scope (`RUN_SCOPE = "project"` and removing the database lock, in a later version with a new ADR that supersedes ADR-0026 in part) is done only after all eight hold.
+
+1. `run_list`, `run_show` and `run_explain` on existing `PHR-ABC` builds and releases, including a failed one.
+2. `run_plan_ci` for `PHR-ABC`, apply, the automatic release appears, and the verdict matches what the UI shows. A commit touching only `customizations/` shows the DAB stages as not expected.
+3. Apply the same CI plan again: `unchanged`, no second build.
+4. `run_plan_redeploy` of one stage: the stage runs again.
+5. `run_plan_release` from an older succeeded build.
+6. `run_plan_initiate` for `abc`: first with no history (`run_dab=true`), then again after the first release has finished (`run_dab=false`; while it still runs, the plan is refused). Confirm the release is not marked failed when DAB Init's job is skipped by `run_dab=false` (the verdict counts that as a pass).
+7. Any plan tool for another client is refused at plan time; a hand-edited plan file targeting another client is refused by the run guard at apply.
+8. `run_explain(log_tail=True)` on a DAB stage: no credential appears unmasked.
+
+**LIVE CHECK: Azure DevOps behaviour the code assumes and the unit tests only fake.** Mark each yes or no.
+- Release task logs (`.../releases/{id}/environments/{envId}/deployPhases/{phaseId}/tasks/{taskId}/logs`) and the deployment targets list (`distributedtask/deploymentgroups/{id}/targets?tags=`) answer at api-version 7.1.
+- Releases - List returns `description` for each release (the marker search for an unknown outcome relies on it).
+- Build definitions - List includes `revision` (the stale check compares it).
+- `tagFilters` on Builds - List is an exact match (a build with extra tags, such as the marker tag, still matches `dab`).
+- `deploySteps[].attempt`, `queuedOn` and `lastModifiedOn` are present on a release stage (the latest attempt is judged).
+- The `artifactVersionId` filter on Releases - List narrows to one build's releases without `artifactTypeId` and `sourceId`.
+- Releases - Create for `run_release` with `artifacts` (the primary alias and the build id) uses the build the plan named.
+- Releases - Create for `run_initiate` with no `artifacts` uses the Client-Initiate definition's default artifacts and accepts the queue-time variables.
+- Releases - Get returns the queue-time `client_code` (and the other queue-time values) in the release's `variables` (the Client-Initiate history matches on it; a release without it refuses every Client-Initiate plan).
+- Releases - List paging (`x-ms-continuationtoken`, no `$top`) returns every Client-Initiate release, past the first page.
+- `deploymentInput.queueId` of a deployment-group job is the deployment group id.
+- Client-Initiate's DAB Init job targets `$(db_server_name)` as its machine tag, and the stage is named `DAB Init` (the verdict and the tag check look for these).
+- Export the real `PHR-ABC` release definition's stage conditions and replace `tests/fixtures/runs/release_abc.json` with a scrubbed copy; the verdict tests then run against the real conditions. Any condition the verdict module reads as `unknown` is a finding.
+- A 403 at apply names Build (Read & execute) or Release (Read, write & execute); `check_connection` names Build (Read) or Release (Read) on its `runs` line.
 
 ## Live check for Phase 6 (batches)
 

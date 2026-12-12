@@ -13,6 +13,11 @@ only, and fails closed:
   allowlist (ADR-0020); instead every apply calls ``check_confirm``: the user types the
   plan (or batch) id and the number of clients it changes.
 
+Run steps (kinds starting with ``run_``, spec 5.2) never write a definition and may
+target a template: ``guard_step`` sends them to ``core.runguard.guard_run`` instead, and
+an ``ensure_*`` step never reaches the run guard. ``guard_plan(..., allow_runs=False)``
+refuses run steps outright (a batch never starts runs).
+
 Refusals raise PermissionError. Callers: the MCP ``apply`` and the CLI ``apply``
 check every step up front (``guard_plan``); the combined registry
 (``toolsets.registry``) calls ``guard_step`` again right before each ``apply``;
@@ -24,12 +29,14 @@ from typing import Any
 
 from .naming import client_name
 from .plans import Plan, Step
+from .runguard import guard_run, is_run_kind
 from .settings import Settings, _canon
 
-__all__ = ["TARGET_PARAM", "CONFIRM_MESSAGE", "guard_target", "guard_step", "guard_plan",
+__all__ = ["TARGET_PARAM", "RUNS_NOT_ALLOWED", "CONFIRM_MESSAGE", "guard_target", "guard_step", "guard_plan",
            "guard_not_template", "expected_confirm", "check_confirm"]
 
 TARGET_PARAM = "target"
+RUNS_NOT_ALLOWED = "run steps are not allowed here"
 CONFIRM_MESSAGE = ('confirm must be the plan (or batch) id and the number of clients it changes, '
                    'as the user typed them, e.g. "<id> <n>"')
 
@@ -67,7 +74,10 @@ def guard_target(settings: Settings, name: Any) -> None:
 
 
 def guard_step(step: Step, settings: Settings) -> None:
-    """Raise PermissionError unless ``step`` may be applied (see the module docstring)."""
+    """Raise PermissionError unless ``step`` may be applied (see the module docstring):
+    a run step by the run guard, every other step by the write guard."""
+    if is_run_kind(step.kind):
+        return guard_run(step, settings)
     params = step.params if isinstance(step.params, dict) else {}
     if TARGET_PARAM not in params:
         raise PermissionError(f"write guard: plan step {step.id} has no target param (a plan made "
@@ -83,10 +93,13 @@ def guard_step(step: Step, settings: Settings) -> None:
     guard_target(settings, target)
 
 
-def guard_plan(plan: Plan, settings: Settings) -> None:
-    """``guard_step`` for every step; the first refusal is raised with "nothing was applied"."""
+def guard_plan(plan: Plan, settings: Settings, *, allow_runs: bool = True) -> None:
+    """``guard_step`` for every step; the first refusal is raised with "nothing was applied".
+    With ``allow_runs=False`` any run step is refused too (batches never start runs)."""
     for step in plan.steps:
         try:
+            if not allow_runs and is_run_kind(step.kind):
+                raise PermissionError(f"plan step {step.id} is a {step.kind} step: {RUNS_NOT_ALLOWED}")
             guard_step(step, settings)
         except PermissionError as e:
             raise PermissionError(f"{e}; nothing was applied") from None

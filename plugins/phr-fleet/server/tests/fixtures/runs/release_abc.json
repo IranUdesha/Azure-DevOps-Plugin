@@ -1,0 +1,127 @@
+{
+  "_comment": "Hand-made Release - Get shape for the verdict tests; no secrets. Stage names, ids, alias and condition values follow tests/fixtures/PHR-ABC.json. Replaced by a scrubbed live export at live check 2.",
+  "id": 5001,
+  "name": "Release-1",
+  "status": "active",
+  "releaseDefinition": {"id": 1, "name": "PHR-ABC"},
+  "artifacts": [
+    {
+      "alias": "_PHR-ABC",
+      "type": "Build",
+      "isPrimary": true,
+      "definitionReference": {"version": {"id": "4001", "name": "20261209.1"}}
+    }
+  ],
+  "variables": {
+    "client_code": {"value": "abc"}
+  },
+  "environments": [
+    {
+      "id": 1,
+      "name": "Deploy DB",
+      "rank": 1,
+      "status": "succeeded",
+      "conditions": [
+        {"name": "ReleaseStarted", "conditionType": "event", "value": "", "result": null},
+        {"name": "_PHR-ABC", "conditionType": "artifact", "value": "{\"sourceBranch\":\"main\",\"tags\":[\"dab\"],\"useBuildDefinitionBranch\":false,\"createReleaseOnBuildTagging\":false}", "result": null}
+      ],
+      "schedules": [],
+      "preDeployApprovals": [{"id": 901, "status": "approved", "isAutomated": true}],
+      "postDeployApprovals": [{"id": 951, "status": "approved", "isAutomated": true}],
+      "deploySteps": [
+        {
+          "id": 101, "attempt": 1, "status": "succeeded",
+          "releaseDeployPhases": [
+            {"name": "Agent job", "status": "succeeded",
+             "deploymentJobs": [{"job": {"name": "Agent job", "status": "succeeded"}, "tasks": []}]}
+          ]
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "Deploy DAB",
+      "rank": 2,
+      "status": "succeeded",
+      "conditions": [
+        {"name": "Deploy DB", "conditionType": "environmentState", "value": "4", "result": null}
+      ],
+      "schedules": [],
+      "preDeployApprovals": [{"id": 902, "status": "approved", "isAutomated": true}],
+      "postDeployApprovals": [{"id": 952, "status": "approved", "isAutomated": true}],
+      "deploySteps": [
+        {
+          "id": 102, "attempt": 1, "status": "succeeded",
+          "releaseDeployPhases": [
+            {"name": "Agent job", "status": "succeeded",
+             "deploymentJobs": [{"job": {"name": "Agent job", "status": "succeeded"}, "tasks": []}]}
+          ]
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "Deploy Web App",
+      "rank": 3,
+      "status": "succeeded",
+      "conditions": [
+        {"name": "Deploy DAB", "conditionType": "environmentState", "value": "4", "result": null}
+      ],
+      "schedules": [],
+      "preDeployApprovals": [{"id": 903, "status": "approved", "isAutomated": true}],
+      "postDeployApprovals": [{"id": 953, "status": "approved", "isAutomated": true}],
+      "deploySteps": [
+        {
+          "id": 103, "attempt": 1, "status": "succeeded",
+          "releaseDeployPhases": [
+            {"name": "Agent job", "status": "succeeded",
+             "deploymentJobs": [{"job": {"name": "Agent job", "status": "succeeded"}, "tasks": []}]}
+          ]
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "name": "Deploy Scripts",
+      "rank": 4,
+      "status": "succeeded",
+      "conditions": [
+        {"name": "ReleaseStarted", "conditionType": "event", "value": "", "result": null},
+        {"name": "_PHR-ABC", "conditionType": "artifact", "value": "{\"sourceBranch\":\"main\",\"tags\":[\"customizations\"],\"useBuildDefinitionBranch\":false,\"createReleaseOnBuildTagging\":false}", "result": null}
+      ],
+      "schedules": [],
+      "preDeployApprovals": [{"id": 910, "status": "approved", "isAutomated": true}],
+      "postDeployApprovals": [{"id": 960, "status": "approved", "isAutomated": true}],
+      "deploySteps": [
+        {
+          "id": 110, "attempt": 1, "status": "succeeded",
+          "releaseDeployPhases": [
+            {"name": "Agent job", "status": "succeeded",
+             "deploymentJobs": [{"job": {"name": "Agent job", "status": "succeeded"}, "tasks": []}]}
+          ]
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "name": "Deploy Alerts & Reports",
+      "rank": 5,
+      "status": "succeeded",
+      "conditions": [
+        {"name": "Deploy Scripts", "conditionType": "environmentState", "value": "4", "result": null}
+      ],
+      "schedules": [],
+      "preDeployApprovals": [{"id": 911, "status": "approved", "isAutomated": true}],
+      "postDeployApprovals": [{"id": 961, "status": "approved", "isAutomated": true}],
+      "deploySteps": [
+        {
+          "id": 111, "attempt": 1, "status": "succeeded",
+          "releaseDeployPhases": [
+            {"name": "Agent job", "status": "succeeded",
+             "deploymentJobs": [{"job": {"name": "Agent job", "status": "succeeded"}, "tasks": []}]}
+          ]
+        }
+      ]
+    }
+  ]
+}

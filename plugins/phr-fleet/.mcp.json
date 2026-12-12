@@ -21,6 +21,7 @@
         "PHR_BATCH_MAX": "${user_config.batch_max}",
         "PHR_APPLY_WORKERS": "${user_config.apply_workers}",
         "PHR_MCP_BATCH_MAX": "${user_config.mcp_batch_max}",
+        "PHR_INITIATE_RELEASE": "${user_config.phr_initiate_release}",
         "UV_LINK_MODE": "copy"
       }
     }

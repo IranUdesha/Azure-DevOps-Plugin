@@ -1,6 +1,6 @@
 {
   "name": "phr-fleet",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Create and maintain PHR client repos, CI, branch policies, groups, permissions and classic release pipelines in Azure DevOps. The organization, project, release and repo templates and PAT are set in the plugin options when you enable it; run /phr-fleet:setup for help.",
   "author": {
     "name": "Iran Udesha",
@@ -55,6 +55,13 @@
       "description": "Largest batch Claude Code may apply itself; bigger batches are run with the phr-fleet command line. Default 20.",
       "required": false,
       "default": "20"
+    },
+    "phr_initiate_release": {
+      "type": "string",
+      "title": "Client-Initiate release pipeline",
+      "description": "Release definition that prepares a new client's database (DB User and DAB Init stages). The plugin only runs it, never changes it. Leave the default unless told otherwise.",
+      "required": false,
+      "default": "Client-Initiate"
     },
     "ado_pat": {
       "type": "string",

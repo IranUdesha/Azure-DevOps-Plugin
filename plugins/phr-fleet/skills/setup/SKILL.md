@@ -15,11 +15,12 @@ Help the user connect the phr-fleet plugin to Azure DevOps, then check the conne
 | --- | --- | --- |
 | Azure DevOps organization (`ado_org_url`) | `https://dev.azure.com/PeoplesHR` | The organization every call goes to. A URL or just the name (`PeoplesHR`) both work. |
 | Azure DevOps project (`ado_project`) | `Production-Customizations` | The project that holds the client repos and release pipelines. |
-| Template release pipeline (`phr_release_template`) | `PHR-ABC` | The release definition that client release pipelines are built from (`release_plan_*`). It is never written. |
+| Template release pipeline (`phr_release_template`) | `PHR-ABC` | The release definition that client release pipelines are built from (`release_plan_*`). It is never written. During the run tools' test phase it is also the one pipeline they may run (ADR-0026). |
 | Template repository (`phr_repo_template`) | `PHR-ABC` | The repo that new client repos, CI, branch policies, groups and permissions are copied from (`repo_plan_create`, `group_plan_create`, `permissions_plan_apply`, `ci_plan_create`, `policy_plan_apply`); later `PHR-TEMPLATE`. It is never written. |
 | Most clients in one batch (`batch_max`, `PHR_BATCH_MAX`) | `100` | The largest sheet or batch. A bigger sheet is refused: split it. Leave the default. |
 | Clients applied at once (`apply_workers`, `PHR_APPLY_WORKERS`) | `4` | How many clients a batch applies in parallel, 1 to 8. Leave the default. |
 | Most clients in one batch run from Claude Code (`mcp_batch_max`, `PHR_MCP_BATCH_MAX`) | `20` | A bigger batch is applied with the `phr-fleet` command line in the user's own terminal. Leave the default. |
+| Client-Initiate release pipeline (`phr_initiate_release`, `PHR_INITIATE_RELEASE`) | `Client-Initiate` | The release definition `run_plan_initiate` queues. It is only run, never written. Leave the default. |
 | Personal access token (`ado_pat`) | none | Signs every Azure DevOps call as the user. Stored by Claude Code as a sensitive value. |
 
 There is no write allowlist. `PHR_WRITE_TARGETS` is no longer used (ADR-0020): if it is still set, it is ignored with a notice, and no option for it exists. Every apply instead needs the user to type the plan or batch id and the number of clients it changes. The two templates are never written.

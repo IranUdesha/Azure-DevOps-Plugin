@@ -37,7 +37,7 @@ SERVER_DIR = Path(__file__).resolve().parents[3]
 # Apply result fields worth showing, whatever the step kind (ids, names, flags; never bodies).
 RESULT_FIELDS = ("id", "revision", "backup", "name", "path", "created", "action", "group",
                  "definition_id", "authorized", "entries_set", "commitId", "branch",
-                 "tree_matches_template", "warning")
+                 "tree_matches_template", "warning", "run_id", "web_url", "detail")
 
 
 def _show_plan(settings, plan_id: str) -> Dict[str, Any]:
@@ -122,8 +122,12 @@ def _apply(settings, plan_id: str, confirm: str, continue_on_error: bool) -> Dic
                  "detail": scrub(str(r.get("detail") or ""))}
         if res.get("backup"):
             backups.append(str(res["backup"]))
-        entry.update({k: (scrub(v) if isinstance(v, str) else v) for k, v in res.items()
-                      if k in RESULT_FIELDS and (v is None or isinstance(v, (str, int, float, bool)))})
+        shown = {k: (scrub(v) if isinstance(v, str) else v) for k, v in res.items()
+                 if k in RESULT_FIELDS and (v is None or isinstance(v, (str, int, float, bool)))}
+        note = shown.pop("detail", None)       # the result's note (e.g. a build tag not added)
+        entry.update(shown)
+        if note:
+            entry["detail"] = f"{entry['detail']}; {note}" if entry["detail"] else str(note)
         steps.append(entry)
     counts = dict(Counter(e["status"] for e in steps))
     return {"plan_id": plan_id, "title": plan.title, "counts": counts, "steps": steps,

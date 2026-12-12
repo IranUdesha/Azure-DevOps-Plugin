@@ -1,6 +1,6 @@
 ---
 name: client-onboard
-description: Onboard one new PHR client in Azure DevOps (repo, CI, release pipeline, groups, permissions, branch policies, read access) in a single plan. Use when the user asks to onboard, add or create a client such as PHR-RIL.
+description: Onboard one new PHR client in Azure DevOps (repo, CI, release pipeline, groups, permissions, branch policies, read access) in a single plan, then prove it works end to end with Client-Initiate and the client's first CI run. Use when the user asks to onboard, add or create a client such as PHR-RIL.
 ---
 
 # phr-fleet client onboarding
@@ -35,6 +35,21 @@ If the plan is refused because an e-mail is not a user in the Azure DevOps organ
 Ask the user to type `"<plan id> <n>"`: the plan id, a space, and the number of clients it changes. **Never fill it in yourself.** Call `apply` only after the user typed it and answered the permission prompt for `apply` themselves. Run a new kind of change on one or two clients first.
 
 Afterwards, call `client_inspect` to show the facts. To confirm nothing is left, re-plan with the per-area plan tools (`repo_plan_create`, `group_plan_create`, `permissions_plan_apply`, `ci_plan_create`, `policy_plan_apply`, `access_plan_apply`, `group_plan_add_members`) or `client_plan_change` with `sync=False`: each should come back unchanged. `client_plan_onboard` now refuses the client, because it has a release definition. Remind the user to set secret values in Azure DevOps. If no members were given, the group is empty: add people with the `client-members` skill.
+
+## Steps 9 and 10: prove the client works
+
+The plan above is steps 1 to 8. Steps 9 and 10 start pipelines, so each is its own plan with its own typed approval (a failed smoke test never blocks re-applying the setup). They also work on their own, for a client whose onboarding stopped after step 8. Use the tools of the `client-runs` skill.
+
+**Test phase.** The run tools are in their test phase: only the template's pipelines may run (ADR-0026). For any other client, the run plan tools are refused at plan time: say so, and stop after step 8.
+
+**Before step 9, confirm with the user** (the plugin cannot read these):
+- the `srv-<db_server_name>` entries for this client's DB server exist in App Configuration;
+- the client's database exists on that server.
+The plan itself checks that the client's release definition exists and that the deployment group has an agent tagged with `db_server_name`; a refusal names what is missing.
+
+**Step 9: Client-Initiate.** Call `run_plan_initiate` with the client, `db_server_name`, `db_name`, `site_name` and `email` (lowercase values; the tool validates them). It creates the client's database users and DAB database setup, and always runs with `rotate_password` and `update_location` off. Read the plan with the user, including `run_dab` (a re-run after a succeeded DAB Init skips it; an earlier failed DAB Init is flagged). Ask the user to type `"<plan id> 1"`, never fill it in yourself, and call `apply` only after they typed it and answered the permission prompt. Then poll `run_status(release_id=...)` every 30 to 60 seconds. Step 9 passed when the verdict is `passed`: DB User succeeded, and DAB Init succeeded or was skipped by `run_dab=false` after an earlier success. On `failed`, `unknown` or `no_stages_selected`, call `run_explain`, tell the user what failed and stop: do not go on to step 10. On `waiting_for_approval`, report who it waits on (`run_show`) and stop polling until the user says it was approved. If the user leaves while it is still running, stop polling and give the release id, to check again later with `run_status`.
+
+**Step 10: the client's CI and its automatic release.** Run it only after step 9 passed (or the client is not new: it already has a succeeded `main` build; `run_plan_ci` refuses a client with neither). Call `run_plan_ci` for the client, on `main`. The first run tags both `dab` and `customizations`, so it deploys the sample customizations and the DAB container to the client's servers: tell the user plainly. Same approval as above. Poll `run_status(build_id=...)`; when the build succeeds it gives the `release_id` of the automatic release; poll that release until the verdict is final. Step 10 passed only when the verdict is `passed`. `no_stages_selected` counts as a failure, as do `failed`, `unknown` and a `partially_succeeded` build: call `run_explain` and stop. On `waiting_for_approval`, report who it waits on and stop polling until the user says it was approved; if the user leaves while it is running, stop polling and give the run id.
 
 ## If apply stops partway
 

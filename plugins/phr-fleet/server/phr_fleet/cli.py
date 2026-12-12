@@ -351,6 +351,13 @@ def cmd_apply(args, settings):
         warning = (r.get("result") or {}).get("warning")
         if warning:
             print(f"    warning: {scrub(str(warning), cap=500)}")
+        run_id = (r.get("result") or {}).get("run_id")
+        if run_id is not None:                   # a run step: the run it started
+            web = (r.get("result") or {}).get("web_url")
+            print(f"    run id: {run_id}" + (f"  {scrub(str(web), cap=500)}" if web else ""))
+        note = (r.get("result") or {}).get("detail")
+        if note:
+            print(f"    note: {scrub(str(note), cap=500)}")
         if r["status"] in ("failed", "skipped"):
             bad += 1
     print(f"\nSummary: {len(results) - bad} ok, {bad} failed or skipped")

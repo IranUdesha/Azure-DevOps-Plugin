@@ -24,7 +24,7 @@ DUMMY = "dummy-not-a-token"
 
 # Tools the server must expose: 9 read-only (Phase 1) + 4 release plan tools,
 # plan_show and apply (Phase 2) + check_connection (setup) + 5 provisioning plan
-# tools (Phase 5) + 2 client plan tools and 6 batch tools (Phase 6) + 2 group member plan tools. Only apply writes.
+# tools (Phase 5) + 2 client plan tools and 6 batch tools (Phase 6) + 2 group member plan tools + 4 run read tools + 4 run plan tools. Only apply writes.
 EXPECTED_TOOLS: list[str] = [
     "whoami", "check_connection", "release_list", "release_show", "release_diff", "repo_show",
     "ci_show", "policy_show", "group_show", "client_inspect",
@@ -34,6 +34,8 @@ EXPECTED_TOOLS: list[str] = [
     "client_plan_onboard", "client_plan_change",
     "batch_sheet_template", "batch_plan_from_sheet", "batch_show", "batch_plan_replace",
     "batch_plan_sync_all", "batch_plan_rollback",
+    "run_list", "run_show", "run_status", "run_explain",
+    "run_plan_ci", "run_plan_release", "run_plan_redeploy", "run_plan_initiate",
     "plan_show", "apply",
 ]
 WRITE_TOOLS = {"apply"}
@@ -88,7 +90,7 @@ def test_server_starts_without_pat_and_lists_tools(tmp_path):
 def test_toolset_modules_all_register():
     srv = server.build_server()
     assert srv.name == "phr-fleet"
-    assert len(server.TOOLSET_MODULES) == 9
+    assert len(server.TOOLSET_MODULES) == 10
 
 
 # ------------------------------------------------------------- mcp_support
@@ -251,7 +253,7 @@ def test_run_tool_maps_shape_errors(exc):
 
 def test_all_tools_but_apply_annotated_read_only():
     tools = anyio.run(server.build_server().list_tools)
-    assert len(EXPECTED_TOOLS) == 32
+    assert len(EXPECTED_TOOLS) == 40
     assert {t.name for t in tools} == set(EXPECTED_TOOLS)
     for t in tools:
         assert t.annotations is not None, t.name
@@ -265,6 +267,8 @@ USER_CONFIG_ENV = {"ADO_ORG": "ado_org_url", "ADO_PROJECT": "ado_project",
 BATCH_ENV = {"PHR_BATCH_MAX": "batch_max", "PHR_APPLY_WORKERS": "apply_workers",
              "PHR_MCP_BATCH_MAX": "mcp_batch_max"}
 BATCH_DEFAULTS = {"batch_max": "100", "apply_workers": "4", "mcp_batch_max": "20"}
+RUN_ENV = {"PHR_INITIATE_RELEASE": "phr_initiate_release"}
+OPTIONAL_ENV = {**BATCH_ENV, **RUN_ENV}   # optional plugin options (required: false)
 
 
 def _load(rel):
@@ -280,7 +284,7 @@ def test_mcp_json_passes_every_setting_to_the_server():
     assert set(USER_CONFIG_ENV) == {*REQUIRED_ENV, PAT_ENV}
     for name, key in USER_CONFIG_ENV.items():
         assert env.get(name) == "${user_config." + key + "}", name
-    for name, key in BATCH_ENV.items():
+    for name, key in OPTIONAL_ENV.items():
         assert env.get(name) == "${user_config." + key + "}", name
     assert env.get("PHR_FLEET_HOME") == "${PHR_FLEET_HOME:-}"
     assert env.get("UV_LINK_MODE") == "copy"
@@ -306,11 +310,11 @@ def test_mcp_json_user_config_keys_exist_in_plugin_json():
     text = (PLUGIN_DIR / ".mcp.json").read_text(encoding="utf-8")
     used = set(_re.findall(r"\$\{user_config\.([A-Za-z0-9_]+)\}", text))
     options = _load(".claude-plugin/plugin.json")["userConfig"]
-    assert used == set(USER_CONFIG_ENV.values()) | set(BATCH_ENV.values())
+    assert used == set(USER_CONFIG_ENV.values()) | set(OPTIONAL_ENV.values())
     assert used <= set(options)
     for key, opt in options.items():
         assert opt["type"] == "string" and opt["title"] and opt["description"], key
-        assert opt.get("required") is (key not in BATCH_ENV.values()), key
+        assert opt.get("required") is (key not in OPTIONAL_ENV.values()), key
     assert options["ado_pat"].get("sensitive") is True
     assert "default" not in options["ado_pat"]
     assert options["ado_org_url"]["default"] == "https://dev.azure.com/PeoplesHR"
@@ -318,6 +322,8 @@ def test_mcp_json_user_config_keys_exist_in_plugin_json():
     assert options["phr_repo_template"]["default"] == "PHR-ABC"
     assert options["phr_repo_template"]["title"] == "Template repository"
     assert options["phr_release_template"]["default"] == "PHR-ABC"
+    assert options["phr_initiate_release"]["default"] == "Client-Initiate"
+    assert options["phr_initiate_release"]["title"] == "Client-Initiate release pipeline"
 
 
 def test_plugin_versions_match():
@@ -354,3 +360,15 @@ def test_run_tool_never_logs_pat(monkeypatch, caplog):
     assert any("tool error" in m for m in records)
     assert all(DUMMY not in m for m in records)
     assert DUMMY not in caplog.text
+
+
+RUN_READ_TOOLS = ["run_list", "run_show", "run_status", "run_explain"]
+
+
+def test_mcp_lists_run_tools_read_only():
+    tools = {t.name: t for t in anyio.run(server.build_server().list_tools)}
+    for name in RUN_READ_TOOLS:
+        t = tools[name]
+        assert t.annotations.read_only_hint is True and t.annotations.open_world_hint is True, name
+    assert "30" in tools["run_status"].description and "60" in tools["run_status"].description
+    assert "phr_fleet.toolsets.runs.tools" in server.TOOLSET_MODULES

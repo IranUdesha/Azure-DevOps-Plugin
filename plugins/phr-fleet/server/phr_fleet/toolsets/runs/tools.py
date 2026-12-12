@@ -125,13 +125,18 @@ def register(mcp: MCPServer) -> None:
 
     @mcp.tool(annotations=READ_ONLY)
     def run_plan_initiate(client: str, db_server_name: str, db_name: str, site_name: str,
-                          email: str) -> Dict[str, Any]:
+                          email: str, default_schema: str, db_server_ip: str, dab_server_name: str,
+                          web_server_name: str, job_server_name: str, port: str) -> Dict[str, Any]:
         """Plan an Onboarding release for one client (PRODUCTION). This tool changes nothing.
 
         The Onboarding release creates the client's database user and runs the DAB stage, on the
         database server ``db_server_name`` for database ``db_name`` (PRODUCTION). The values
         are validated like the Onboarding release's own first job (lowercase, allowed characters).
-        The release never rotates a password and never updates a location. ``db_server_name``
+        The release never rotates a password and never updates a location. Also required, as the
+        Onboarding release's first job refuses them empty: ``default_schema`` (the client database
+        user's default schema, sent as typed), ``db_server_ip``, ``dab_server_name``,
+        ``web_server_name``, ``job_server_name`` and ``port``; the plan refuses when the Onboarding
+        definition cannot take one of them at release time. ``db_server_name``
         and ``db_name`` must equal the client's own release definition variables of the same
         name where it has them (ADR-0028); a variable it lacks is not checked and the plan warns.
         Whether DAB runs follows its history (a re-run after a success skips it). Saves a
@@ -141,4 +146,6 @@ def register(mcp: MCPServer) -> None:
         """
         s = get_settings()
         return with_next(cap_lists(run_tool(lambda: initiate.plan_run_initiate(
-            get_ado(s), s, client, db_server_name, db_name, site_name, email)[1])))
+            get_ado(s), s, client, db_server_name, db_name, site_name, email,
+            default_schema=default_schema, db_server_ip=db_server_ip, dab_server_name=dab_server_name,
+            web_server_name=web_server_name, job_server_name=job_server_name, port=port)[1])))

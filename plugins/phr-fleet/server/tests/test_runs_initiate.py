@@ -20,6 +20,9 @@ INIT_DEF_ID = 40
 GROUP_ID = 7
 SERVER = "sql-qa.hsenid.local"
 DB = "PHR_ABC_QA"
+# The six location/schema values (0.13.0): name -> the value the tests plan with.
+LOCATION = {"default_schema": "Peopleshr", "db_server_ip": "10.56.3.6", "dab_server_name": "az-qa-u02",
+            "web_server_name": "az-qa-web02", "job_server_name": "az-qa-job02", "port": "10001"}
 
 
 def _env(eid, name, status, jobs):
@@ -43,7 +46,8 @@ class FakeAdo:
                 "variables": {"DB_Server_Name": {"value": SERVER}, "db_name": {"value": DB}},
                 "environments": []},
             2: {"id": 2, "name": "PHR-RIL", "revision": 4, "variables": {}, "environments": []},
-            INIT_DEF_ID: {"id": INIT_DEF_ID, "name": "Onboarding", "revision": 5, "variables": {},
+            INIT_DEF_ID: {"id": INIT_DEF_ID, "name": "Onboarding", "revision": 5,
+                          "variables": {k: {"value": "", "allowOverride": True} for k in LOCATION},
                           "environments": [
                               {"id": 1, "name": "DB User", "deployPhases": [
                                   {"name": "Job 1", "phaseType": "machineGroupBasedDeployment",
@@ -129,8 +133,10 @@ def settings(tmp_path):
                     home=tmp_path / "home")
 
 
-def _plan(ado, settings, client="abc", server=SERVER, db=DB, site="ABC Site", email="ops@example.com"):
-    return initiate.plan_run_initiate(ado, settings, client, server, db, site, email)
+def _plan(ado, settings, client="abc", server=SERVER, db=DB, site="ABC Site", email="ops@example.com",
+          **location):
+    values = {**LOCATION, **location}
+    return initiate.plan_run_initiate(ado, settings, client, server, db, site, email, **values)
 
 
 def _apply(plan, settings, ado):
@@ -407,12 +413,12 @@ def test_plan_params_text_and_run_dab_true_without_history(settings):
     assert s.params == {"target": "PHR-ABC", "org": "o", "project": "p", "definition_name": "Onboarding",
                         "definition_id": INIT_DEF_ID, "definition_revision": 5, "client_code": "abc",
                         "db_server_name": SERVER, "db_name": DB, "site_name": "ABC Site",
-                        "email": "ops@example.com", "run_dab": True, "plan_id": plan.id}
+                        "email": "ops@example.com", **LOCATION, "run_dab": True, "plan_id": plan.id}
     assert "rotate_password" not in s.params and "update_location" not in s.params
     text = result["text"]
     for value in ("client_code=abc", f"db_server_name={SERVER}", f"db_name={DB}", "site_name=ABC Site",
                   "email=ops@example.com", "run_dab=true", "rotate_password=false", "update_location=false",
-                  f"srv-{SERVER}"):
+                  f"srv-{SERVER}", *(f"{k}={v}" for k, v in LOCATION.items())):
         assert value in text
     assert plan.warnings == {}
     assert PlanStore(settings.plans_dir).load(plan.id).steps[0].params["run_dab"] is True
@@ -459,7 +465,7 @@ def test_apply_sends_rotate_and_update_false(settings):
         "client_code": {"value": "abc"}, "db_server_name": {"value": SERVER}, "db_name": {"value": DB},
         "site_name": {"value": "ABC Site"}, "email": {"value": "ops@example.com"},
         "run_dab": {"value": "true"}, "rotate_password": {"value": "false"},
-        "update_location": {"value": "false"}}
+        "update_location": {"value": "false"}, **{k: {"value": v} for k, v in LOCATION.items()}}
     assert "artifacts" not in body                       # the definition's default artifacts
     assert body["description"].startswith(plans.marker(plan.id, "1") + ":")
     rec = records.RunRecords(settings.home / "runs").load(plan.id, "1")
@@ -679,4 +685,106 @@ def test_apply_refuses_release_without_readable_client_code(settings):
     res = _apply(plan, settings, ado)
     assert res[0]["status"] == "failed"
     assert "release 100 has no readable client_code" in res[0]["detail"]
+    assert _posts(ado) == []
+
+
+# ------------------------------------------------- location and schema values (0.13.0)
+def test_location_values_are_required(settings):
+    ado = FakeAdo()
+    for name in LOCATION:
+        values = {k: v for k, v in LOCATION.items() if k != name}
+        with pytest.raises(TypeError):
+            initiate.plan_run_initiate(ado, settings, "abc", SERVER, DB, "ABC Site", "ops@example.com",
+                                       **values)
+    assert _plan_files(settings) == []
+
+
+def test_default_schema_is_sent_as_typed(settings):
+    ado = FakeAdo()
+    plan, _ = _plan(ado, settings, default_schema="Peopleshr")
+    assert plan.steps[0].params["default_schema"] == "Peopleshr"
+    _apply(plan, settings, ado)
+    assert _posts(ado)[0][2]["variables"]["default_schema"] == {"value": "Peopleshr"}
+
+
+@pytest.mark.parametrize("kw", [
+    dict(default_schema=""), dict(default_schema=" dbo"), dict(default_schema="dbo "),
+    dict(default_schema="db\no"), dict(default_schema=None),
+    dict(db_server_ip=""), dict(db_server_ip="10.56.3"), dict(db_server_ip="10.56.3.256"),
+    dict(db_server_ip="10.56.03.6"), dict(db_server_ip=" 10.56.3.6"), dict(db_server_ip="az-qa-db02"),
+    dict(dab_server_name=""), dict(dab_server_name="AZ-QA-U02"), dict(dab_server_name="az qa"),
+    dict(web_server_name="az_qa_web02"), dict(web_server_name=""),
+    dict(job_server_name="Az-qa-job02"), dict(job_server_name=""),
+    dict(port=""), dict(port="0"), dict(port="65536"), dict(port="010001"), dict(port="10 001"),
+    dict(port="abc"),
+])
+def test_location_values_are_validated(settings, kw):
+    ado = FakeAdo()
+    with pytest.raises((ValueError, TypeError)):
+        _plan(ado, settings, **kw)
+    assert _plan_files(settings) == []
+    assert ado.writes() == []
+
+
+def test_default_schema_newline_is_refused(settings):
+    with pytest.raises(ValueError, match="default_schema"):
+        _plan(FakeAdo(), settings, default_schema="dbo\n")
+
+
+def test_port_accepts_an_integer(settings):
+    plan, _ = _plan(FakeAdo(), settings, port=10001)
+    assert plan.steps[0].params["port"] == "10001"
+
+
+@pytest.mark.parametrize("name", list(LOCATION))
+def test_plan_refuses_when_onboarding_lacks_the_variable(settings, name):
+    ado = FakeAdo()
+    del ado.release_defs[INIT_DEF_ID]["variables"][name]
+    with pytest.raises(ValueError) as ei:
+        _plan(ado, settings)
+    assert name in str(ei.value) and "nothing was planned" in str(ei.value)
+    assert _plan_files(settings) == []
+
+
+def test_plan_refuses_when_the_variable_cannot_be_set_at_release_time(settings):
+    ado = FakeAdo()
+    ado.release_defs[INIT_DEF_ID]["variables"]["default_schema"] = {"value": "dbo"}
+    with pytest.raises(ValueError, match="default_schema.*settable at release time"):
+        _plan(ado, settings)
+
+
+def test_definition_variable_names_match_ignoring_case(settings):
+    ado = FakeAdo()
+    v = ado.release_defs[INIT_DEF_ID]["variables"]
+    v["Default_Schema"] = v.pop("default_schema")
+    plan, _ = _plan(ado, settings)
+    assert plan.steps[0].params["default_schema"] == "Peopleshr"
+
+
+def test_apply_rechecks_the_onboarding_variables(settings):
+    ado = FakeAdo()
+    plan, _ = _plan(ado, settings)
+    del ado.release_defs[INIT_DEF_ID]["variables"]["port"]      # same revision: only the variable check sees it
+    res = _apply(plan, settings, ado)
+    assert res[0]["status"] == "failed" and "port" in res[0]["detail"]
+    assert "nothing was started" in res[0]["detail"]
+    assert _posts(ado) == []
+
+
+def test_apply_refuses_edited_location_values(settings):
+    ado = FakeAdo()
+    plan, _ = _plan(ado, settings)
+    plan.steps[0].params["port"] = "99999"
+    res = _apply(plan, settings, ado)
+    assert res[0]["status"] == "failed" and "port" in res[0]["detail"]
+    assert _posts(ado) == []
+
+
+def test_apply_refuses_a_plan_saved_without_location_values(settings):
+    """A plan saved by 0.12.0 has none of the six: apply refuses it (make a new plan)."""
+    ado = FakeAdo()
+    plan, _ = _plan(ado, settings)
+    del plan.steps[0].params["default_schema"]
+    res = _apply(plan, settings, ado)
+    assert res[0]["status"] == "failed"
     assert _posts(ado) == []

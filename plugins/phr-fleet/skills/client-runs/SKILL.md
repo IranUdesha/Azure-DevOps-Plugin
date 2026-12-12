@@ -31,7 +31,7 @@ Each plan tool saves a one-step plan and starts nothing:
 | Queue the client's CI (on `main` this deploys) | `run_plan_ci` |
 | Create a release when the automatic one did not happen | `run_plan_release` |
 | Redeploy one stage of an existing release | `run_plan_redeploy` |
-| Create the client's database users and DAB database (Onboarding) | `run_plan_initiate` |
+| Create the client's database users and DAB database (Onboarding; needs `default_schema` and the client's location values) | `run_plan_initiate` |
 
 Read the plan with the user: the step, the warnings and what it will deploy. A redeploy reuses the variables copied when the release was created. The Onboarding release always runs with `rotate_password` and `update_location` off; they stay manual, never offer to turn them on. Whether DAB runs follows the client's history (a re-run after a success skips it), and a client whose earlier DAB failed is flagged in the plan. While an earlier Onboarding release for the client is still running, the plan is refused: wait for it to finish. If it will never finish, the user may abandon that release in Azure DevOps themselves; Claude never does it and never plans around the refusal.
 

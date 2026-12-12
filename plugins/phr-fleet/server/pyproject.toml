@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "phr-fleet"
-version = "0.12.0"
+version = "0.13.0"
 description = "PHR-DEVOPS: plan and apply changes to PHR Azure DevOps resources (client provisioning and release pipelines)"
 authors = [{ name = "Iran Udesha", email = "iran.u@hsenidbiz.com" }]
 requires-python = ">=3.12"

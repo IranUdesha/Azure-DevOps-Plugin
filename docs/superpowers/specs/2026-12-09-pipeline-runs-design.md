@@ -3,6 +3,7 @@
 - **Date:** 2026-12-09
 - **Status:** Approved by the Senior DevOps Engineer (2026-12-09)
 - **Size:** project
+- **Later:** ADR-0028 (2026-12-12, plugin 0.12.0) lifted the test-phase scope of section 5.5 and replaced the database lock of decision 8 with a check against the client's own release variables. This design is kept as written.
 - **ADRs to write:** ADR-0025 (runs are plan steps applied by `apply`; templates may be *run*, never *written*), ADR-0026 (test-phase run scope). Both amend CLAUDE.md hard rules 9 and 10.
 
 ## 1. Intent and why

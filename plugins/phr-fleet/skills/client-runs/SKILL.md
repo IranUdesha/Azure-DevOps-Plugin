@@ -9,7 +9,7 @@ Look at runs (CI builds and classic releases) and, after the user's typed approv
 
 **Start with `check_connection`.** If it is not `OK`, stop and point the user to `/phr-fleet:setup`. A 403 on the `runs` line names the missing scope: Build (Read) or Release (Read).
 
-**Test phase.** The run tools are in their test phase: only the template's pipelines may run (the template client, PHR-ABC at PeoplesHR, and the Onboarding release for its code). A plan for any other client is refused at plan time and nothing is saved. Do not look for a way round it: only a later plugin version lifts it (ADR-0026). Reading (`run_list`, `run_show`, `run_status`, `run_explain`) works for every client.
+**Any client.** Run plans may target any client (ADR-0028 lifted the ADR-0026 test phase); the template's pipelines may be run too, never written. One plan is one client, and every start needs the user's typed `"<plan id> 1"`. `run_plan_initiate` refuses a `db_server_name` or `db_name` that differs from the client's own release definition variables; when the definition lacks one, the plan warns (`attention:`) and you confirm the value with the user. Never change a value just to get past a refusal. Reading (`run_list`, `run_show`, `run_status`, `run_explain`) works for every client.
 
 ## Read
 

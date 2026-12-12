@@ -15,7 +15,7 @@ Help the user connect the phr-fleet plugin to Azure DevOps, then check the conne
 | --- | --- | --- |
 | Azure DevOps organization (`ado_org_url`) | `https://dev.azure.com/PeoplesHR` | The organization every call goes to. A URL or just the name (`PeoplesHR`) both work. |
 | Azure DevOps project (`ado_project`) | `Production-Customizations` | The project that holds the client repos and release pipelines. |
-| Template release pipeline (`phr_release_template`) | `PHR-ABC` | The release definition that client release pipelines are built from (`release_plan_*`). It is never written. During the run tools' test phase it is also the one pipeline they may run (ADR-0026). |
+| Template release pipeline (`phr_release_template`) | `PHR-ABC` | The release definition that client release pipelines are built from (`release_plan_*`). It is never written, but it may be run (ADR-0025). The run tools' test phase, when it was the one pipeline they could run (ADR-0026), ended in 0.12.0 (ADR-0028). |
 | Template repository (`phr_repo_template`) | `PHR-ABC` | The repo that new client repos, CI, branch policies, groups and permissions are copied from (`repo_plan_create`, `group_plan_create`, `permissions_plan_apply`, `ci_plan_create`, `policy_plan_apply`); later `PHR-TEMPLATE`. It is never written. |
 | Most clients in one batch (`batch_max`, `PHR_BATCH_MAX`) | `100` | The largest sheet or batch. A bigger sheet is refused: split it. Leave the default. |
 | Clients applied at once (`apply_workers`, `PHR_APPLY_WORKERS`) | `4` | How many clients a batch applies in parallel, 1 to 8. Leave the default. |

@@ -327,7 +327,7 @@ Design: `docs/superpowers/specs/2026-12-07-phase-6-bulk-onboarding-design.md`.
 
 Done when: one sheet onboards two throwaway test clients, a second sheet changes them, a failed client resumes, and a batch rollback restores the release definitions.
 
-### Pipeline runs (ADR-0025, ADR-0026; after Phase 6, before Phase 7)
+### Pipeline runs (ADR-0025, ADR-0026, ADR-0028; after Phase 6, before Phase 7)
 
 Design: `docs/superpowers/specs/2026-12-09-pipeline-runs-design.md`. Plugin 0.11.0.
 
@@ -337,7 +337,7 @@ Design: `docs/superpowers/specs/2026-12-09-pipeline-runs-design.md`. Plugin 0.11
 - [x] `client_inspect` last runs, a `runs` probe in `check_connection`, setting `PHR_INITIATE_RELEASE`
 - [x] Skill `client-runs`; onboarding steps 9 (the Onboarding release) and 10 (the client's CI and automatic release) in `client-onboard`
 - [x] README, `CLAUDE.md`, ADR-0025, ADR-0026 and plugin 0.11.0
-- [ ] Live check on the template `PHR-ABC` (README, "Live check for the run tools"), then lifting the scope: `RUN_SCOPE = "project"` in a later version, with a new ADR that supersedes ADR-0026 in part
+- [x] Live check on the template `PHR-ABC` (README, "Live check for the run tools"; passed 2026-12-12), then lifting the scope: `RUN_SCOPE = "project"` and the client database check replacing the template lock, plugin 0.12.0 (ADR-0028, supersedes ADR-0026 in part)
 
 Done when: the eight items of the live check (design section 7) pass on the template.
 

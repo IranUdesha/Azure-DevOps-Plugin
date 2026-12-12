@@ -25,8 +25,14 @@ def run_step(kind="run_ci", target="PHR-ABC", step_target=None, **over):
     return Step("1", kind, target if step_target is None else step_target, "s", "perm", params)
 
 
+@pytest.fixture
+def template_scope(monkeypatch):
+    """The ADR-0026 test phase, kept in the code so the scope can be narrowed again."""
+    monkeypatch.setattr(runguard, "RUN_SCOPE", "template")
+
+
 def test_constants():
-    assert RUN_SCOPE == "template"
+    assert RUN_SCOPE == "project"          # ADR-0028 lifted the ADR-0026 test phase
     assert RUN_KIND_PREFIX == "run_"
     assert TEST_PHASE_MESSAGE == "run tools are in their test phase: only the template's pipelines may run"
 
@@ -47,7 +53,7 @@ def test_check_run_target_template_allowed():
     check_run_target(make(), "PHR-abc")
 
 
-def test_check_run_target_refuses_client_in_test_phase():
+def test_check_run_target_refuses_client_in_test_phase(template_scope):
     with pytest.raises(PermissionError) as ei:
         check_run_target(make(), "PHR-RIL")
     assert TEST_PHASE_MESSAGE in str(ei.value)
@@ -59,9 +65,10 @@ def test_check_run_target_refuses_non_client_names(bad):
         check_run_target(make(), bad)
 
 
-def test_check_run_target_project_scope_accepts_any_client(monkeypatch):
-    monkeypatch.setattr(runguard, "RUN_SCOPE", "project")
+def test_check_run_target_project_scope_accepts_any_client():
     check_run_target(make(), "PHR-RIL")
+    check_run_target(make(), "PHR-ABC")                     # templates may be run (ADR-0025)
+    check_run_target(make(repo_template="PHR-XYZ"), "PHR-RIL")
     with pytest.raises(PermissionError):
         check_run_target(make(), "bad name")
 
@@ -101,10 +108,25 @@ def test_guard_run_refuses_tampered_params(st):
         guard_run(st, make())
 
 
-def test_guard_run_refuses_other_client_in_test_phase():
+def test_guard_run_refuses_other_client_in_test_phase(template_scope):
     with pytest.raises(PermissionError) as ei:
         guard_run(run_step(target="PHR-RIL"), make())
     assert TEST_PHASE_MESSAGE in str(ei.value)
+
+
+def test_guard_run_accepts_any_client_in_project_scope():
+    for kind in ("run_ci", "run_release", "run_redeploy"):
+        guard_run(run_step(kind, target="PHR-RIL"), make())
+    guard_run(run_step("run_initiate", target="PHR-RIL", client_code="ril"), make())
+    with pytest.raises(PermissionError):                    # the definition must still be its own
+        guard_run(run_step("run_ci", target="PHR-RIL", definition_name="PHR-ABC"), make())
+
+
+def test_unknown_scope_refuses_everything(monkeypatch):
+    monkeypatch.setattr(runguard, "RUN_SCOPE", "anything")
+    for target in ("PHR-ABC", "PHR-RIL"):
+        with pytest.raises(PermissionError):
+            check_run_target(make(), target)
 
 
 def test_guard_step_dispatches_by_kind():
@@ -166,7 +188,7 @@ def test_guard_run_refuses_initiate_release_naming_a_client(bad):
         guard_run(run_step("run_initiate", definition_name=bad), s)
 
 
-def test_check_run_target_requires_both_templates():
+def test_check_run_target_requires_both_templates(template_scope):
     s = make(repo_template="PHR-XYZ")
     for target in ("PHR-ABC", "PHR-XYZ"):
         with pytest.raises(PermissionError) as ei:

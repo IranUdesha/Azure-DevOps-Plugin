@@ -13,7 +13,7 @@ carries ``client_code``. ``guard_run`` fails closed (PermissionError) unless:
 1. ``params["target"]`` is present and equals ``step.target``;
 2. the target is a canonical client name (``PHR-ABC``);
 3. ``org`` and ``project`` equal the current settings;
-4. ``check_run_target`` accepts the target (the test-phase scope below);
+4. ``check_run_target`` accepts the target (the scope below);
 5. the definition is the target's own: for ``run_ci``, ``run_release`` and
    ``run_redeploy`` ``definition_name`` equals the target (the client's CI definition
    and release definition are both named ``PHR-<CODE>``); for ``run_initiate``
@@ -22,13 +22,14 @@ carries ``client_code``. ``guard_run`` fails closed (PermissionError) unless:
    Settings can be changed after it is made), and ``client_code`` is the target's code in
    lower case. Any other run kind is refused.
 
-Test phase (ADR-0026): ``RUN_SCOPE = "template"`` is a module constant, never a setting.
-While it holds, only the template's pipelines may run: the target must equal both
-``PHR_RELEASE_TEMPLATE`` and ``PHR_REPO_TEMPLATE`` (e.g. ``PHR-ABC``; the Onboarding release with
-``client_code`` ``abc``). When the two settings name different clients, nothing may run.
-Every other target is refused with ``TEST_PHASE_MESSAGE``. Plan builders call ``check_run_target`` too, so no
-plan for another client is saved. ``RUN_SCOPE = "project"`` (a later version, with its
-own ADR) accepts any canonical client.
+Scope (ADR-0026, lifted by ADR-0028): ``RUN_SCOPE`` is a module constant, never a setting.
+``RUN_SCOPE = "project"`` (since 0.12.0) accepts any canonical client, the templates included
+(templates may be run, never written, ADR-0025). ``RUN_SCOPE = "template"`` is the test phase of
+ADR-0026, kept so the scope can be narrowed again by a one-line code change: only the template's
+pipelines may run, the target must equal both ``PHR_RELEASE_TEMPLATE`` and ``PHR_REPO_TEMPLATE``
+(e.g. ``PHR-ABC``; the Onboarding release with ``client_code`` ``abc``), when the two settings name
+different clients nothing may run, and every other target is refused with ``TEST_PHASE_MESSAGE``.
+Plan builders call ``check_run_target`` too, so no plan outside the scope is saved.
 """
 from __future__ import annotations
 
@@ -41,7 +42,7 @@ from .settings import Settings, _canon, initiate_release_problem
 __all__ = ["RUN_SCOPE", "RUN_KIND_PREFIX", "TEST_PHASE_MESSAGE", "RUN_KINDS_OWN_DEFINITION",
            "RUN_INITIATE", "is_run_kind", "check_run_target", "template_code", "guard_run"]
 
-RUN_SCOPE: str = "template"
+RUN_SCOPE: str = "project"          # ADR-0028; "template" is the ADR-0026 test phase
 RUN_KIND_PREFIX = "run_"
 TEST_PHASE_MESSAGE = "run tools are in their test phase: only the template's pipelines may run"
 RUN_KINDS_OWN_DEFINITION = ("run_ci", "run_release", "run_redeploy")   # definition named like the target

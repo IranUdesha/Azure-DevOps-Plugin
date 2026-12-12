@@ -100,9 +100,9 @@ def test_run_list_client_ci_and_release(monkeypatch):
     assert rel["runs"][0]["web"] == "https://x/r/5002"
     assert f.call("get_release_definition_by_name")[1] == ("PHR-ABC",)
 
-    named = service.run_list(None, _settings(), definition="Client-Initiate", kind="release")
-    assert named["definition"] == "Client-Initiate"
-    assert f.calls[-2][1] == ("Client-Initiate",)
+    named = service.run_list(None, _settings(), definition="Onboarding", kind="release")
+    assert named["definition"] == "Onboarding"
+    assert f.calls[-2][1] == ("Onboarding",)
 
 
 def test_run_list_scrubs_free_text(monkeypatch):
@@ -162,7 +162,7 @@ def test_run_show_release_includes_expected_stages_and_verdict(monkeypatch):
 
 
 def test_run_show_initiate_release_uses_initiate_verdict(monkeypatch):
-    rel = _release(releaseDefinition={"id": 9, "name": "Client-Initiate"})
+    rel = _release(releaseDefinition={"id": 9, "name": "Onboarding"})
     f = Fake(monkeypatch, release=rel)
     out = service.run_show(None, _settings(), release_id=5001)
     assert "get_build_tags" not in f.names()
@@ -296,8 +296,8 @@ def test_run_status_release_gives_verdict(monkeypatch):
 
 
 def test_run_status_initiate_uses_initiate_verdict(monkeypatch):
-    rel = _release(releaseDefinition={"id": 9, "name": "client-initiate"})
-    # DAB Init skipped with run_dab=false would pass; here every job of every stage succeeded.
+    rel = _release(releaseDefinition={"id": 9, "name": "onboarding"})
+    # DAB skipped with run_dab=false would pass; here every job of every stage succeeded.
     f = Fake(monkeypatch, release=rel)
     out = service.run_status(None, _settings(), release_id=5001)
     assert "get_build_tags" not in f.names()

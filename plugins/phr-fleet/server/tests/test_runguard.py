@@ -19,7 +19,7 @@ def make(**kw):
 def run_step(kind="run_ci", target="PHR-ABC", step_target=None, **over):
     params = {"target": target, "org": "o", "project": "p", "definition_name": target}
     if kind == "run_initiate":
-        params.update(definition_name="Client-Initiate", client_code="abc")
+        params.update(definition_name="Onboarding", client_code="abc")
     params.update(over)
     params = {k: v for k, v in params.items() if v is not None}
     return Step("1", kind, target if step_target is None else step_target, "s", "perm", params)
@@ -152,7 +152,7 @@ def test_settings_from_env_refuse_initiate_release_naming_a_client():
         Settings.from_env(env)
 
 
-@pytest.mark.parametrize("ok", ["Client-Initiate", "CI-2", "Client Initiate (QA)"])
+@pytest.mark.parametrize("ok", ["Onboarding", "CI-2", "Onboarding (QA)"])
 def test_settings_accept_ordinary_initiate_release(ok):
     assert make(initiate_release=ok).initiate_release == ok
 

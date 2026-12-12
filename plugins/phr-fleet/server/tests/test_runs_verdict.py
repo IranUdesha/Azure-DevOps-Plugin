@@ -342,7 +342,7 @@ def test_predecessor_cycle_is_unknown():
     assert "Deploy DB" in verdict.detail
 
 
-# ---- Client-Initiate --------------------------------------------------------------
+# ---- Onboarding --------------------------------------------------------------
 
 def _job_steps(*statuses):
     return [{"id": 1, "attempt": 1, "status": "succeeded",
@@ -362,7 +362,7 @@ def _initiate(run_dab="true", db_status="succeeded", dab_status="succeeded", dab
             {"id": 21, "name": "DB User", "rank": 1, "status": db_status,
              "conditions": [{"name": "ReleaseStarted", "conditionType": "event", "value": ""}],
              "preDeployApprovals": [], "deploySteps": _job_steps("succeeded")},
-            {"id": 22, "name": "DAB Init", "rank": 2, "status": dab_status,
+            {"id": 22, "name": "DAB", "rank": 2, "status": dab_status,
              "conditions": [{"name": "DB User", "conditionType": "environmentState", "value": "4"}],
              "preDeployApprovals": [], "deploySteps": _job_steps(*dab_jobs) if dab_jobs else []},
         ]}
@@ -377,6 +377,15 @@ def test_initiate_both_succeeded_passes():
 def test_initiate_skipped_dab_init_passes():
     verdict = initiate_verdict(_initiate(run_dab="false", dab_jobs=("skipped",)))
     assert verdict.state == "passed"
+    assert "skipped" in _by_name(verdict.stages)["DAB"].reason
+
+
+def test_initiate_skipped_stage_named_dab_init_passes():
+    # "DAB Init" (the design's name) is judged like "DAB" (the live name).
+    release = _initiate(run_dab="false", dab_jobs=("skipped",))
+    release["environments"][1]["name"] = "DAB Init"
+    verdict = initiate_verdict(release)
+    assert verdict.state == "passed"
     assert "skipped" in _by_name(verdict.stages)["DAB Init"].reason
 
 
@@ -386,20 +395,20 @@ def test_initiate_skipped_dab_init_not_succeeded_fails(status):
     verdict = initiate_verdict(_initiate(run_dab=" False ", dab_status=status,
                                          dab_jobs=("skipped", "skipped")))
     assert verdict.state == "failed"
-    assert "DAB Init" in verdict.detail
+    assert "DAB" in verdict.detail
 
 
 def test_initiate_dab_init_failed_fails():
     verdict = initiate_verdict(_initiate(run_dab="true", dab_status="rejected", dab_jobs=("failed",)))
     assert verdict.state == "failed"
-    assert "DAB Init" in verdict.detail
+    assert "DAB" in verdict.detail
 
 
 def test_initiate_dab_skipped_but_run_dab_true_fails():
     # A job skipped by its condition leaves the stage succeeded; with run_dab=true that is a failure.
     verdict = initiate_verdict(_initiate(run_dab="true", dab_status="succeeded", dab_jobs=("skipped",)))
     assert verdict.state == "failed"
-    assert "DAB Init" in verdict.detail
+    assert "DAB" in verdict.detail
 
 
 def test_initiate_missing_run_dab_means_true():
@@ -431,7 +440,7 @@ def test_initiate_db_user_failed_fails():
 
 def test_initiate_pending_approval_waits():
     release = _initiate(dab_status="notStarted", dab_jobs=())
-    _env(release, "DAB Init")["preDeployApprovals"] = [{"id": 1, "status": "pending"}]
+    _env(release, "DAB")["preDeployApprovals"] = [{"id": 1, "status": "pending"}]
     assert initiate_verdict(release).state == "waiting_for_approval"
 
 

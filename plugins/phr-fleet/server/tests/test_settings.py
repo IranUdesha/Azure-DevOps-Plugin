@@ -222,11 +222,11 @@ def test_bad_batch_settings_refused(var, val):
 
 @pytest.mark.parametrize("raw", ["", "  ", "${user_config.phr_initiate_release}"])
 def test_initiate_release_default_and_env(raw):
-    assert Settings.from_env(TARGET).initiate_release == "Client-Initiate"
-    assert make().initiate_release == "Client-Initiate"
+    assert Settings.from_env(TARGET).initiate_release == "Onboarding"
+    assert make().initiate_release == "Onboarding"
     assert Settings.from_env({**TARGET, "PHR_INITIATE_RELEASE": "CI-2"}).initiate_release == "CI-2"
     assert Settings.from_env({**TARGET, "PHR_INITIATE_RELEASE": " CI-2 "}).initiate_release == "CI-2"
-    assert Settings.from_env({**TARGET, "PHR_INITIATE_RELEASE": raw}).initiate_release == "Client-Initiate"
+    assert Settings.from_env({**TARGET, "PHR_INITIATE_RELEASE": raw}).initiate_release == "Onboarding"
 
 
 # ------------------------------------------------------- org name or URL (ADR-0017)

@@ -24,7 +24,7 @@ carries ``client_code``. ``guard_run`` fails closed (PermissionError) unless:
 
 Test phase (ADR-0026): ``RUN_SCOPE = "template"`` is a module constant, never a setting.
 While it holds, only the template's pipelines may run: the target must equal both
-``PHR_RELEASE_TEMPLATE`` and ``PHR_REPO_TEMPLATE`` (e.g. ``PHR-ABC``; Client-Initiate with
+``PHR_RELEASE_TEMPLATE`` and ``PHR_REPO_TEMPLATE`` (e.g. ``PHR-ABC``; the Onboarding release with
 ``client_code`` ``abc``). When the two settings name different clients, nothing may run.
 Every other target is refused with ``TEST_PHASE_MESSAGE``. Plan builders call ``check_run_target`` too, so no
 plan for another client is saved. ``RUN_SCOPE = "project"`` (a later version, with its
@@ -108,7 +108,7 @@ def guard_run(step: Step, settings: Settings) -> None:
         if problem:
             raise PermissionError(f"run guard: {problem}; nothing was started")
         if definition != settings.initiate_release:
-            raise _refuse(step, f"names definition {definition!r}, not the Client-Initiate release "
+            raise _refuse(step, f"names definition {definition!r}, not the Onboarding release "
                                 f"{settings.initiate_release!r} (PHR_INITIATE_RELEASE)")
         if params.get("client_code") != client_code(target).lower():
             raise _refuse(step, f"has client_code {params.get('client_code')!r}, not "

@@ -20,7 +20,7 @@ Help the user connect the phr-fleet plugin to Azure DevOps, then check the conne
 | Most clients in one batch (`batch_max`, `PHR_BATCH_MAX`) | `100` | The largest sheet or batch. A bigger sheet is refused: split it. Leave the default. |
 | Clients applied at once (`apply_workers`, `PHR_APPLY_WORKERS`) | `4` | How many clients a batch applies in parallel, 1 to 8. Leave the default. |
 | Most clients in one batch run from Claude Code (`mcp_batch_max`, `PHR_MCP_BATCH_MAX`) | `20` | A bigger batch is applied with the `phr-fleet` command line in the user's own terminal. Leave the default. |
-| Client-Initiate release pipeline (`phr_initiate_release`, `PHR_INITIATE_RELEASE`) | `Client-Initiate` | The release definition `run_plan_initiate` queues. It is only run, never written. Leave the default. |
+| Onboarding release pipeline (`phr_initiate_release`, `PHR_INITIATE_RELEASE`) | `Onboarding` | The release definition `run_plan_initiate` queues. It is only run, never written. Leave the default. If it was saved as `Client-Initiate` (the default before 0.11.2), change it to `Onboarding`: a saved value is not replaced by the new default (ADR-0027). |
 | Personal access token (`ado_pat`) | none | Signs every Azure DevOps call as the user. Stored by Claude Code as a sensitive value. |
 
 There is no write allowlist. `PHR_WRITE_TARGETS` is no longer used (ADR-0020): if it is still set, it is ignored with a notice, and no option for it exists. Every apply instead needs the user to type the plan or batch id and the number of clients it changes. The two templates are never written.

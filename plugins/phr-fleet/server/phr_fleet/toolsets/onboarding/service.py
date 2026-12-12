@@ -45,7 +45,7 @@ def _last_run(fn: Callable[[], Any], name: str, warnings: List[str]) -> Any:
 
 
 def _last_runs(ado: Any, settings: Any, name: str, warnings: List[str]) -> Dict[str, Any]:
-    """Latest CI build, latest release and Client-Initiate state. Ids and states only: no free text."""
+    """Latest CI build, latest release and Onboarding release state. Ids and states only: no free text."""
     def latest(kind: str) -> Any:
         runs_ = runs.run_list(ado, settings, client=name, kind=kind, top=1)["runs"]
         return runs_[0] if runs_ else None

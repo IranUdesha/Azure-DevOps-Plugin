@@ -149,12 +149,12 @@ def test_inspect_runs_read_error_is_a_note(patched, monkeypatch):
     monkeypatch.setattr(service.runs, "run_list",
                         _fake_run_list(ci=AdoError(403, "Forbidden", "https://x"), release=REL_RUN))
     monkeypatch.setattr(service.initiate, "history",
-                        lambda *a, **kw: (_ for _ in ()).throw(ValueError("no Client-Initiate definition")))
+                        lambda *a, **kw: (_ for _ in ()).throw(ValueError("no Onboarding definition")))
     out = service.inspect_client(object(), SETTINGS, "ril")
     assert out["last_runs"] == {"ci": None, "release": {"id": 5001, "status": "active"},
                                 "client_initiate": None}
     assert any(w.startswith("last_runs.ci") and "403" in w and "missing scope?" in w for w in out["warnings"])
-    assert any(w.startswith("last_runs.client_initiate") and "no Client-Initiate definition" in w
+    assert any(w.startswith("last_runs.client_initiate") and "no Onboarding definition" in w
                for w in out["warnings"])
     assert not any(w.startswith("last_runs.release") for w in out["warnings"])
     for k in SECTIONS:                       # a run-read failure never touches the sections

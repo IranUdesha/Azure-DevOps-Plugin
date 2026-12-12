@@ -163,7 +163,7 @@ def test_client_runs_covers_the_flow():
 
 
 def test_runs_skills_never_offer_rotate_or_update_location():
-    """Client-Initiate always runs with rotate_password and update_location off; no skill offers to change that."""
+    """The Onboarding release always runs with rotate_password and update_location off; no skill offers to change that."""
     for name in ("client-runs", "client-onboard"):
         body = _text(name)
         for line in body.splitlines():

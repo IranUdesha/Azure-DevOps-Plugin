@@ -1,46 +1,46 @@
-"""Client-Initiate run plans (spec 1, 3 decisions 6-8, (b), (e), 5.2, 5.3, 5.8):
+"""Onboarding release run plans (spec 1, 3 decisions 6-8, (b), (e), 5.2, 5.3, 5.8):
 ``run_plan_initiate`` and the ``run_initiate`` ensurer. No MCP code.
 
-Client-Initiate (``Settings.initiate_release``) is a classic release with queue-time
+The Onboarding release (``Settings.initiate_release``) is a classic release with queue-time
 variables ``client_code``, ``db_server_name``, ``db_name``, ``site_name``, ``email``,
 ``rotate_password``, ``update_location`` and ``run_dab``. Stage 1 **DB User** is
-idempotent; stage 2 **DAB Init** is NOT: it rotates the DAB user's password and
+idempotent; stage 2 **DAB** is NOT: it rotates the DAB user's password and
 overwrites ``DAB_info``, so re-running it on a live client breaks that client.
 
-History (``history``): every release of the Client-Initiate definition (all pages), each
+History (``history``): every release of the Onboarding definition (all pages), each
 read in full, matched on its ``client_code`` variable, newest (highest id) first. A
 release that cannot be read is an error, never skipped: a missed release could mean
 ``run_dab=true`` on a live client. So is a release with no readable ``client_code``
 (missing, empty or secret): the error names the release id. ``client_code`` is compared trimmed and in lower case
-(Client-Initiate takes lower case only; a wider match can only find more history, the
-safe direction). DAB Init *succeeded* means Azure DevOps reports the stage ``succeeded``
-and its jobs were not all skipped (a skipped DAB Init, ``run_dab=false``, set nothing up).
+(the Onboarding release takes lower case only; a wider match can only find more history, the
+safe direction). DAB *succeeded* means Azure DevOps reports the stage ``succeeded``
+and its jobs were not all skipped (a skipped DAB, ``run_dab=false``, set nothing up).
 
 Still running (``History.running_release_id``, ``check_not_running``): a plan, and apply,
-is refused while a matching release (not abandoned) has DB User or DAB Init unfinished:
+is refused while a matching release (not abandoned) has DB User or DAB unfinished:
 either stage ``inProgress``, ``queued``, ``scheduled`` or waiting for an approval; DB User
-``notStarted``/``undefined``; or DAB Init ``notStarted``/``undefined`` after DB User
-succeeded (or partially succeeded). A DAB Init that never starts because DB User failed is
-final. Otherwise a second DAB Init could start while the first is still going.
+``notStarted``/``undefined``; or DAB ``notStarted``/``undefined`` after DB User
+succeeded (or partially succeeded). A DAB that never starts because DB User failed is
+final. Otherwise a second DAB could start while the first is still going.
 
 Re-run rule (decision 6, ``decide_run_dab``): no earlier release -> ``run_dab=true``;
-found with DAB Init succeeded -> ``run_dab=false``; found but DAB Init never succeeded
+found with DAB succeeded -> ``run_dab=false``; found but DAB never succeeded
 -> ``run_dab=true`` with an ``attention:`` note in the plan's warnings and step summary.
 ``rotate_password`` and ``update_location`` are not params: apply always sends ``"false"``.
 
 Test-phase DB lock (decision 8, ``reference_db``): while ``core.runguard.RUN_SCOPE`` is
 ``"template"``, ``db_server_name``/``db_name`` must equal the template release
 definition's (``PHR_RELEASE_TEMPLATE``) release-level variables or, if either is absent
-there (missing, empty or secret), the latest Client-Initiate release for the template's
+there (missing, empty or secret), the latest Onboarding release for the template's
 code; no reference refuses. Checked at plan time and again at apply.
 
-Validation (as Client-Initiate's Job 1; values are refused, never corrected):
+Validation (as the Onboarding release's Job 1; values are refused, never corrected):
 ``client_code`` is the canonical target's code in lower case, ``[a-z0-9-]+``;
 ``db_server_name`` only lower-case letters, digits, ``-`` and ``.``; ``db_name`` and
 ``site_name`` non-empty without leading or trailing spaces; ``email`` exactly one ``@``.
 
 Prerequisites at plan time (5.3): the client's release definition ``PHR-<CODE>`` exists;
-every deployment group used by the Client-Initiate definition's deployment-group jobs has
+every deployment group used by the Onboarding definition's deployment-group jobs has
 a target tagged ``db_server_name`` (a definition with no deployment-group job is refused:
 the check must not pass with nothing checked). The App Configuration ``srv-<db_server_name>``
 entries and the database cannot be checked by the plugin; the plan text asks the user to
@@ -50,7 +50,7 @@ Apply (``InitiateEnsurer``, the duplicate guard of ``plans.RunEnsurer``): the ru
 values validated again; stale check on the definition id and revision; the DB lock again
 (test phase); the deployment group agent check again; no earlier release still
 running; the re-run rule evaluated again must give the planned ``run_dab``
-("Client-Initiate history changed: make a new plan"); then the write-ahead record and
+("Onboarding release history changed: make a new plan"); then the write-ahead record and
 ``create_release`` with the definition's default artifacts (none sent; LIVE CHECK) and a
 ``description`` starting with the step's marker, which ``check`` searches for.
 """
@@ -70,7 +70,7 @@ from ...core.settings import Settings, initiate_release_problem
 from . import rest
 from .plans import (_BASE, MAX_SUMMARY, RunEnsurer, _finish, _release_definition, _revision, marker,
                     release_by_marker)
-from .verdict import DAB_INIT, PASSED, _job_statuses, _waiting, initiate_verdict
+from .verdict import DAB_STAGES, PASSED, _job_statuses, _waiting, initiate_verdict
 
 __all__ = ["KINDS", "RUN_INITIATE", "REQUIRED_PARAMS", "HISTORY_CHANGED", "History", "history",
            "decide_run_dab", "check_not_running", "initiate_passed", "reference_db", "validate", "plan_run_initiate",
@@ -83,7 +83,7 @@ REQUIRED_PARAMS: Dict[str, Tuple[str, ...]] = {
     RUN_INITIATE: (*_BASE, "definition_revision", "client_code", "db_server_name", "db_name", "site_name",
                    "email", "run_dab"),
 }
-HISTORY_CHANGED = "Client-Initiate history changed: make a new plan"
+HISTORY_CHANGED = "Onboarding release history changed: make a new plan"
 DB_USER = "db user"
 _ACTIVE = {"inprogress", "queued", "scheduled"}
 _NOT_STARTED = {"notstarted", "undefined", ""}
@@ -128,12 +128,12 @@ def _initiate_definition_ref(ado: Any, settings: Settings) -> Dict[str, Any]:
     ref = rest.get_release_definition_by_name(ado, settings.initiate_release)
     if not ref or not ref.get("id"):
         raise ValueError(f"there is no release definition named {settings.initiate_release} "
-                         "(PHR_INITIATE_RELEASE), so Client-Initiate history cannot be read")
+                         "(PHR_INITIATE_RELEASE), so Onboarding release history cannot be read")
     return ref
 
 
 def _matching_releases(ado: Any, settings: Settings, code: str) -> List[Dict[str, Any]]:
-    """Every Client-Initiate release (full) whose ``client_code`` is ``code``, newest first."""
+    """Every Onboarding release (full) whose ``client_code`` is ``code``, newest first."""
     want = str(code).strip().lower()
     ref = _initiate_definition_ref(ado, settings)
     listed = rest.list_releases(ado, int(ref["id"]), top=None)
@@ -143,8 +143,8 @@ def _matching_releases(ado: Any, settings: Settings, code: str) -> List[Dict[str
         release = rest.get_release(ado, rid)          # an error propagates: never skip a release
         value = _var(release.get("variables"), "client_code")
         if value is None:                             # never skipped: it could be this client's
-            raise ValueError(f"Client-Initiate release {rid} has no readable client_code (missing, empty or "
-                             "secret), so the Client-Initiate history cannot be checked; ask the DevOps "
+            raise ValueError(f"Onboarding release {rid} has no readable client_code (missing, empty or "
+                             "secret), so the Onboarding release history cannot be checked; ask the DevOps "
                              "Engineer to look at that release")
         if value.strip().lower() == want:
             out.append(release)
@@ -153,7 +153,7 @@ def _matching_releases(ado: Any, settings: Settings, code: str) -> List[Dict[str
 
 def _dab_init_succeeded(release: Mapping[str, Any]) -> bool:
     for env in release.get("environments") or []:
-        if not isinstance(env, dict) or str(env.get("name", "")).strip().lower() != DAB_INIT:
+        if not isinstance(env, dict) or str(env.get("name", "")).strip().lower() not in DAB_STAGES:
             continue
         if str(env.get("status") or "").lower() != "succeeded":
             return False
@@ -162,18 +162,20 @@ def _dab_init_succeeded(release: Mapping[str, Any]) -> bool:
     return False
 
 
-def _stage(release: Mapping[str, Any], name: str) -> Optional[Mapping[str, Any]]:
+def _stage(release: Mapping[str, Any], names: Any) -> Optional[Mapping[str, Any]]:
+    """The first stage whose lower-case name is ``names`` (a string) or one of ``names`` (a set)."""
+    wanted = {names} if isinstance(names, str) else set(names)
     for env in release.get("environments") or []:
-        if isinstance(env, dict) and str(env.get("name", "")).strip().lower() == name:
+        if isinstance(env, dict) and str(env.get("name", "")).strip().lower() in wanted:
             return env
     return None
 
 
 def _still_running(release: Mapping[str, Any]) -> bool:
-    """True while DB User or DAB Init of ``release`` may still run (module docstring)."""
+    """True while DB User or DAB of ``release`` may still run (module docstring)."""
     if str(release.get("status") or "").lower() == "abandoned":
         return False
-    db_user, dab = _stage(release, DB_USER), _stage(release, DAB_INIT)
+    db_user, dab = _stage(release, DB_USER), _stage(release, DAB_STAGES)
     for env in (db_user, dab):
         if env is not None and (str(env.get("status") or "").lower() in _ACTIVE or _waiting(env)):
             return True
@@ -186,7 +188,7 @@ def _still_running(release: Mapping[str, Any]) -> bool:
 
 # ------------------------------------------------------------------ history
 def history(ado: Any, settings: Settings, code: str) -> History:
-    """Client-Initiate history of client ``code`` (lower case, e.g. ``abc``). Reads only."""
+    """Onboarding release history of client ``code`` (lower case, e.g. ``abc``). Reads only."""
     releases = _matching_releases(ado, settings, code)
     if not releases:
         return History(False, False, None, None, None)
@@ -200,10 +202,10 @@ def history(ado: Any, settings: Settings, code: str) -> History:
 
 
 def check_not_running(h: History, tail: str) -> None:
-    """Raise ValueError while an earlier Client-Initiate release of the client is still
+    """Raise ValueError while an earlier Onboarding release of the client is still
     running (plan time and apply; ``tail`` ends the message)."""
     if h.running_release_id is not None:
-        raise ValueError(f"an earlier Client-Initiate release {h.running_release_id} is still running: wait for "
+        raise ValueError(f"an earlier Onboarding release {h.running_release_id} is still running: wait for "
                          "it to finish (or abandon it in Azure DevOps if it will never finish), then make a "
                          f"new plan; {tail}")
 
@@ -214,14 +216,14 @@ def decide_run_dab(h: History) -> Tuple[bool, Optional[str]]:
         return True, None
     if h.dab_init_succeeded:
         return False, None
-    return True, (f"attention: Client-Initiate ran before for this client (latest release "
-                  f"{h.latest_release_id}) but DAB Init never succeeded; run_dab=true runs DAB Init "
+    return True, (f"attention: the Onboarding release ran before for this client (latest release "
+                  f"{h.latest_release_id}) but DAB never succeeded; run_dab=true runs DAB "
                   "again, which rotates the DAB user's password and overwrites DAB_info: make sure "
                   "the client is not live before applying")
 
 
 def initiate_passed(ado: Any, settings: Settings, code: str) -> bool:
-    """True when client ``code``'s latest Client-Initiate release has the verdict
+    """True when client ``code``'s latest Onboarding release has the verdict
     ``passed`` (spec (b); used by ``plans.plan_run_ci`` refusal 4)."""
     releases = _matching_releases(ado, settings, code)
     return bool(releases) and initiate_verdict(releases[0]).state == PASSED
@@ -254,7 +256,7 @@ def _check_db_lock(ado: Any, settings: Settings, db_server_name: str, db_name: s
 
 # --------------------------------------------------------------- validation
 def validate(code: Any, db_server_name: Any, db_name: Any, site_name: Any, email: Any) -> None:
-    """Raise ValueError unless the values pass Client-Initiate's Job 1 checks (refused,
+    """Raise ValueError unless the values pass the Onboarding release's Job 1 checks (refused,
     never corrected)."""
     if not isinstance(code, str) or _CODE_RE.fullmatch(code) is None:
         raise ValueError(f"client_code {code!r} must be lower-case letters, digits and '-'")
@@ -312,7 +314,7 @@ def _check_agents(ado: Any, defn: Mapping[str, Any], db_server_name: str,
 # ------------------------------------------------------------------ planning
 def plan_run_initiate(ado: Any, settings: Settings, client: str, db_server_name: str, db_name: str,
                       site_name: str, email: str) -> Tuple[Plan, Dict[str, Any]]:
-    """Plan a Client-Initiate release for ``client`` and save it. Reads only."""
+    """Plan an Onboarding release for ``client`` and save it. Reads only."""
     check_run_target(settings, client)
     problem = initiate_release_problem(settings)
     if problem:
@@ -324,7 +326,7 @@ def plan_run_initiate(ado: Any, settings: Settings, client: str, db_server_name:
     own = rest.get_release_definition_by_name(ado, name)
     if not own or not own.get("id"):
         raise ValueError(f"{name}: there is no release definition named {name}; onboard the client "
-                         "(client_plan_onboard) before Client-Initiate; nothing was planned")
+                         "(client_plan_onboard) before the Onboarding release; nothing was planned")
     defn = _release_definition(ado, settings.initiate_release)
     revision = _revision(defn, "release definition")
     _check_agents(ado, defn, db_server_name)
@@ -340,7 +342,7 @@ def plan_run_initiate(ado: Any, settings: Settings, client: str, db_server_name:
     summary = f"Create a {settings.initiate_release} release (definition {defn['id']}) for {name}: " \
               f"client_code={code}, run_dab={flag}"
     if note:
-        summary = "attention: DAB Init never succeeded before. " + summary
+        summary = "attention: DAB never succeeded before. " + summary
     step = Step("1", RUN_INITIATE, name, scrub(summary, cap=MAX_SUMMARY), PERMISSION, params)
     values = [("client_code", code), ("db_server_name", db_server_name), ("db_name", db_name),
               ("site_name", site_name), ("email", email), ("run_dab", flag),
@@ -350,7 +352,7 @@ def plan_run_initiate(ado: Any, settings: Settings, client: str, db_server_name:
         ["", "Confirm before applying (the plugin cannot check these):",
          f"- the App Configuration entries srv-{db_server_name} exist",
          f"- the database {db_name} exists on {db_server_name}"])
-    return _finish(settings, f"Run Client-Initiate: {name} (run_dab={flag})", step,
+    return _finish(settings, f"Run Onboarding: {name} (run_dab={flag})", step,
                    [note] if note else [], extra=extra)
 
 
@@ -390,7 +392,7 @@ class InitiateEnsurer(RunEnsurer):
         variables = {"client_code": p["client_code"], "db_server_name": p["db_server_name"],
                      "db_name": p["db_name"], "site_name": p["site_name"], "email": p["email"],
                      "run_dab": flag, "rotate_password": "false", "update_location": "false"}
-        description = (f"{marker(p['plan_id'], step.id)}: Client-Initiate for {p['client_code']} by phr-fleet "
+        description = (f"{marker(p['plan_id'], step.id)}: Onboarding for {p['client_code']} by phr-fleet "
                        f"(run_dab={flag})")
 
         def write() -> Any:

@@ -11,7 +11,7 @@
 | PHR_BATCH_MAX        | no       | Most clients one batch may hold (default 100)  |
 | PHR_APPLY_WORKERS    | no       | Clients a batch applies at once, 1-8 (default 4) |
 | PHR_MCP_BATCH_MAX    | no       | Most clients a batch run from the MCP server may hold (default 20) |
-| PHR_INITIATE_RELEASE | no       | Client-Initiate release definition, run only (default Client-Initiate) |
+| PHR_INITIATE_RELEASE | no       | Onboarding release definition, run only (default Onboarding) |
 
 ``Settings.release_template`` holds PHR_RELEASE_TEMPLATE; ``Settings.repo_template`` holds
 PHR_REPO_TEMPLATE. The release setting's old name is never read (see RENAMED_ENV).
@@ -33,7 +33,7 @@ the user to type the plan (or batch) id and the number of clients it changes
 (``core.guard.check_confirm``). The old PHR_WRITE_TARGETS variable is ignored; when it is
 set, ``Settings.notices`` says so. An empty batch setting (or an empty
 PHR_INITIATE_RELEASE) means its default (the plugin's userConfig may pass an empty string).
-PHR_INITIATE_RELEASE names the Client-Initiate release definition; the plugin only runs it,
+PHR_INITIATE_RELEASE names the Onboarding release definition; the plugin only runs it,
 never writes it (``core.runguard``). It may not name a client's or a template's definition
 (``initiate_release_problem``): a value like ``PHR-RIL`` (or ``ril`` naming a template) would
 let a ``run_initiate`` step start that client's release, so Settings refuses it (ConfigError)
@@ -62,7 +62,7 @@ DEFAULT_BATCH_MAX = 100
 DEFAULT_APPLY_WORKERS = 4
 MAX_APPLY_WORKERS = 8
 DEFAULT_MCP_BATCH_MAX = 20
-DEFAULT_INITIATE_RELEASE = "Client-Initiate"
+DEFAULT_INITIATE_RELEASE = "Onboarding"
 
 # Azure DevOps organization names: letters, digits and hyphens, starting and ending
 # with a letter or digit, at most 50 characters.
@@ -171,11 +171,11 @@ def initiate_release_problem(settings: "Settings") -> Optional[str]:
     """Why ``settings.initiate_release`` may not be used, or None when it may. Refused: a
     client name in the ``PHR-<CODE>`` form (any case: a client's own release definition) and
     either template (compared in canonical form, so ``abc`` names ``PHR-ABC`` too). A bare
-    name such as ``Client-Initiate`` is accepted, although ``client_name`` would also read it
+    name such as ``Onboarding`` is accepted, although ``client_name`` would also read it
     as a code: only the ``PHR-`` form names a client's definition."""
     value = settings.initiate_release
     if not isinstance(value, str) or not value.strip():
-        return "PHR_INITIATE_RELEASE is empty: give the Client-Initiate release definition's name"
+        return "PHR_INITIATE_RELEASE is empty: give the Onboarding release definition's name"
     raw = value.strip()
     names_client = False
     if raw.upper().startswith("PHR-"):
@@ -186,7 +186,7 @@ def initiate_release_problem(settings: "Settings") -> Optional[str]:
             pass
     if names_client or settings.is_template(raw):
         return (f"PHR_INITIATE_RELEASE {raw!r} names a client's or a template's release definition, "
-                "not Client-Initiate: set it to the Client-Initiate release definition's name")
+                "not the Onboarding release: set it to the Onboarding release definition's name")
     return None
 
 

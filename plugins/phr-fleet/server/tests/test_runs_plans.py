@@ -175,7 +175,7 @@ def settings(tmp_path):
 
 @pytest.fixture
 def initiate(monkeypatch):
-    """Client-Initiate history (T7) is mocked: the default answer is 'passed'."""
+    """Onboarding release history (T7) is mocked: the default answer is 'passed'."""
     state = {"passed": True, "calls": 0}
 
     def fake(ado, settings, code):
@@ -234,7 +234,7 @@ def test_plan_ci_text_warns_production(settings, initiate):
     assert p["definition_revision"] == 3 and p["branch"] == "main" and p["plan_id"] == plan.id
     assert PlanStore(settings.plans_dir).load(plan.id).to_dict() == plan.to_dict()
     assert ado.writes() == []
-    assert initiate["calls"] == 0      # a succeeded main build exists: Client-Initiate not asked
+    assert initiate["calls"] == 0      # a succeeded main build exists: the Onboarding release not asked
 
 
 def test_refusal4_without_initiate_or_builds(settings, initiate):
@@ -244,10 +244,10 @@ def test_refusal4_without_initiate_or_builds(settings, initiate):
     initiate["passed"] = False
     with pytest.raises(ValueError) as ei:
         plans.plan_run_ci(ado, settings, "PHR-ABC")
-    assert "run Client-Initiate first (run_plan_initiate)" in str(ei.value)
+    assert "run the Onboarding release first (run_plan_initiate)" in str(ei.value)
     assert initiate["code"] == "abc"
     assert _plan_files(settings) == []
-    initiate["passed"] = True                 # Client-Initiate passed: allowed without builds
+    initiate["passed"] = True                 # the Onboarding release passed: allowed without builds
     plan, _ = plans.plan_run_ci(ado, settings, "PHR-ABC")
     assert plan.steps[0].kind == "run_ci"
 
@@ -826,8 +826,8 @@ def test_outcome_unknown_names_where_to_look_for_release(settings):
     st.kind = "run_redeploy"
     assert plans.where_to_look(st) == 'run_list(client="PHR-ABC", kind="release")'
     st.kind = "run_initiate"
-    st.params["definition_name"] = "Client-Initiate"
-    assert plans.where_to_look(st) == 'run_list(definition="Client-Initiate", kind="release")'
+    st.params["definition_name"] = "Onboarding"
+    assert plans.where_to_look(st) == 'run_list(definition="Onboarding", kind="release")'
 
 
 def test_unreadable_run_record_uses_poll_first_wording(settings, initiate):

@@ -39,7 +39,9 @@ _SUCCEEDED = {"succeeded"}
 _FAILED = {"rejected", "canceled", "partiallysucceeded", "failed"}
 _UNFINISHED = {"notstarted", "inprogress", "queued", "scheduled", "undefined"}
 
-DAB_INIT = "dab init"
+# The Onboarding release's second stage, lower case. It is named "DAB" (checked live on
+# definition 32); "DAB", the name the design used, is accepted too.
+DAB_STAGES = frozenset({"dab", "dab init"})
 
 
 @dataclass
@@ -286,7 +288,7 @@ def _run_dab(release: Dict[str, Any]) -> bool:
     var = (release.get("variables") or {}).get("run_dab")
     value = var.get("value") if isinstance(var, dict) else var
     if value is None:
-        return True                       # the Client-Initiate default
+        return True                       # the Onboarding default
     return str(value).strip().lower() != "false"
 
 
@@ -303,7 +305,7 @@ def _job_statuses(env: Dict[str, Any]) -> List[str]:
 
 
 def initiate_verdict(release: Dict[str, Any]) -> Verdict:
-    """The verdict of a Client-Initiate release: both stages are expected. DAB Init passes
+    """The verdict of an Onboarding release: both stages are expected. DAB passes
     when Azure DevOps reports it `succeeded`; if every job in it was skipped, only when
     run_dab is false (decision e). Every job skipped while run_dab is true is a failure."""
     envs = _ordered(release)
@@ -319,7 +321,7 @@ def initiate_verdict(release: Dict[str, Any]) -> Verdict:
         status = _status(env).lower()
         # Spec 5.8: judged by the status Azure DevOps reports. Only a `succeeded` stage may
         # pass by run_dab=false; rejected / partiallySucceeded go through _outcome and fail.
-        if name.strip().lower() == DAB_INIT and all_skipped and status in _SUCCEEDED:
+        if name.strip().lower() in DAB_STAGES and all_skipped and status in _SUCCEEDED:
             if run_dab:
                 view = _view(env, True, "every job was skipped although run_dab is true")
                 outcomes.append((FAILED, f"stage '{name}': every job was skipped although run_dab is true"))
@@ -327,7 +329,7 @@ def initiate_verdict(release: Dict[str, Any]) -> Verdict:
                 view = _view(env, True, "every job skipped by run_dab=false (counts as a pass)")
                 outcomes.append((PASSED, ""))
         else:
-            view = _view(env, True, "Client-Initiate stage")
+            view = _view(env, True, "Onboarding stage")
             outcomes.append(_outcome(view))
         stages.append(view)
     return _judge(stages, outcomes)

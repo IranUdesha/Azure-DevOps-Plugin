@@ -1,4 +1,4 @@
-"""Client-Initiate plans (toolsets.runs.initiate): history, re-run rule (decision 6),
+"""Onboarding release plans (toolsets.runs.initiate): history, re-run rule (decision 6),
 test-phase DB lock (decision 8), prerequisites (5.3), apply with the duplicate guard."""
 import copy
 
@@ -31,7 +31,7 @@ def _env(eid, name, status, jobs):
 
 
 class FakeAdo:
-    """Release definitions, Client-Initiate releases and deployment targets in memory."""
+    """Release definitions, Onboarding releases and deployment targets in memory."""
 
     core = CORE
     rm = RM
@@ -43,12 +43,12 @@ class FakeAdo:
                 "variables": {"DB_Server_Name": {"value": SERVER}, "db_name": {"value": DB}},
                 "environments": []},
             2: {"id": 2, "name": "PHR-RIL", "revision": 4, "variables": {}, "environments": []},
-            INIT_DEF_ID: {"id": INIT_DEF_ID, "name": "Client-Initiate", "revision": 5, "variables": {},
+            INIT_DEF_ID: {"id": INIT_DEF_ID, "name": "Onboarding", "revision": 5, "variables": {},
                           "environments": [
                               {"id": 1, "name": "DB User", "deployPhases": [
                                   {"name": "Job 1", "phaseType": "machineGroupBasedDeployment",
                                    "deploymentInput": {"queueId": GROUP_ID, "tags": ["$(db_server_name)"]}}]},
-                              {"id": 2, "name": "DAB Init", "deployPhases": [
+                              {"id": 2, "name": "DAB", "deployPhases": [
                                   {"name": "Job 1", "phaseType": 4,
                                    "deploymentInput": {"queueId": GROUP_ID}}]}]},
         }
@@ -67,10 +67,10 @@ class FakeAdo:
                      "email": {"value": "ops@example.com"}, "run_dab": {"value": run_dab}}
         self.releases[rid] = {
             "id": rid, "name": f"Release-{rid}", "description": description,
-            "releaseDefinition": {"id": INIT_DEF_ID, "name": "Client-Initiate"},
+            "releaseDefinition": {"id": INIT_DEF_ID, "name": "Onboarding"},
             "variables": variables,
             "environments": [_env(1, "DB User", db_user, ["succeeded"]),
-                             _env(2, "DAB Init", dab, list(dab_jobs) if dab_jobs is not None else None)],
+                             _env(2, "DAB", dab, list(dab_jobs) if dab_jobs is not None else None)],
             "_links": {"web": {"href": f"https://web/release/{rid}"}}}
         return self.releases[rid]
 
@@ -160,7 +160,7 @@ def test_decide_run_dab_three_cases():
                               db_server_name=SERVER, db_name=DB)
     run_dab, note = initiate.decide_run_dab(failed)
     assert run_dab is True
-    assert note.startswith("attention: ") and "DAB Init" in note and "5" in note
+    assert note.startswith("attention: ") and "DAB" in note and "5" in note
 
 
 # --------------------------------------------------------------------- history
@@ -192,10 +192,37 @@ def test_history_dab_init_skipped_is_not_succeeded(settings):
     assert initiate.history(ado, settings, "abc").dab_init_succeeded
 
 
+@pytest.mark.parametrize("stage", ["DAB", "DAB Init", " dab "])
+def test_history_finds_dab_stage_by_either_name(settings, stage):
+    # The live Onboarding release (definition 32) names its second stage "DAB"; the design
+    # said "DAB Init". Both count: missing it would plan run_dab=true on a live client.
+    ado = FakeAdo()
+    rel = ado.add_initiate(100, "abc")
+    rel["environments"][1]["name"] = stage
+    assert initiate.history(ado, settings, "abc").dab_init_succeeded
+    plan, _ = _plan(ado, settings)
+    assert plan.steps[0].params["run_dab"] is False
+
+
+def test_history_other_stage_name_is_not_dab(settings):
+    ado = FakeAdo()
+    rel = ado.add_initiate(100, "abc")
+    rel["environments"][1]["name"] = "DAB Cleanup"
+    assert not initiate.history(ado, settings, "abc").dab_init_succeeded
+
+
+@pytest.mark.parametrize("stage", ["DAB", "DAB Init"])
+def test_still_running_sees_dab_stage_by_either_name(settings, stage):
+    ado = FakeAdo()
+    rel = ado.add_initiate(100, "abc", dab="inProgress", dab_jobs=())
+    rel["environments"][1]["name"] = stage
+    assert initiate.history(ado, settings, "abc").running_release_id == 100
+
+
 def test_history_refuses_without_initiate_definition(settings):
     ado = FakeAdo()
     del ado.release_defs[INIT_DEF_ID]
-    with pytest.raises(ValueError, match="Client-Initiate"):
+    with pytest.raises(ValueError, match="Onboarding"):
         initiate.history(ado, settings, "abc")
 
 
@@ -220,7 +247,7 @@ def test_initiate_passed_uses_latest_release(settings):
     assert initiate.initiate_passed(ado, settings, "abc") is True
     ado.add_initiate(101, "abc", dab="failed", dab_jobs=("failed",))
     assert initiate.initiate_passed(ado, settings, "abc") is False
-    # run_dab=false after an earlier succeeded DAB Init: skipped DAB Init passes (decision e)
+    # run_dab=false after an earlier succeeded DAB: skipped DAB passes (decision e)
     ado.add_initiate(102, "abc", dab="succeeded", dab_jobs=("skipped",), run_dab="false")
     assert initiate.initiate_passed(ado, settings, "abc") is True
 
@@ -237,7 +264,7 @@ def test_t5_refusal4_resolves_real_initiate_passed(settings):
             return {"value": []}
         return _real(url, params)
     ado.get_json = get_json
-    with pytest.raises(ValueError, match="run Client-Initiate first"):
+    with pytest.raises(ValueError, match="run the Onboarding release first"):
         plans.plan_run_ci(ado, settings, "abc")
     ado.add_initiate(100, "abc")
     plan, _ = plans.plan_run_ci(ado, settings, "abc")
@@ -349,7 +376,7 @@ def test_plan_params_text_and_run_dab_true_without_history(settings):
     plan, result = _plan(ado, settings)
     s = plan.steps[0]
     assert s.kind == "run_initiate"
-    assert s.params == {"target": "PHR-ABC", "org": "o", "project": "p", "definition_name": "Client-Initiate",
+    assert s.params == {"target": "PHR-ABC", "org": "o", "project": "p", "definition_name": "Onboarding",
                         "definition_id": INIT_DEF_ID, "definition_revision": 5, "client_code": "abc",
                         "db_server_name": SERVER, "db_name": DB, "site_name": "ABC Site",
                         "email": "ops@example.com", "run_dab": True, "plan_id": plan.id}
@@ -416,7 +443,7 @@ def test_apply_refuses_when_history_changed(settings):
     ado.add_initiate(100, "abc")                         # someone ran it meanwhile: now run_dab=false
     res = _apply(plan, settings, ado)
     assert res[0]["status"] == "failed"
-    assert "Client-Initiate history changed: make a new plan" in res[0]["detail"]
+    assert "Onboarding release history changed: make a new plan" in res[0]["detail"]
     assert _posts(ado) == []
     assert records.RunRecords(settings.home / "runs").load(plan.id, "1") is None
 
@@ -531,14 +558,14 @@ def _running_cases():
 
 @pytest.mark.parametrize("case", sorted(_running_cases()))
 def test_plan_refuses_while_earlier_release_still_running(settings, case):
-    """Probe: DB User succeeded + DAB Init inProgress gave (True, "attention: ...")."""
+    """Probe: DB User succeeded + DAB inProgress gave (True, "attention: ...")."""
     ado = FakeAdo()
     ado.add_initiate(100, "abc", dab="failed", dab_jobs=("failed",))
     ado.add_initiate(101, "abc", **_running_cases()[case])
     with pytest.raises(ValueError) as ei:
         _plan(ado, settings)
     msg = str(ei.value)
-    assert "an earlier Client-Initiate release 101 is still running: wait for it" in msg
+    assert "an earlier Onboarding release 101 is still running: wait for it" in msg
     assert _plan_files(settings) == []
     assert ado.writes() == []
 
@@ -561,7 +588,7 @@ def test_running_release_of_another_client_does_not_block(settings):
 
 def test_finished_releases_do_not_block(settings):
     ado = FakeAdo()
-    # DB User failed: DAB Init never starts (final). Abandoned: never runs further.
+    # DB User failed: DAB never starts (final). Abandoned: never runs further.
     ado.add_initiate(100, "abc", db_user="rejected", dab="notStarted", dab_jobs=None)
     ado.add_initiate(101, "abc", db_user="inProgress", dab="notStarted", dab_jobs=None)
     ado.releases[101]["status"] = "abandoned"
@@ -593,13 +620,13 @@ def test_apply_refuses_while_earlier_release_still_running(settings):
     None,
 ])
 def test_history_refuses_release_without_readable_client_code(settings, variables):
-    """Probe: one release with variables {} and DAB Init succeeded gave (True, None)."""
+    """Probe: one release with variables {} and DAB succeeded gave (True, None)."""
     ado = FakeAdo()
     rel = ado.add_initiate(100, "abc")
     rel["variables"] = variables
     with pytest.raises(ValueError) as ei:
         _plan(ado, settings)
-    assert "Client-Initiate release 100 has no readable client_code" in str(ei.value)
+    assert "Onboarding release 100 has no readable client_code" in str(ei.value)
     assert _plan_files(settings) == []
     with pytest.raises(ValueError, match="release 100 has no readable client_code"):
         initiate.history(ado, settings, "abc")

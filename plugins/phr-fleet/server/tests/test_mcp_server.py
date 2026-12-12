@@ -322,8 +322,8 @@ def test_mcp_json_user_config_keys_exist_in_plugin_json():
     assert options["phr_repo_template"]["default"] == "PHR-ABC"
     assert options["phr_repo_template"]["title"] == "Template repository"
     assert options["phr_release_template"]["default"] == "PHR-ABC"
-    assert options["phr_initiate_release"]["default"] == "Client-Initiate"
-    assert options["phr_initiate_release"]["title"] == "Client-Initiate release pipeline"
+    assert options["phr_initiate_release"]["default"] == "Onboarding"
+    assert options["phr_initiate_release"]["title"] == "Onboarding release pipeline"
 
 
 def test_plugin_versions_match():

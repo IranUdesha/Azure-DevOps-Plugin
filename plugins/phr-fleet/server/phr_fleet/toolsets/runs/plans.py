@@ -81,7 +81,7 @@ NON_MAIN_CI = ("the client's CD trigger is expected on main: builds on branches 
                "a release, so run_status may report \"no release was created\" for this build")
 PRODUCTION_RELEASE = "this release deploys to the client's servers (PRODUCTION)"
 REDEPLOY_WARNING = "a redeploy reuses the variables copied when the release was created"
-INITIATE_FIRST = "run Client-Initiate first (run_plan_initiate)"
+INITIATE_FIRST = "run the Onboarding release first (run_plan_initiate)"
 PLAN_EDITED = "plan file was edited; make a new plan"
 
 PERMISSIONS = {
@@ -130,7 +130,7 @@ def _now() -> str:
 
 
 def _initiate_passed(ado: Any, settings: Settings, code: str) -> bool:
-    """Has client ``code`` a passed Client-Initiate release? (T7; imported only when asked.)"""
+    """Has client ``code`` a passed Onboarding release? (T7; imported only when asked.)"""
     from .initiate import initiate_passed
     return bool(initiate_passed(ado, settings, code))
 
@@ -267,14 +267,14 @@ def plan_run_ci(ado: Any, settings: Settings, client: str, branch: str = "main")
 
     Refused (nothing saved) outside the run scope, without the client's CI definition,
     and (spec 5.3 item 4) when the client has no succeeded ``main`` build and no passed
-    Client-Initiate release."""
+    Onboarding release."""
     check_run_target(settings, client)
     name = client_name(client)
     branch = _branch(branch)
     defn = _ci_definition(ado, name)
     if not _succeeded_main_builds(ado, int(defn["id"])) and \
             not _initiate_passed(ado, settings, client_code(name).lower()):
-        raise ValueError(f"{name} has no succeeded CI build on main and no passed Client-Initiate release: "
+        raise ValueError(f"{name} has no succeeded CI build on main and no passed Onboarding release: "
                          f"{INITIATE_FIRST}")
     params = {**_base_params(settings, name, defn), "definition_revision": _revision(defn, "CI build definition"),
               "branch": branch}

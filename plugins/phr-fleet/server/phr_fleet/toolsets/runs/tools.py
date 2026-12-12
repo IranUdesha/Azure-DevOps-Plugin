@@ -22,7 +22,7 @@ def register(mcp: MCPServer) -> None:
 
         Give exactly one of ``client`` (a code like RIL or a name like PHR-RIL: its CI definition
         for ``kind="ci"``, its release definition for ``kind="release"``) or ``definition`` (the exact
-        name of a definition, e.g. Client-Initiate with ``kind="release"``). ``top`` is 1-100.
+        name of a definition, e.g. ``Onboarding`` with ``kind="release"``). ``top`` is 1-100.
         ``status`` keeps only builds or releases with that status or result (e.g. failed, inProgress,
         active). Returns for a build: id, name, status, result, branch, commit, tags, created,
         requested_by; for a release: id, name, status, description, created, created_by.
@@ -88,7 +88,7 @@ def register(mcp: MCPServer) -> None:
         On ``main`` the build creates a release and deploys to the client's servers (PRODUCTION).
         Test phase: run tools accept only the template's pipelines (the PHR_RELEASE_TEMPLATE /
         PHR_REPO_TEMPLATE client, e.g. PHR-ABC); any other client is refused and no plan is saved.
-        Refused when the client has no succeeded ``main`` build and no passed Client-Initiate
+        Refused when the client has no succeeded ``main`` build and no passed Onboarding
         release (run run_plan_initiate first). Saves a one-step plan and returns its id, the step,
         warnings and the plan text. Only ``apply(plan_id, confirm)`` starts the run, after the
         user types the plan id and 1 (one client).
@@ -130,15 +130,15 @@ def register(mcp: MCPServer) -> None:
     @mcp.tool(annotations=READ_ONLY)
     def run_plan_initiate(client: str, db_server_name: str, db_name: str, site_name: str,
                           email: str) -> Dict[str, Any]:
-        """Plan a Client-Initiate release for one client (PRODUCTION). This tool changes nothing.
+        """Plan an Onboarding release for one client (PRODUCTION). This tool changes nothing.
 
-        Client-Initiate creates the client's database user and runs the DAB Init stage, on the
+        The Onboarding release creates the client's database user and runs the DAB stage, on the
         database server ``db_server_name`` for database ``db_name`` (PRODUCTION). The values
-        are validated like Client-Initiate's own first job (lowercase, allowed characters).
+        are validated like the Onboarding release's own first job (lowercase, allowed characters).
         The release never rotates a password and never updates a location. Test phase: run
         tools accept only the template's pipelines (the client must be the template, e.g.
         PHR-ABC, and only its test database); any other client is refused and no plan is saved.
-        Whether DAB Init runs follows its history (a re-run after a success skips it). Saves a
+        Whether DAB runs follows its history (a re-run after a success skips it). Saves a
         one-step plan and returns its id, the step, warnings and the plan text. Only
         ``apply(plan_id, confirm)`` creates the release, after the user types the plan id and 1
         (one client).

@@ -6,6 +6,7 @@ from urllib.parse import unquote
 import pytest
 import requests
 
+from phr_fleet.core import runguard
 from phr_fleet.core.ado import AdoError
 from phr_fleet.core.plans import PlanStore, execute
 from phr_fleet.core.runguard import TEST_PHASE_MESSAGE
@@ -210,7 +211,8 @@ def test_marker_format():
     assert plans.KINDS == ("run_ci", "run_release", "run_redeploy")
 
 
-def test_plan_ci_refused_for_client_in_test_phase(settings, initiate):
+def test_plan_ci_refused_for_client_in_test_phase(settings, initiate, monkeypatch):
+    monkeypatch.setattr(runguard, "RUN_SCOPE", "template")     # the ADR-0026 test phase
     ado = FakeAdo()
     with pytest.raises(PermissionError) as ei:
         plans.plan_run_ci(ado, settings, "PHR-RIL")
@@ -555,7 +557,8 @@ def test_stale_definition_revision_refuses(settings, initiate):
     assert _record(settings, plan) is None
 
 
-def test_apply_refuses_plan_edited_to_other_client(settings, initiate):
+def test_apply_refuses_plan_edited_to_other_client(settings, initiate, monkeypatch):
+    monkeypatch.setattr(runguard, "RUN_SCOPE", "template")     # the ADR-0026 test phase
     ado = FakeAdo()
     ado.add_build(100)
     plan, _ = plans.plan_run_ci(ado, settings, "PHR-ABC")
@@ -614,7 +617,8 @@ def test_plan_release_refuses_build_of_another_definition_or_failed(settings):
     assert _plan_files(settings) == []
 
 
-def test_plan_release_refused_for_client_in_test_phase(settings):
+def test_plan_release_refused_for_client_in_test_phase(settings, monkeypatch):
+    monkeypatch.setattr(runguard, "RUN_SCOPE", "template")     # the ADR-0026 test phase
     ado = FakeAdo()
     with pytest.raises(PermissionError) as ei:
         plans.plan_run_release(ado, settings, "PHR-RIL")

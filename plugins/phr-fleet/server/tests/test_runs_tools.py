@@ -11,6 +11,7 @@ import pytest
 from mcp.server.mcpserver.exceptions import UnexpectedToolError
 
 from phr_fleet import cli, server
+from phr_fleet.core import runguard
 from phr_fleet.core.plans import PlanStore, Step, new_plan
 from phr_fleet.core.runguard import TEST_PHASE_MESSAGE
 from phr_fleet.core.settings import Settings
@@ -110,12 +111,12 @@ def test_plan_tools_registered_read_only():
     assert tools["run_plan_ci"].input_schema["properties"]["branch"]["default"] == "main"
 
 
-def test_plan_tool_docstrings_state_production_test_phase_and_apply():
+def test_plan_tool_docstrings_state_production_and_apply():
     tools = {t.name: t.description or "" for t in anyio.run(server.build_server().list_tools)}
     for name in PLAN_TOOLS:
         doc = " ".join(tools[name].split())
         assert "PRODUCTION" in doc and "changes nothing" in doc, name
-        assert "test phase" in doc.lower() and "template" in doc, name
+        assert "test phase" not in doc.lower(), name
         assert "apply(plan_id, confirm)" in doc and "types the plan id" in doc, name
         assert "and 1" in doc, name
 
@@ -168,6 +169,7 @@ def test_builder_error_messages_are_scrubbed(srv, monkeypatch, tool):
 
 
 def test_real_builder_refuses_a_client_outside_the_test_phase_without_reading(monkeypatch):
+    monkeypatch.setattr(runguard, "RUN_SCOPE", "template")     # the ADR-0026 test phase
     monkeypatch.setenv("ADO_PAT", "dummy-pat-not-a-token-0123456789")
     _patch_ado(monkeypatch, _NoAdo())             # any read would fail loudly
     srv = server.build_server()
@@ -203,7 +205,8 @@ def test_apply_run_plan_for_template_with_confirm_id_1(env):
     assert again["counts"] == {"unchanged": 1} and len(ado.builds) == 2   # never a second run
 
 
-def test_apply_refuses_a_run_plan_edited_to_another_client(env):
+def test_apply_refuses_a_run_plan_edited_to_another_client(env, monkeypatch):
+    monkeypatch.setattr(runguard, "RUN_SCOPE", "template")     # the ADR-0026 test phase
     ado, srv = env
     pid = _data(_call(srv, "run_plan_ci", {"client": "abc"}))["plan_id"]
     path = Settings.from_env().plans_dir / f"{pid}.json"
@@ -238,6 +241,7 @@ def test_cli_apply_run_plan(env, monkeypatch, capsys):
 
 
 def test_cli_apply_refuses_a_run_plan_for_another_client(env, monkeypatch, capsys):
+    monkeypatch.setattr(runguard, "RUN_SCOPE", "template")     # the ADR-0026 test phase
     ado, _ = env
     settings = Settings.from_env()
     plan = new_plan("Run: PHR-RIL", [Step("1", "run_ci", "PHR-RIL", "queue", "Build (Read & execute)",

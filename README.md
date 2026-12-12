@@ -172,7 +172,7 @@ Just ask Claude Code in plain words. The plugin has seven guided tasks (called *
 | Onboard one new client | `/phr-fleet:client-onboard` or *"onboard the new client PHR-RIL"* | Plans everything a new client needs: repo, CI, release pipeline, groups, permissions, branch policies and read access. |
 | Change one client | `/phr-fleet:client-change` or *"sync PHR-RIL with the template"* | Plans a change to one client's release pipeline: template sync, variables, secrets, approvals, deployment group, trigger branch or variable groups. |
 | Add or remove group members | `/phr-fleet:client-members` or *"add jane@example.com to PHR-RIL"* | Plans adding users to (or, only after your explicit approval, removing users from) one client's group, by e-mail. |
-| Look at or start a run | `/phr-fleet:client-runs` or *"why did the last PHR-ABC release fail?"* | Lists builds and releases, shows why one failed, and plans queuing a CI build, creating a release, redeploying a stage or running the Onboarding release. Starting a run needs your typed approval. During the test phase only the template's pipelines may run. |
+| Look at or start a run | `/phr-fleet:client-runs` or *"why did the last PHR-ABC release fail?"* | Lists builds and releases, shows why one failed, and plans queuing a CI build, creating a release, redeploying a stage or running the Onboarding release. Starting a run needs your typed approval. Any client's pipelines may run, one client per plan (ADR-0028). |
 | Change many clients | `/phr-fleet:bulk-change` or *"onboard the clients in this sheet"* | Plans changes for many clients at once from a spreadsheet (`.xlsx` or `.csv`), or a template sync for many or all clients. |
 
 **How every change works** (plan, review, apply):

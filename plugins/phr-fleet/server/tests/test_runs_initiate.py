@@ -1,5 +1,5 @@
 """Onboarding release plans (toolsets.runs.initiate): history, re-run rule (decision 6),
-test-phase DB lock (decision 8), prerequisites (5.3), apply with the duplicate guard."""
+client database check (ADR-0028), the test-phase scope, prerequisites (5.3), apply with the duplicate guard."""
 import copy
 
 import pytest
@@ -272,7 +272,8 @@ def test_t5_refusal4_resolves_real_initiate_passed(settings):
 
 
 # --------------------------------------------------------------- plan: refusals
-def test_plan_refuses_other_client_in_test_phase(settings):
+def test_plan_refuses_other_client_in_test_phase(settings, monkeypatch):
+    monkeypatch.setattr(runguard, "RUN_SCOPE", "template")
     ado = FakeAdo()
     with pytest.raises(PermissionError, match=TEST_PHASE_MESSAGE):
         _plan(ado, settings, client="PHR-RIL")
@@ -280,43 +281,70 @@ def test_plan_refuses_other_client_in_test_phase(settings):
     assert _plan_files(settings) == []
 
 
-def test_db_lock_refuses_other_server_and_db(settings):
+def test_scope_is_project_and_any_client_may_be_planned(settings):
+    assert runguard.RUN_SCOPE == "project"
     ado = FakeAdo()
-    for server, db in (("other-sql", DB), (SERVER, "OTHER_DB"), ("other-sql", "OTHER_DB")):
+    ado.release_defs[2]["variables"] = {"db_server_name": {"value": SERVER}, "db_name": {"value": "PHR_RIL"}}
+    plan, result = _plan(ado, settings, client="ril", db="PHR_RIL")
+    s = plan.steps[0]
+    assert s.target == "PHR-RIL" and s.params["client_code"] == "ril" and s.params["db_name"] == "PHR_RIL"
+    assert plan.warnings == {} and result["warnings"] == {}
+
+
+def test_client_db_check_reads_the_full_definition_not_the_list(settings):
+    """The definitions list leaves variables out (as Azure DevOps does): the check must GET the
+    definition, or a real client would never be checked."""
+    ado = FakeAdo()
+    assert initiate.client_db_reference(ado, "PHR-ABC") == {"db_server_name": SERVER, "db_name": DB}
+    assert ("GET", f"{RM}/definitions/1", None) in ado.calls
+
+
+def test_client_db_check_refuses_a_different_server_or_db(settings):
+    ado = FakeAdo()
+    ado.targets[GROUP_ID][0]["tags"].append("other-sql")
+    cases = (("other-sql", DB, "db_server_name 'other-sql' is not"),
+             (SERVER, "OTHER_DB", "db_name 'OTHER_DB' is not"),
+             ("other-sql", "OTHER_DB", "db_server_name 'other-sql' is not"))
+    for server, db, want in cases:
         with pytest.raises(PermissionError) as ei:
             _plan(ado, settings, server=server, db=db)
-        assert str(ei.value) == f"test phase: db_server_name/db_name must equal the template's ({SERVER}/{DB})"
+        msg = str(ei.value)
+        assert msg.startswith("PHR-ABC: ") and want in msg and msg.endswith("nothing was planned")
     assert ado.writes() == [] and _plan_files(settings) == []
-    plan, _ = _plan(ado, settings)
-    assert plan.steps[0].params["db_server_name"] == SERVER
 
 
-def test_db_lock_uses_history_when_definition_has_no_values(settings):
+def test_client_db_check_server_ignores_case_db_name_does_not(settings):
     ado = FakeAdo()
-    ado.release_defs[1]["variables"] = {"db_server_name": {"value": ""}}
-    ado.add_initiate(100, "abc", server="hist-srv", db="HIST_DB")
-    ado.targets[GROUP_ID][0]["tags"].append("hist-srv")
-    assert initiate.reference_db(ado, settings) == ("hist-srv", "HIST_DB")
-    with pytest.raises(PermissionError, match=r"\(hist-srv/HIST_DB\)"):
-        _plan(ado, settings)
-    plan, _ = _plan(ado, settings, server="hist-srv", db="HIST_DB")
-    assert plan.steps[0].params["db_name"] == "HIST_DB"
+    ado.release_defs[1]["variables"]["DB_Server_Name"] = {"value": SERVER.upper()}
+    plan, _ = _plan(ado, settings)                       # the server matches in any case
+    assert plan.warnings == {}
+    with pytest.raises(PermissionError, match="db_name 'phr_abc_qa' is not"):
+        _plan(ado, settings, db=DB.lower())
 
 
-def test_db_lock_secret_definition_value_is_absent(settings):
+@pytest.mark.parametrize("var", [{"value": ""}, {"value": None, "isSecret": True},
+                                 {"value": "$(SqlServer)"}, None])
+def test_client_db_check_absent_secret_or_macro_is_not_compared(settings, var):
     ado = FakeAdo()
-    ado.release_defs[1]["variables"]["db_name"] = {"value": None, "isSecret": True}
-    ado.add_initiate(100, "abc", server="hist-srv", db="HIST_DB")
-    assert initiate.reference_db(ado, settings) == ("hist-srv", "HIST_DB")
+    if var is None:
+        del ado.release_defs[1]["variables"]["DB_Server_Name"]
+    else:
+        ado.release_defs[1]["variables"]["DB_Server_Name"] = var
+    ado.targets[GROUP_ID][0]["tags"].append("any-sql")
+    plan, result = _plan(ado, settings, server="any-sql")
+    [warn] = plan.warnings["PHR-ABC"]
+    assert warn.startswith("attention: ") and "db_server_name was not checked" in warn
+    assert warn in result["text"]
+    with pytest.raises(PermissionError, match="db_name 'OTHER' is not"):   # db_name is still checked
+        _plan(ado, settings, server="any-sql", db="OTHER")
 
 
-def test_db_lock_no_reference_refuses(settings):
+def test_client_db_check_no_variables_warns_for_both(settings):
     ado = FakeAdo()
-    ado.release_defs[1]["variables"] = {}
-    with pytest.raises(PermissionError) as ei:
-        _plan(ado, settings)
-    assert str(ei.value) == "test phase: no reference db_server_name/db_name for the template; nothing was planned"
-    assert _plan_files(settings) == []
+    plan, _ = _plan(ado, settings, client="ril", db="PHR_RIL")
+    warns = plan.warnings["PHR-RIL"]
+    assert len(warns) == 2
+    assert "db_server_name was not checked" in warns[0] and "db_name was not checked" in warns[1]
 
 
 def test_initiate_client_forms_and_value_validation(settings):
@@ -403,6 +431,7 @@ def test_plan_run_dab_false_after_succeeded_dab_init(settings):
 def test_run_dab_true_rerun_on_live_client_attention_warning(settings, monkeypatch):
     monkeypatch.setattr(runguard, "RUN_SCOPE", "project")
     ado = FakeAdo()
+    ado.release_defs[2]["variables"] = {"db_server_name": {"value": "sql-prod1"}, "db_name": {"value": "PHR_RIL"}}
     ado.targets[GROUP_ID].append({"id": 2, "agent": {"name": "prod-1"}, "tags": ["sql-prod1"]})
     ado.add_initiate(150, "ril", dab="failed", dab_jobs=("failed",), server="sql-prod1", db="PHR_RIL")
     plan, result = _plan(ado, settings, client="ril", server="sql-prod1", db="PHR_RIL")
@@ -448,12 +477,22 @@ def test_apply_refuses_when_history_changed(settings):
     assert records.RunRecords(settings.home / "runs").load(plan.id, "1") is None
 
 
-def test_apply_rechecks_db_lock(settings):
+def test_apply_rechecks_client_db(settings):
     ado = FakeAdo()
     plan, _ = _plan(ado, settings)
     ado.release_defs[1]["variables"]["db_name"] = {"value": "MOVED_DB"}
     res = _apply(plan, settings, ado)
-    assert res[0]["status"] == "failed" and "test phase: db_server_name/db_name" in res[0]["detail"]
+    assert res[0]["status"] == "failed" and "db_name 'PHR_ABC_QA' is not 'MOVED_DB'" in res[0]["detail"]
+    assert "nothing was started" in res[0]["detail"]
+    assert _posts(ado) == []
+
+
+def test_apply_refuses_a_client_db_variable_added_after_the_plan(settings):
+    ado = FakeAdo()
+    plan, _ = _plan(ado, settings, client="ril", db="PHR_RIL")      # no variables: planned with warnings
+    ado.release_defs[2]["variables"] = {"db_server_name": {"value": "sql-prod9"}}
+    res = _apply(plan, settings, ado)
+    assert res[0]["status"] == "failed" and "db_server_name" in res[0]["detail"]
     assert _posts(ado) == []
 
 

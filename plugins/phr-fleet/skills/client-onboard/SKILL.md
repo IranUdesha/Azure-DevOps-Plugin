@@ -40,12 +40,12 @@ Afterwards, call `client_inspect` to show the facts. To confirm nothing is left,
 
 The plan above is steps 1 to 8. Steps 9 and 10 start pipelines, so each is its own plan with its own typed approval (a failed smoke test never blocks re-applying the setup). They also work on their own, for a client whose onboarding stopped after step 8. Use the tools of the `client-runs` skill.
 
-**Test phase.** The run tools are in their test phase: only the template's pipelines may run (ADR-0026). For any other client, the run plan tools are refused at plan time: say so, and stop after step 8.
+**Every client.** Steps 9 and 10 run for any client (ADR-0028 lifted the test phase of ADR-0026). Each starts a PRODUCTION run, so each needs its own typed approval. When the run tools are new to a team, do the first real clients one or two at a time.
 
 **Before step 9, confirm with the user** (the plugin cannot read these):
 - the `srv-<db_server_name>` entries for this client's DB server exist in App Configuration;
 - the client's database exists on that server.
-The plan itself checks that the client's release definition exists and that the deployment group has an agent tagged with `db_server_name`; a refusal names what is missing.
+The plan itself checks that the client's release definition exists, that `db_server_name` and `db_name` equal the client's release definition variables of the same name (where it has them; a variable it lacks gives an `attention:` warning: confirm that value with the user), and that the deployment group has an agent tagged with `db_server_name`; a refusal names what is missing. Never change a value just to get past a refusal: ask the user which value is right.
 
 **Step 9: the Onboarding release (database setup).** Call `run_plan_initiate` with the client, `db_server_name`, `db_name`, `site_name` and `email` (lowercase values; the tool validates them). It creates the client's database users and DAB database setup, and always runs with `rotate_password` and `update_location` off. Read the plan with the user, including `run_dab` (a re-run after a succeeded DAB skips it; an earlier failed DAB is flagged). Ask the user to type `"<plan id> 1"`, never fill it in yourself, and call `apply` only after they typed it and answered the permission prompt. Then poll `run_status(release_id=...)` every 30 to 60 seconds. Step 9 passed when the verdict is `passed`: DB User succeeded, and DAB succeeded or was skipped by `run_dab=false` after an earlier success. On `failed`, `unknown` or `no_stages_selected`, call `run_explain`, tell the user what failed and stop: do not go on to step 10. On `waiting_for_approval`, report who it waits on (`run_show`) and stop polling until the user says it was approved. If the user leaves while it is still running, stop polling and give the release id, to check again later with `run_status`.
 

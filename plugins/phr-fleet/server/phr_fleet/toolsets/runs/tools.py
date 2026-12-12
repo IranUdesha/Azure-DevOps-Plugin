@@ -86,8 +86,7 @@ def register(mcp: MCPServer) -> None:
         """Plan a CI build of one client's pipeline PHR-<CODE> on ``branch`` (PRODUCTION). This tool changes nothing.
 
         On ``main`` the build creates a release and deploys to the client's servers (PRODUCTION).
-        Test phase: run tools accept only the template's pipelines (the PHR_RELEASE_TEMPLATE /
-        PHR_REPO_TEMPLATE client, e.g. PHR-ABC); any other client is refused and no plan is saved.
+        Any client may be planned (ADR-0028); a name that is not a client is refused.
         Refused when the client has no succeeded ``main`` build and no passed Onboarding
         release (run run_plan_initiate first). Saves a one-step plan and returns its id, the step,
         warnings and the plan text. Only ``apply(plan_id, confirm)`` starts the run, after the
@@ -102,11 +101,9 @@ def register(mcp: MCPServer) -> None:
 
         Creates the release from ``build_id`` (a succeeded build of the client's CI pipeline);
         by default the newest succeeded ``main`` build. For when the automatic release did not
-        happen. The release deploys to the client's servers (PRODUCTION). Test phase: run tools
-        accept only the template's pipelines (e.g. PHR-ABC); any other client is refused and no
-        plan is saved. Saves a one-step plan and returns its id, the step, warnings and the
-        plan text. Only ``apply(plan_id, confirm)`` creates the release, after the user types
-        the plan id and 1 (one client).
+        happen. The release deploys to the client's servers (PRODUCTION). Saves a one-step plan
+        and returns its id, the step, warnings and the plan text. Only ``apply(plan_id, confirm)``
+        creates the release, after the user types the plan id and 1 (one client).
         """
         s = get_settings()
         return with_next(cap_lists(run_tool(lambda: plans.plan_run_release(get_ado(s), s, client, build_id)[1])))
@@ -118,10 +115,9 @@ def register(mcp: MCPServer) -> None:
         ``stage`` is the stage name (e.g. Customizations, DAB); it must be succeeded,
         partiallySucceeded, rejected or canceled, not running. A redeploy reuses the variables
         copied when the release was created, and deploys to the client's servers (PRODUCTION).
-        Test phase: run tools accept only the template's pipelines (e.g. PHR-ABC); any other
-        client is refused and no plan is saved. Saves a one-step plan and returns its id, the
-        step, warnings and the plan text. Only ``apply(plan_id, confirm)`` starts the redeploy,
-        after the user types the plan id and 1 (one client).
+        Saves a one-step plan and returns its id, the step, warnings and the plan text. Only
+        ``apply(plan_id, confirm)`` starts the redeploy, after the user types the plan id and 1
+        (one client).
         """
         s = get_settings()
         return with_next(cap_lists(run_tool(lambda: plans.plan_run_redeploy(get_ado(s), s, client,
@@ -135,9 +131,9 @@ def register(mcp: MCPServer) -> None:
         The Onboarding release creates the client's database user and runs the DAB stage, on the
         database server ``db_server_name`` for database ``db_name`` (PRODUCTION). The values
         are validated like the Onboarding release's own first job (lowercase, allowed characters).
-        The release never rotates a password and never updates a location. Test phase: run
-        tools accept only the template's pipelines (the client must be the template, e.g.
-        PHR-ABC, and only its test database); any other client is refused and no plan is saved.
+        The release never rotates a password and never updates a location. ``db_server_name``
+        and ``db_name`` must equal the client's own release definition variables of the same
+        name where it has them (ADR-0028); a variable it lacks is not checked and the plan warns.
         Whether DAB runs follows its history (a re-run after a success skips it). Saves a
         one-step plan and returns its id, the step, warnings and the plan text. Only
         ``apply(plan_id, confirm)`` creates the release, after the user types the plan id and 1

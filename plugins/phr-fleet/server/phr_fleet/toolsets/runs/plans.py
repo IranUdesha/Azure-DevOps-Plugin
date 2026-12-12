@@ -1,8 +1,8 @@
 """Run plans and their ensurers (spec 5.1, 5.2, 5.3 item 4, 5.8): ``run_plan_ci``,
 ``run_plan_release``, ``run_plan_redeploy``.
 
-A run plan has one step that starts a pipeline run of one client (in the test phase only
-the template, ``core.runguard``). Plan builders only read; the run starts only in
+A run plan has one step that starts a pipeline run of one client (any client since
+ADR-0028; the scope is ``core.runguard.RUN_SCOPE``). Plan builders only read; the run starts only in
 ``RunEnsurer.apply``, after the run guard (the combined registry wraps every ensurer
 with ``guard_step``, and the ensurer calls it again, first thing in ``check`` too, so an
 edited plan is refused before any read).

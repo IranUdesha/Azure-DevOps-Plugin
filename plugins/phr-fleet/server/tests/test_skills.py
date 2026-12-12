@@ -155,8 +155,8 @@ def test_client_runs_covers_the_flow():
         assert f"`{tool}`" in body, tool
     assert "30" in body
     assert "Never fill in the confirmation" in body
-    assert "test phase" in body.lower()
-    assert "only the template's pipelines may run" in body
+    assert "only the template's pipelines may run" not in body       # ADR-0028
+    assert "Any client" in body and "ADR-0028" in body
     assert "log_tail" in body and "credentials" in body
     assert "<plan id> 1" in body
     assert "waiting_for_approval" in body and "unknown" in body
@@ -194,4 +194,4 @@ def test_onboard_run_steps_handle_approval_and_partial_success():
 
 def test_setup_lists_initiate_release_option():
     body = _text("setup")
-    assert "phr_initiate_release" in body and "test phase" in body
+    assert "phr_initiate_release" in body and "ADR-0028" in body

@@ -28,11 +28,14 @@ found with DAB succeeded -> ``run_dab=false``; found but DAB never succeeded
 -> ``run_dab=true`` with an ``attention:`` note in the plan's warnings and step summary.
 ``rotate_password`` and ``update_location`` are not params: apply always sends ``"false"``.
 
-Test-phase DB lock (decision 8, ``reference_db``): while ``core.runguard.RUN_SCOPE`` is
-``"template"``, ``db_server_name``/``db_name`` must equal the template release
-definition's (``PHR_RELEASE_TEMPLATE``) release-level variables or, if either is absent
-there (missing, empty or secret), the latest Onboarding release for the template's
-code; no reference refuses. Checked at plan time and again at apply.
+Client database check (ADR-0028, ``client_db_reference``; replaces the test-phase DB lock of
+ADR-0026 decision 8): ``db_server_name``/``db_name`` are compared with the release-level
+variables of the same name on the client's own release definition ``PHR-<CODE>`` (read in
+full; the definitions list leaves variables out). Each is compared on its own:
+``db_server_name`` case-insensitively, ``db_name`` exactly. A difference refuses. A variable
+that is absent, empty, secret or a macro (``$(...)``) is not compared: the plan carries an
+``attention:`` warning naming it. Checked at plan time and again at apply, so a variable
+added or changed after the plan refuses the apply.
 
 Validation (as the Onboarding release's Job 1; values are refused, never corrected):
 ``client_code`` is the canonical target's code in lower case, ``[a-z0-9-]+``;
@@ -47,8 +50,8 @@ entries and the database cannot be checked by the plugin; the plan text asks the
 confirm them.
 
 Apply (``InitiateEnsurer``, the duplicate guard of ``plans.RunEnsurer``): the run guard;
-values validated again; stale check on the definition id and revision; the DB lock again
-(test phase); the deployment group agent check again; no earlier release still
+values validated again; stale check on the definition id and revision; the client
+database check again; the deployment group agent check again; no earlier release still
 running; the re-run rule evaluated again must give the planned ``run_dab``
 ("Onboarding release history changed: make a new plan"); then the write-ahead record and
 ``create_release`` with the definition's default artifacts (none sent; LIVE CHECK) and a
@@ -65,7 +68,7 @@ from ...core.naming import client_code as _client_code
 from ...core.naming import client_name
 from ...core.plans import Plan, Step
 from ...core.redact import scrub
-from ...core.runguard import check_run_target, template_code
+from ...core.runguard import check_run_target
 from ...core.settings import Settings, initiate_release_problem
 from . import rest
 from .plans import (_BASE, MAX_SUMMARY, RunEnsurer, _finish, _release_definition, _revision, marker,
@@ -73,7 +76,7 @@ from .plans import (_BASE, MAX_SUMMARY, RunEnsurer, _finish, _release_definition
 from .verdict import DAB_STAGES, PASSED, _job_statuses, _waiting, initiate_verdict
 
 __all__ = ["KINDS", "RUN_INITIATE", "REQUIRED_PARAMS", "HISTORY_CHANGED", "History", "history",
-           "decide_run_dab", "check_not_running", "initiate_passed", "reference_db", "validate", "plan_run_initiate",
+           "decide_run_dab", "check_not_running", "initiate_passed", "client_db_reference", "check_client_db", "validate", "plan_run_initiate",
            "InitiateEnsurer", "registry"]
 
 RUN_INITIATE = runguard.RUN_INITIATE
@@ -88,7 +91,7 @@ DB_USER = "db user"
 _ACTIVE = {"inprogress", "queued", "scheduled"}
 _NOT_STARTED = {"notstarted", "undefined", ""}
 _DB_USER_DONE_OK = {"succeeded", "partiallysucceeded"}
-NO_REFERENCE = "test phase: no reference db_server_name/db_name for the template; nothing was planned"
+CLIENT_DB_VARS: Tuple[str, ...] = ("db_server_name", "db_name")
 
 _CODE_RE = re.compile(r"[a-z0-9-]+")
 _SERVER_RE = re.compile(r"[a-z0-9.\-]+")
@@ -229,29 +232,43 @@ def initiate_passed(ado: Any, settings: Settings, code: str) -> bool:
     return bool(releases) and initiate_verdict(releases[0]).state == PASSED
 
 
-def reference_db(ado: Any, settings: Settings) -> Tuple[str, str]:
-    """The test-phase reference ``(db_server_name, db_name)`` of the template (decision 8)."""
-    tmpl = _release_definition(ado, settings.release_template)
-    variables = tmpl.get("variables")
-    server, db = _var(variables, "db_server_name"), _var(variables, "db_name")
-    if server is not None and db is not None:
-        return server, db
-    h = history(ado, settings, template_code(settings))
-    if h.db_server_name is not None and h.db_name is not None:
-        return h.db_server_name, h.db_name
-    raise PermissionError(NO_REFERENCE)
+def _reference_value(variables: Any, name: str) -> Optional[str]:
+    """``_var`` without macros: a ``$(...)`` value is resolved by Azure DevOps at run time, so
+    it is no reference."""
+    value = _var(variables, name)
+    if value is None or "$(" in value:
+        return None
+    return value
 
 
-def _test_phase() -> bool:
-    return runguard.RUN_SCOPE != "project"      # read at call time; anything else is the test phase
+def client_db_reference(ado: Any, client: str) -> Dict[str, Optional[str]]:
+    """``{"db_server_name": ..., "db_name": ...}`` from the release-level variables of client
+    ``client``'s own release definition (full GET); None where absent, empty, secret or a macro.
+    ValueError when the client has no release definition."""
+    defn = _release_definition(ado, client)
+    variables = defn.get("variables")
+    return {name: _reference_value(variables, name) for name in CLIENT_DB_VARS}
 
 
-def _check_db_lock(ado: Any, settings: Settings, db_server_name: str, db_name: str) -> None:
-    if not _test_phase():
-        return
-    server, db = reference_db(ado, settings)
-    if (db_server_name, db_name) != (server, db):
-        raise PermissionError(f"test phase: db_server_name/db_name must equal the template's ({server}/{db})")
+def check_client_db(ado: Any, client: str, db_server_name: str, db_name: str,
+                    tail: str = "nothing was planned") -> List[str]:
+    """Raise PermissionError when ``db_server_name`` or ``db_name`` differs from the value on
+    ``client``'s own release definition (ADR-0028). Return an ``attention:`` warning for each
+    variable that could not be compared."""
+    ref = client_db_reference(ado, client)
+    wrong = []
+    server = ref["db_server_name"]
+    if server is not None and server.strip().lower() != db_server_name.lower():
+        wrong.append(f"db_server_name {db_server_name!r} is not {server.strip()!r}")
+    db = ref["db_name"]
+    if db is not None and db != db_name:
+        wrong.append(f"db_name {db_name!r} is not {db!r}")
+    if wrong:
+        raise PermissionError(f"{client}: {'; '.join(wrong)} (the value on {client}'s release definition); "
+                              f"use the client's own values or correct its release definition; {tail}")
+    return [f"attention: {client}'s release definition has no readable {name} variable (absent, secret or "
+            f"a macro), so {name} was not checked against it: confirm it before applying"
+            for name in CLIENT_DB_VARS if ref[name] is None]
 
 
 # --------------------------------------------------------------- validation
@@ -322,11 +339,11 @@ def plan_run_initiate(ado: Any, settings: Settings, client: str, db_server_name:
     name = client_name(client)
     code = _client_code(name).lower()
     validate(code, db_server_name, db_name, site_name, email)
-    _check_db_lock(ado, settings, db_server_name, db_name)
     own = rest.get_release_definition_by_name(ado, name)
     if not own or not own.get("id"):
         raise ValueError(f"{name}: there is no release definition named {name}; onboard the client "
                          "(client_plan_onboard) before the Onboarding release; nothing was planned")
+    db_notes = check_client_db(ado, name, db_server_name, db_name)
     defn = _release_definition(ado, settings.initiate_release)
     revision = _revision(defn, "release definition")
     _check_agents(ado, defn, db_server_name)
@@ -353,7 +370,7 @@ def plan_run_initiate(ado: Any, settings: Settings, client: str, db_server_name:
          f"- the App Configuration entries srv-{db_server_name} exist",
          f"- the database {db_name} exists on {db_server_name}"])
     return _finish(settings, f"Run Onboarding: {name} (run_dab={flag})", step,
-                   [note] if note else [], extra=extra)
+                   db_notes + ([note] if note else []), extra=extra)
 
 
 # ------------------------------------------------------------------ ensurer
@@ -381,7 +398,7 @@ class InitiateEnsurer(RunEnsurer):
         full = ado.get_json(f"{ado.rm}/definitions/{int(ref['id'])}") if ref and ref.get("id") else None
         self._check_definition(step, ref, (full or {}).get("revision"))
         _check_agents(ado, full or {}, p["db_server_name"], tail="nothing was started")
-        _check_db_lock(ado, self.settings, p["db_server_name"], p["db_name"])
+        check_client_db(ado, p["target"], p["db_server_name"], p["db_name"], tail="nothing was started")
         h = history(ado, self.settings, p["client_code"])
         check_not_running(h, "nothing was started")
         run_dab, _note = decide_run_dab(h)

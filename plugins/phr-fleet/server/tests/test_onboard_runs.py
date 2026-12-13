@@ -202,6 +202,22 @@ def test_first_ci_dry_run_before_anything_started(settings, monkeypatch):
     assert isinstance(out, Waiting) and "step 2" in out
 
 
+def test_onboarding_release_waits_for_the_new_client_release_to_show(settings, monkeypatch):
+    """Step 3 has just created PHR-RIL; until Azure DevOps lists it, step 9 is pending (read again),
+    then fails without starting anything, and step 10 is skipped."""
+    ado = FakeAdo()
+    plan, _ = _onboard(ado, settings, monkeypatch)
+    monkeypatch.setattr("phr_fleet.core.ado.READBACK_DELAY_S", 0, raising=False)
+    monkeypatch.setattr("phr_fleet.core.plans.read_back",
+                        lambda read, done, **k: read())             # one read, no waiting
+    hidden = ado.release_defs.pop(2)
+    out = _apply(plan, settings, ado)
+    assert out["2"].status == "failed" and "needs release definition PHR-RIL" in out["2"].detail
+    assert out["3"].status == "skipped" and [c for c in ado.calls if c[0] == "POST"] == []
+    ado.release_defs[2] = hidden
+    assert _apply(plan, settings, ado)["2"].status == "changed"
+
+
 def test_first_ci_treats_an_unknown_verdict_as_not_final(settings, monkeypatch):
     ado = FakeAdo()
     plan, _ = _onboard(ado, settings, monkeypatch)

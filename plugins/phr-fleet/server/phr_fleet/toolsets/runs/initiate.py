@@ -81,7 +81,7 @@ from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from ...core import runguard
 from ...core.naming import client_code as _client_code
 from ...core.naming import client_name
-from ...core.plans import Plan, Step
+from ...core.plans import Pending, Plan, Step
 from ...core.redact import scrub
 from ...core.runguard import check_run_target
 from ...core.settings import Settings, initiate_release_problem
@@ -471,6 +471,19 @@ class InitiateEnsurer(RunEnsurer):
     4xx handling), its own stale checks and its own marker search."""
 
     required_params = REQUIRED_PARAMS
+
+    def check(self, step: Step, ado: Any):
+        """``RunEnsurer.check``, plus: before the run starts, the client's own release definition
+        must be visible. In an onboarding plan an earlier step has just created it (ADR-0029), and
+        Azure DevOps may be slow to list it: ``Pending`` makes ``execute`` read again before it
+        gives up."""
+        done = super().check(step, ado)
+        if done:
+            return done
+        own = rest.get_release_definition_by_name(ado, step.target)
+        if not own or not own.get("id"):
+            return Pending(f"needs release definition {step.target} (created by an earlier step)")
+        return done
 
     def _search(self, step: Step, ado: Any) -> Optional[int]:
         if step.kind != RUN_INITIATE:

@@ -32,7 +32,8 @@ A new client that was not given its own values inherited the release template's 
 - **`run_first_ci`.**
   - The step names the client's CI definition and resolves it by name when it runs.
   - It starts only when step 9's own Onboarding release passed. That release is found through step 9's run record, never as "the latest release for the code".
-  - While that release runs or waits for an approval, the step is `waiting`. If it fails, the step fails and the build never starts.
+  - While that release runs, waits for an approval or has a verdict the plugin cannot read yet (`unknown`), the step is `waiting`. If it fails, the step fails and the build never starts.
+  - No definition id is pinned at plan time, so two CI definitions with the client's name refuse the step.
   - The run guard treats it like `run_ci`: the definition must be the client's own.
 - **A `waiting` status** (`core.plans.Waiting`):
   - The step's check returns it while a run started by an earlier step has not finished.
@@ -42,7 +43,8 @@ A new client that was not given its own values inherited the release template's 
 - **Approved once.**
   - The user types `"<plan id> 1"` once.
   - When that typed confirmation is accepted for a plan that holds a `run_first_ci` step, the server records it in `~/.phr-fleet/approvals/<plan id>.json`.
-  - For 24 hours, `apply` of that same plan may leave `confirm` empty.
+  - For 24 hours, `apply` of that same plan may leave `confirm` empty, but only once the plan's Onboarding release has started (its run record says `started`). Until then the setup steps may still run, and they need the typed confirmation: a first apply that stopped before step 9 is re-applied with the typed text, as before.
+  - Only the MCP `apply` writes the record. A plan applied from the terminal (`phr-fleet apply`) asks for the typed confirmation every time.
   - Every other plan, and every batch, still needs the typed confirmation on every apply.
   - Claude never re-sends the user's typed text. It calls `apply` with no `confirm`, and only after `run_status` says step 9 passed.
 - **No confirmation questions for prerequisites the run checks itself.** The `srv-<db_server_name>` and "database exists" prompts are removed from the plan text and the skill. `db_user_pw` (`RUNTIME_SECRETS`) is still created empty, without the "set its value in Azure DevOps" warning. The general secrets note appears only when another secret needs a value.
@@ -62,6 +64,6 @@ A new client that was not given its own values inherited the release template's 
 ## Consequences
 
 - A new client is onboarded and proven with one typed approval and two `apply` calls.
-- A failed Onboarding release stops the plan at step 10. Fixing it needs a new `run_plan_initiate`, then `run_plan_ci`, each approved on its own.
+- A failed Onboarding release stops the plan at step 10. If someone redeploys the failed stage in that same release in Azure DevOps and it passes within 24 hours, applying the plan again starts the build: the gate reads that release's current verdict. Otherwise the fix is a new `run_plan_initiate`, then `run_plan_ci`, each approved on its own.
 - Every client onboarding, batch rows included, must now give the eight client values. Plans that relied on inherited template values are refused with the names of the missing values.
-- Plans made before 0.14.0 are unaffected. A 0.13.0 onboarding plan has no run steps.
+- A release-create step saved by 0.13.0 (`release_plan_create`, an onboarding plan or a batch onboard row) that has not been applied is re-rendered at apply. It is now refused as stale (missing client values, or the `client_name` default changes the body): make the plan again. Other plans are unaffected. A 0.13.0 onboarding plan has no run steps.

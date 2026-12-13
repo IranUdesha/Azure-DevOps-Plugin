@@ -18,6 +18,8 @@ from ...core.settings import ConfigError
 from ...mcp_support import (PAT_MISSING_MESSAGE, READ_ONLY, WRITE, MCPServer, ToolError, cap_lists, get_ado,
                             get_settings, run_tool)
 from ..batch.apply import BatchLocked, apply_batch
+from ..runs.plans import runs_dir
+from ..runs.records import RunRecords
 from ..batch.batches import BATCH_ID_RE, BatchStore
 from .. import registry as combined
 from . import service
@@ -71,16 +73,32 @@ WAITING_NEXT = ("A step is waiting for a run an earlier step started. Poll run_s
                 "approval of this plan still holds, ADR-0029). If it fails, call run_explain and stop.")
 
 
+def _initiate_started(settings, plan) -> bool:
+    """True when the plan's Onboarding release step has started its run (its run record says
+    ``started``). Until then the plan's setup steps may still run, and those need the typed
+    confirmation (ADR-0029)."""
+    step = next((s for s in plan.steps if s.kind == "run_initiate"), None)
+    if step is None:
+        return False
+    try:
+        rec = RunRecords(runs_dir(settings)).load(plan.id, step.id)
+    except ValueError:
+        return False
+    return rec is not None and rec.state == "started"
+
+
 def _preflight(settings, plan_id: str, confirm: str):
     """Load the plan, refuse it whole when any step target is a template, and check that
     ``confirm`` is the plan id plus the number of clients it changes (ADR-0020).
 
     ADR-0029: an onboarding plan with a first CI step is approved once. Its accepted typed
     confirmation is recorded (``core.approvals``); a later apply of the same plan may leave
-    ``confirm`` empty while that record is valid. Any other plan needs ``confirm`` every time."""
+    ``confirm`` empty while that record is valid AND the plan's Onboarding release has started
+    (so every setup step already ran under the typed confirmation). Any other plan needs
+    ``confirm`` every time."""
     plan = PlanStore(settings.plans_dir).load(plan_id)
     guard_plan(plan, settings)
-    if not confirm and approvals.is_approved(settings.home, plan):
+    if not confirm and approvals.is_approved(settings.home, plan) and _initiate_started(settings, plan):
         return plan
     check_confirm(plan_id, confirm, len(affected_clients(plan)))
     if approvals.continues(plan):
@@ -240,8 +258,10 @@ def register(mcp: MCPServer) -> None:
         ONCE (ADR-0029): the first apply needs the typed confirm; it creates everything, starts the
         Onboarding release and returns the first CI step as ``waiting``. Poll ``run_status`` until
         that release passed, then call ``apply`` again with the same ``plan_id`` and NO ``confirm``:
-        the server accepts it only for that plan, within 24 hours of the typed confirmation, and
-        starts the build only if the release passed. Never re-send the user's typed text yourself.
+        the server accepts it only for that plan, within 24 hours of the typed confirmation and
+        once the plan's Onboarding release has started, and starts the build only if that
+        release passed. If the first apply stopped before the Onboarding release started, the
+        user types the confirmation again. Never re-send the user's typed text yourself.
 
         ``plan_id`` may also be a batch id (``B...``): ``confirm`` is then "<batch id> <count>",
         the batch id and the number of clients it changes, typed by the user. Clients run in

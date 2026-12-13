@@ -14,7 +14,8 @@ from phr_fleet.core.settings import Settings
 from phr_fleet.toolsets import registry as combined
 from phr_fleet.toolsets.clients import plans as cp
 from phr_fleet.toolsets.core_tools import tools as core_tools
-from phr_fleet.toolsets.runs import first_ci
+from phr_fleet.toolsets.runs import first_ci, records
+from phr_fleet.toolsets.runs.plans import runs_dir
 from phr_fleet.toolsets.runs.plans import RunEnsurer
 from test_runs_initiate import CORE, DB, LOCATION, SERVER, FakeAdo as InitiateFakeAdo, _env
 
@@ -201,6 +202,24 @@ def test_first_ci_dry_run_before_anything_started(settings, monkeypatch):
     assert isinstance(out, Waiting) and "step 2" in out
 
 
+def test_first_ci_treats_an_unknown_verdict_as_not_final(settings, monkeypatch):
+    ado = FakeAdo()
+    plan, _ = _onboard(ado, settings, monkeypatch)
+    rid = _apply(plan, settings, ado)["2"].result["run_id"]
+    ado.releases[rid]["environments"] = []                            # no stages yet: verdict unknown
+    assert _apply(plan, settings, ado)["3"].status == "waiting" and _build_posts(ado) == []
+
+
+def test_first_ci_refuses_two_definitions_of_the_same_name(settings, monkeypatch):
+    ado = FakeAdo()
+    plan, _ = _onboard(ado, settings, monkeypatch)
+    rid = _apply(plan, settings, ado)["2"].result["run_id"]
+    ado.pass_release(rid)
+    ado.build_defs[99] = {"id": 99, "name": CLIENT.lower(), "revision": 1}
+    out = _apply(plan, settings, ado)
+    assert out["3"].status == "failed" and "2 CI build definitions" in out["3"].detail and _build_posts(ado) == []
+
+
 def test_runs_follow_only_a_fully_successful_plan():
     assert RunEnsurer.requires_prior_success is True and first_ci.FirstCiEnsurer.requires_prior_success is True
 
@@ -251,15 +270,33 @@ def _saved(settings, *kinds):
     return plan
 
 
+def _started(settings, plan, step_id, state="started"):
+    records.RunRecords(runs_dir(settings)).create(records.RunRecord(
+        plan_id=plan.id, step_id=step_id, kind="run_initiate", definition_id=40,
+        run_id=901 if state == "started" else None, state=state, created="2026-12-13T00:00:00Z"))
+
+
 def test_onboarding_plan_is_approved_once(settings, monkeypatch):
     monkeypatch.setattr(core_tools, "guard_plan", lambda *a, **k: None)
     plan = _saved(settings, "ensure_repo", "run_initiate", "run_first_ci")
     with pytest.raises(PermissionError, match="confirm"):
         core_tools._preflight(settings, plan.id, "")                 # nothing typed yet
     core_tools._preflight(settings, plan.id, f"{plan.id} 1")         # the user typed it
+    with pytest.raises(PermissionError, match="confirm"):
+        core_tools._preflight(settings, plan.id, "")                 # step 2 (Onboarding) has not started
+    _started(settings, plan, "2")
     assert core_tools._preflight(settings, plan.id, "").id == plan.id
     with pytest.raises(PermissionError):
         core_tools._preflight(settings, plan.id, f"{plan.id} 2")     # a wrong typed text is still refused
+
+
+def test_an_unknown_onboarding_start_needs_the_typed_confirmation(settings, monkeypatch):
+    monkeypatch.setattr(core_tools, "guard_plan", lambda *a, **k: None)
+    plan = _saved(settings, "ensure_repo", "run_initiate", "run_first_ci")
+    core_tools._preflight(settings, plan.id, f"{plan.id} 1")
+    _started(settings, plan, "2", state="unknown")
+    with pytest.raises(PermissionError, match="confirm"):
+        core_tools._preflight(settings, plan.id, "")
 
 
 def test_other_plans_need_the_typed_confirmation_every_time(settings, monkeypatch):

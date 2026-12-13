@@ -30,7 +30,7 @@ from ...core.settings import Settings
 from . import rest
 from .plans import (_BASE, TAGGED_BUILDS, RunEnsurer, _branch, _now, _started, marker)
 from .records import RunRecord
-from .verdict import PASSED, RUNNING, WAITING, initiate_verdict
+from .verdict import PASSED, RUNNING, UNKNOWN, WAITING, initiate_verdict
 
 __all__ = ["KINDS", "RUN_FIRST_CI", "REQUIRED_PARAMS", "PERMISSION", "FirstCiEnsurer", "registry"]
 
@@ -40,7 +40,9 @@ PERMISSION = "Build (Read & execute)"
 REQUIRED_PARAMS: Dict[str, Tuple[str, ...]] = {
     RUN_FIRST_CI: tuple(k for k in _BASE if k != "definition_id") + ("branch", "after_step"),
 }
-_NOT_YET = (RUNNING, WAITING)
+# Not final yet: ``unknown`` may be a stage state not read yet or a release whose stages are not
+# there yet; it is never treated as passed, and applying the plan again checks once more.
+_NOT_YET = (RUNNING, WAITING, UNKNOWN)
 
 
 class FirstCiEnsurer(RunEnsurer):
@@ -54,7 +56,15 @@ class FirstCiEnsurer(RunEnsurer):
         self._definition_ids: Dict[Tuple[str, str], int] = {}
 
     def _definition(self, step: Step, ado: Any) -> Optional[Dict[str, Any]]:
-        ref = rest.get_build_definition_by_name(ado, step.params["definition_name"])
+        """The ONE build definition named like the client (no id is pinned at plan time, so a
+        second definition of that name in another folder is refused, never guessed)."""
+        name = step.params["definition_name"]
+        found = ado.get_json(f"{ado.core}/build/definitions", {"name": name}).get("value") or []
+        same = [d for d in found if isinstance(d, dict) and str(d.get("name", "")).lower() == name.lower()]
+        if len(same) > 1:
+            raise RuntimeError(f"{len(same)} CI build definitions are named {name}: the first CI build is not "
+                               "started until only one is left; nothing was started")
+        ref = same[0] if same else None
         if ref and ref.get("id"):
             self._definition_ids[(step.params["plan_id"], step.id)] = int(ref["id"])
             return ref

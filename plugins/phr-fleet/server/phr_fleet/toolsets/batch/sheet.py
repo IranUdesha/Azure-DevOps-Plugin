@@ -475,6 +475,8 @@ _INSTRUCTIONS = [
     "",
     "Variables tab: client, name, value. A name that looks like a credential (ends in password, token, secret, pwd, api key)",
     "is refused: list it in the secrets column instead. A value that looks like a credential is refused.",
+    "An onboard row must give the client's own db_server_name, db_name, db_server_ip, dab_server_name, web_server_name,",
+    "job_server_name, site_name and port: a new client never inherits the release template's. client_name defaults to the code.",
     "",
     "Approvals tab: client, stage (a stage name of the release template), pre and post (emails separated by ';',",
     "or 'none' for no approvers; empty leaves the template's approvers), mode: all (any order), any (any one approver) or sequence (in order).",

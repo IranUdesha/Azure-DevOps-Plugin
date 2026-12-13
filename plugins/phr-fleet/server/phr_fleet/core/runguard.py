@@ -14,8 +14,8 @@ carries ``client_code``. ``guard_run`` fails closed (PermissionError) unless:
 2. the target is a canonical client name (``PHR-ABC``);
 3. ``org`` and ``project`` equal the current settings;
 4. ``check_run_target`` accepts the target (the scope below);
-5. the definition is the target's own: for ``run_ci``, ``run_release`` and
-   ``run_redeploy`` ``definition_name`` equals the target (the client's CI definition
+5. the definition is the target's own: for ``run_ci``, ``run_release``, ``run_redeploy`` and
+   ``run_first_ci`` (ADR-0029) ``definition_name`` equals the target (the client's CI definition
    and release definition are both named ``PHR-<CODE>``); for ``run_initiate``
    ``definition_name`` equals ``Settings.initiate_release``, which may not name a client
    or a template (``core.settings.initiate_release_problem``, checked again here because
@@ -45,7 +45,7 @@ __all__ = ["RUN_SCOPE", "RUN_KIND_PREFIX", "TEST_PHASE_MESSAGE", "RUN_KINDS_OWN_
 RUN_SCOPE: str = "project"          # ADR-0028; "template" is the ADR-0026 test phase
 RUN_KIND_PREFIX = "run_"
 TEST_PHASE_MESSAGE = "run tools are in their test phase: only the template's pipelines may run"
-RUN_KINDS_OWN_DEFINITION = ("run_ci", "run_release", "run_redeploy")   # definition named like the target
+RUN_KINDS_OWN_DEFINITION = ("run_ci", "run_release", "run_redeploy", "run_first_ci")   # definition named like the target
 RUN_INITIATE = "run_initiate"
 
 

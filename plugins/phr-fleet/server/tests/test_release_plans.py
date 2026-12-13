@@ -134,7 +134,7 @@ class FakeAdo:
 
 
 VARS = {"client_name": "zztest", "site_name": "zztest.peopleshr.com", "port": 4010,
-        "db_name": "PHR_ZZTEST_PROD", "db_server_name": "zz-db01", "dab_server_name": "zz-dab01",
+        "db_name": "PHR_ZZTEST_PROD", "db_server_name": "zz-db01", "db_server_ip": "10.0.0.5", "dab_server_name": "zz-dab01",
         "web_server_name": "zz-web01", "job_server_name": "zz-job01"}
 
 
@@ -787,7 +787,9 @@ def test_create_step_without_deployment_group_fails_at_apply(ado, settings):
 def test_plan_create_warns_about_template_server_names(ado, settings):
     ado.defs["PHR-ABC"]["variables"]["job_server_name"] = {"value": "abc-job01"}
     variables = {k: v for k, v in VARS.items() if k != "job_server_name"}
-    _plan, res = plans.plan_create(ado, settings, inputs(variables=variables))
+    with pytest.raises(ValueError, match="needs its own value for job_server_name"):   # ADR-0029
+        plans.plan_create(ado, settings, inputs(variables=variables))
+    _plan, res = plans.plan_create(ado, settings, inputs(variables={**variables, "job_server_name": "abc-job01"}))
     w = [x for x in res["warnings"]["PHR-ZZTEST"] if "machine-tag" in x]
     assert w and "job_server_name" in w[0] and "abc-job01" not in w[0]
     _plan, res = plans.plan_create(ado, settings, inputs())

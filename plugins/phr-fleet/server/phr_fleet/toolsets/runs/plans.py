@@ -109,7 +109,7 @@ def marker(plan_id: str, step_id: str) -> str:
 def where_to_look(step: Step) -> str:
     """The ``run_list`` call that shows the run ``step`` may have started."""
     p = step.params if isinstance(step.params, dict) else {}
-    if step.kind == RUN_CI:
+    if step.kind in (RUN_CI, "run_first_ci"):
         return f'run_list(client="{step.target}", kind="ci")'
     if step.kind == "run_initiate":
         return f'run_list(definition="{p.get("definition_name")}", kind="release")'
@@ -376,6 +376,9 @@ class RunEnsurer:
     (records, write-ahead, 4xx handling) stays here."""
 
     required_params: Mapping[str, Tuple[str, ...]] = REQUIRED_PARAMS
+    # A run starts only when every earlier step of its plan succeeded (ADR-0029: an onboarding
+    # plan ends with run steps; a one-step run plan has no earlier step).
+    requires_prior_success = True
 
     def __init__(self, settings: Settings):
         self.settings = settings

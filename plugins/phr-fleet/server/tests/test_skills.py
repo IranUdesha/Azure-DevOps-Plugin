@@ -97,7 +97,7 @@ def test_only_client_members_names_the_remove_tool():
 
 def test_onboard_asks_for_members_as_step_8():
     body = _text("client-onboard")
-    assert "step 8 of 8" in body
+    assert "step 8 of 10" in body
     assert "e-mail" in body
     assert "group_plan_add_members" in body
     assert "empty" in body
@@ -142,11 +142,28 @@ RUN_TOOLS = ("run_list", "run_show", "run_status", "run_explain",
 def test_onboard_has_steps_9_and_10():
     body = _text("client-onboard")
     for word in ("run_plan_initiate", "run_plan_ci", "run_status", "step 9", "step 10", "no_stages_selected",
-                 "srv-<db_server_name>"):
+                 "email", "default_schema", "skip_runs"):
         assert word in body, word
     assert "only after step 9 passed" in body
-    # the user confirms the App Configuration entries and the database before step 9 is planned
-    assert body.index("srv-<db_server_name>") < body.index("run_plan_initiate")
+
+
+def test_onboard_runs_are_in_the_plan_and_approved_once():
+    """ADR-0029: steps 9 and 10 are in the onboarding plan; one typed approval; the second apply
+    goes without confirm and Claude never re-sends the typed text."""
+    body = " ".join(_text("client-onboard").split())
+    assert "approved once" in body.lower() and "ADR-0029" in body
+    assert "same plan id and no `confirm`" in body and "never re-send their typed text" in body
+    assert "`waiting`" in body and "Never fill it in yourself" in body
+
+
+def test_onboard_never_asks_about_app_configuration_or_db_user_pw():
+    """The provisioning login comes from a variable group and db_user_pw from App Configuration."""
+    body = _text("client-onboard")
+    assert "srv-" not in body
+    assert "Do not ask the user to confirm App Configuration entries" in body
+    assert "`db_user_pw` is not one to ask about" in body
+    for name in ("db_server_ip", "dab_server_name", "web_server_name", "job_server_name", "site_name", "port"):
+        assert f"`{name}`" in body, name
 
 
 def test_client_runs_covers_the_flow():

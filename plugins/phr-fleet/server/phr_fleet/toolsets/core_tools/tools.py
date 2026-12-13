@@ -10,6 +10,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List
 
+from ...core import approvals
 from ...core.guard import CONFIRM_MESSAGE, check_confirm, guard_plan
 from ...core.plans import PlanStore, affected_clients, mask_secret_keys
 from ...core.redact import scrub
@@ -65,12 +66,25 @@ def _show_plan(settings, plan_id: str) -> Dict[str, Any]:
     return cap_lists(out)
 
 
+WAITING_NEXT = ("A step is waiting for a run an earlier step started. Poll run_status every 30 to 60 seconds; "
+                "once that run passed, call apply again with the same plan_id and no confirm (the user's "
+                "approval of this plan still holds, ADR-0029). If it fails, call run_explain and stop.")
+
+
 def _preflight(settings, plan_id: str, confirm: str):
     """Load the plan, refuse it whole when any step target is a template, and check that
-    ``confirm`` is the plan id plus the number of clients it changes (ADR-0020)."""
+    ``confirm`` is the plan id plus the number of clients it changes (ADR-0020).
+
+    ADR-0029: an onboarding plan with a first CI step is approved once. Its accepted typed
+    confirmation is recorded (``core.approvals``); a later apply of the same plan may leave
+    ``confirm`` empty while that record is valid. Any other plan needs ``confirm`` every time."""
     plan = PlanStore(settings.plans_dir).load(plan_id)
     guard_plan(plan, settings)
+    if not confirm and approvals.is_approved(settings.home, plan):
+        return plan
     check_confirm(plan_id, confirm, len(affected_clients(plan)))
+    if approvals.continues(plan):
+        approvals.record(settings.home, plan)
     return plan
 
 
@@ -130,9 +144,12 @@ def _apply(settings, plan_id: str, confirm: str, continue_on_error: bool) -> Dic
             entry["detail"] = f"{entry['detail']}; {note}" if entry["detail"] else str(note)
         steps.append(entry)
     counts = dict(Counter(e["status"] for e in steps))
-    return {"plan_id": plan_id, "title": plan.title, "counts": counts, "steps": steps,
-            "backups": backups, "audit_dir": str(settings.audit_dir),
-            "ok": not any(e["status"] in ("failed", "skipped") for e in steps)}
+    out = {"plan_id": plan_id, "title": plan.title, "counts": counts, "steps": steps,
+           "backups": backups, "audit_dir": str(settings.audit_dir),
+           "ok": not any(e["status"] in ("failed", "skipped") for e in steps)}
+    if any(e["status"] == "waiting" for e in steps):
+        out["next"] = WAITING_NEXT
+    return out
 
 
 def _with_notices(out: Dict[str, Any], settings) -> Dict[str, Any]:
@@ -198,7 +215,7 @@ def register(mcp: MCPServer) -> None:
         return run_tool(_show_plan, s, plan_id)
 
     @mcp.tool(annotations=WRITE)
-    def apply(plan_id: str, confirm: str, continue_on_error: bool = False) -> Dict[str, Any]:
+    def apply(plan_id: str, confirm: str = "", continue_on_error: bool = False) -> Dict[str, Any]:
         """APPLY a saved plan or batch: this CHANGES PRODUCTION Azure DevOps.
 
         Only call it after the user explicitly approved this exact plan id in the
@@ -218,6 +235,13 @@ def register(mcp: MCPServer) -> None:
         are added only once every earlier step succeeded. Returns each step's status (changed, unchanged, failed,
         skipped) and detail, and the backup paths. Secrets are never accepted as values
         or shown.
+
+        An onboarding plan that ends with the Onboarding release and the first CI build is approved
+        ONCE (ADR-0029): the first apply needs the typed confirm; it creates everything, starts the
+        Onboarding release and returns the first CI step as ``waiting``. Poll ``run_status`` until
+        that release passed, then call ``apply`` again with the same ``plan_id`` and NO ``confirm``:
+        the server accepts it only for that plan, within 24 hours of the typed confirmation, and
+        starts the build only if the release passed. Never re-send the user's typed text yourself.
 
         ``plan_id`` may also be a batch id (``B...``): ``confirm`` is then "<batch id> <count>",
         the batch id and the number of clients it changes, typed by the user. Clients run in

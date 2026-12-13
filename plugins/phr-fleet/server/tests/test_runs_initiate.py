@@ -418,8 +418,11 @@ def test_plan_params_text_and_run_dab_true_without_history(settings):
     text = result["text"]
     for value in ("client_code=abc", f"db_server_name={SERVER}", f"db_name={DB}", "site_name=ABC Site",
                   "email=ops@example.com", "run_dab=true", "rotate_password=false", "update_location=false",
-                  f"srv-{SERVER}", *(f"{k}={v}" for k, v in LOCATION.items())):
+                  *(f"{k}={v}" for k, v in LOCATION.items())):
         assert value in text
+    # ADR-0029: the provisioning login comes from a variable group; the user is not asked to confirm
+    # App Configuration entries or the database
+    assert "srv-" not in text and "Confirm before applying" not in text
     assert plan.warnings == {}
     assert PlanStore(settings.plans_dir).load(plan.id).steps[0].params["run_dab"] is True
     assert ado.writes() == []

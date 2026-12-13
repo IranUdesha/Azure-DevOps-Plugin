@@ -47,6 +47,9 @@ def _step(kind, target=CLIENT, sid="1"):
     return Step(sid, kind, target, f"{kind} {target}", "perm", {"target": target})
 
 
+SECRET_EMPTY = "secret variable 'api_key' is created EMPTY: set its value in Azure DevOps before the first release"
+
+
 def _patch_parts(monkeypatch, present=()):
     """Every collector returns one step of its kind (none when its area is in ``present``)."""
     calls: List[str] = []
@@ -56,7 +59,8 @@ def _patch_parts(monkeypatch, present=()):
             calls.append(area)
             if area in present:
                 return StepSet([], unchanged=[f"{area} ok"])
-            return StepSet([_step(kind)], ["w-" + area], {"1": "would_change"})
+            warnings = ["w-" + area] + ([SECRET_EMPTY] if area == "release" else [])
+            return StepSet([_step(kind)], warnings, {"1": "would_change"})
         return collect
     for area, kind in KINDS:
         if area == "release":
@@ -78,7 +82,7 @@ def test_onboard_composes_all_stages_in_order(settings, monkeypatch):
     assert all(s["state"] == "would_change" for s in result["steps"])
     assert result["clients"] == [CLIENT]
     assert result["confirm_format"] == "<plan id> 1"
-    assert len(result["warnings"][CLIENT]) == 7
+    assert len(result["warnings"][CLIENT]) == 8   # 7 parts + the release's empty secret
     assert PlanStore(settings.plans_dir).load(result["plan_id"]).states == plan.states
 
 
@@ -328,9 +332,18 @@ def test_members_only_plan_has_no_secrets_note(settings):
 
 def test_note_for_change_plan_is_secrets_only(settings, monkeypatch):
     monkeypatch.setattr(cp, "collect_release_change", lambda *a, **k: StepSet(
-        [_step("ensure_release_sync")], [], {"1": "would_change"}))
+        [_step("ensure_release_sync")], [SECRET_EMPTY], {"1": "would_change"}))
     _, result = cp.plan_client_change(FakeAdo({"name": CLIENT}), settings, {"client": "ZZTEST"})
     assert result["notes"] == ["Secret variables are created EMPTY: set their values in Azure DevOps."]
+
+
+def test_no_secrets_note_when_no_secret_needs_a_value(settings, monkeypatch):
+    """ADR-0029: db_user_pw is created empty without a warning (App Configuration fills it at
+    release time), so a plan with no other secret has no secrets note."""
+    monkeypatch.setattr(cp, "collect_release_change", lambda *a, **k: StepSet(
+        [_step("ensure_release_sync")], ["something else"], {"1": "would_change"}))
+    _, result = cp.plan_client_change(FakeAdo({"name": CLIENT}), settings, {"client": "ZZTEST"})
+    assert result["notes"] == []
 
 
 # ---------------------------------------------------------- reduced end-to-end
@@ -408,7 +421,7 @@ def test_tools_registered_read_only():
         assert "apply(plan_id, confirm)" in doc and "<plan id> <n>" in doc
     assert set(tools["client_plan_onboard"].input_schema["properties"]) == {
         "client", "deployment_group", "trigger_branch", "variables", "secrets", "approvals",
-        "variable_groups", "path", "members"}
+        "variable_groups", "path", "members", "email", "default_schema", "skip_runs"}
     assert set(tools["client_plan_change"].input_schema["properties"]) == {
         "client", "sync", "variables", "secrets", "approvals", "deployment_group", "trigger_branch",
         "variable_groups", "allow_stage_removal", "allow_sync_loss"}
@@ -417,8 +430,9 @@ def test_tools_registered_read_only():
 def test_tool_forwards_inputs_and_adds_next(settings, monkeypatch):
     seen = {}
 
-    def fake(ado, s, inputs):
+    def fake(ado, s, inputs, runs=None):
         seen["inputs"] = inputs
+        seen["runs"] = runs
         return None, {"plan_id": "20261207-101500-a1b2c3", "title": "t", "clients": [CLIENT],
                       "steps": [{"id": "1", "kind": "k", "target": CLIENT, "summary": "s", "state": "would_change"}],
                       "warnings": {}, "unchanged": [], "notes": [], "route": "local",
@@ -426,12 +440,22 @@ def test_tool_forwards_inputs_and_adds_next(settings, monkeypatch):
     monkeypatch.setattr(client_tools.plans, "plan_client_onboard", fake)
     monkeypatch.setattr(client_tools, "get_ado", lambda s=None: object())
     monkeypatch.setenv("ADO_PAT", "dummy-pat-not-a-token-0123456789")
-    res = anyio.run(lambda: server.build_server().call_tool(
-        "client_plan_onboard", {"client": "ZZTEST", "deployment_group": "dg", "secrets": ["A"]}))
-    data = res.structured_content or json.loads(res.content[0].text)
-    data = data.get("result", data) if set(data) == {"result"} else data
-    assert seen["inputs"] == {"client": "ZZTEST", "deployment_group": "dg", "secrets": ["A"]}
+    def call(args):
+        res = anyio.run(lambda: server.build_server().call_tool("client_plan_onboard", args))
+        data = res.structured_content or json.loads(res.content[0].text)
+        return data.get("result", data) if set(data) == {"result"} else data
+
+    base = {"client": "ZZTEST", "deployment_group": "dg", "secrets": ["A"]}
+    data = call({**base, "email": "ops@example.com", "default_schema": "Peopleshr"})
+    assert seen["inputs"] == base
+    assert seen["runs"] == {"email": "ops@example.com", "default_schema": "Peopleshr"}   # ADR-0029
     assert "20261207-101500-a1b2c3" in data["next"] and data["confirm_format"] == "<plan id> 1"
+    call({**base, "skip_runs": True})
+    assert seen["runs"] is None
+    seen.clear()
+    with pytest.raises(Exception, match="email and default_schema"):
+        call(base)
+    assert seen == {}
 
 
 def test_instructions_name_both_tools():

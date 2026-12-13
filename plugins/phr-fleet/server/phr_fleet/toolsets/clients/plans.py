@@ -1,7 +1,11 @@
 """Client plans: one plan for a whole client (Phase 6).
 
 ``plan_client_onboard`` composes the repo, CI, release, group, permission, policy and access
-steps of a new client (and, when e-mails are given, its group members) into ONE plan, in the onboarding order; ``plan_client_change`` plans a
+steps of a new client (and, when e-mails are given, its group members) into ONE plan, in the onboarding order.
+With ``runs`` (ADR-0029) the same plan ends with the two runs that prove the client works: the
+Onboarding release (``run_initiate``) and, once that release passed, the client's first CI build
+on ``main`` (``run_first_ci``); the user approves the whole plan once. Batches never add runs.
+``plan_client_change`` plans a
 release change (sync or update) for an existing client. Both only read Azure DevOps and save
 a plan; only ``apply`` writes, after the user types ``"<plan id> <n>"``. The parts come from
 each toolset's ``collect_*`` builder; everything already right is left out and reported in
@@ -9,22 +13,27 @@ each toolset's ``collect_*`` builder; everything already right is left out and r
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from ...core.guard import guard_target
 from ...core.naming import client_name
-from ...core.plans import Plan, PlanStore, StepSet, affected_clients, compose
+from ...core.plans import Plan, PlanStore, Step, StepSet, affected_clients, compose
+from ...core.runguard import RUN_INITIATE, is_run_kind
 from ...core.redact import scrub
 from ...core.settings import Settings
 from ..pipelines.plans import collect_ci_create
 from ..policies.plans import collect_policy_apply
 from ..release.plans import collect_release_change, collect_release_create
+from ..release.transform import EMPTY_SECRET
 from ..repos.plans import collect_repo_create
 from ..security.access import collect_access_apply
 from ..security.members import collect_members_add, normalise_emails
+from ..runs.first_ci import PERMISSION as FIRST_CI_PERMISSION
+from ..runs.first_ci import RUN_FIRST_CI
+from ..runs.initiate import build_initiate_step
 from ..security.plans import collect_group_create, collect_permissions_apply
 
-__all__ = ["ONBOARD_ORDER", "STOPPED_ONBOARDING", "CONFIRM_FORMAT", "collect_client_onboard", "collect_client_change",
+__all__ = ["needs_secret_values", "RUN_INPUTS", "RUN_VARIABLES", "FIRST_CI_NOTE", "collect_onboard_runs", "ONBOARD_ORDER", "STOPPED_ONBOARDING", "CONFIRM_FORMAT", "collect_client_onboard", "collect_client_change",
            "build_client_plan",
            "plan_client_onboard", "plan_client_change"]
 
@@ -81,6 +90,68 @@ def collect_client_onboard(ado: Any, settings: Settings, inputs: Mapping[str, An
     return parts
 
 
+# What the two run steps of an onboarding plan take besides the client's variables (ADR-0029).
+RUN_INPUTS = ("email", "default_schema")
+# The Onboarding release's values that come from the client's own release variables, so the
+# user gives each value once and the Onboarding release can only match the new release.
+RUN_VARIABLES = ("db_server_name", "db_name", "site_name", "db_server_ip", "dab_server_name",
+                 "web_server_name", "job_server_name", "port")
+FIRST_CI_NOTE = ("the first CI build runs on main once the Onboarding release passed; it is tagged dab and "
+                 "customizations, so its automatic release deploys the sample customizations and the DAB "
+                 "container to the client's servers (PRODUCTION)")
+
+
+def _run_value(variables: Mapping[str, Any], name: str) -> Any:
+    value = variables.get(name)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        raise ValueError(f"the Onboarding release needs the client's {name}: give it in variables")
+    return value
+
+
+def collect_onboard_runs(ado: Any, settings: Settings, inputs: Mapping[str, Any],
+                         runs: Mapping[str, Any]) -> Tuple[StepSet, List[str]]:
+    """The two run steps that end an onboarding plan, and the Onboarding release's queue-time
+    value lines. ``runs`` holds ``email`` and ``default_schema``; every other value comes from
+    ``inputs["variables"]`` (``RUN_VARIABLES``). The client's release definition is created by an
+    earlier step of the same plan, so it is not read here. ``plan_id`` and step 10's
+    ``after_step`` are set when the plan is composed. Reads only."""
+    name = _name(inputs)
+    if not isinstance(runs, Mapping):
+        raise ValueError("runs must hold email and default_schema")
+    missing = [k for k in RUN_INPUTS if not isinstance(runs.get(k), str) or not runs.get(k).strip()]
+    if missing:
+        raise ValueError(f"the Onboarding release needs {' and '.join(missing)}")
+    variables = inputs.get("variables") or {}
+    if not isinstance(variables, Mapping):
+        raise ValueError("variables must map names to values")
+    v = {k: _run_value(variables, k) for k in RUN_VARIABLES}
+    initiate, warnings, lines = build_initiate_step(
+        ado, settings, name, v["db_server_name"], v["db_name"], v["site_name"], runs["email"],
+        default_schema=runs["default_schema"], db_server_ip=v["db_server_ip"],
+        dab_server_name=v["dab_server_name"], web_server_name=v["web_server_name"],
+        job_server_name=v["job_server_name"], port=v["port"], client_exists=False)
+    first_ci = Step("2", RUN_FIRST_CI, name,
+                    scrub(f"Queue the first CI build {name} on main once the Onboarding release passed"),
+                    FIRST_CI_PERMISSION,
+                    {"target": name, "org": settings.org, "project": settings.project, "definition_name": name,
+                     "branch": "main", "after_step": "1"})
+    states = {"1": "would_change", "2": "pending: needs the Onboarding release of the step before it to pass"}
+    return StepSet([initiate, first_ci], warnings + [FIRST_CI_NOTE], states), lines
+
+
+def _link_run_steps(plan: Plan) -> None:
+    """After ``compose`` renumbered the steps: every run step gets the plan id (its run record
+    and marker), and ``run_first_ci`` the id of the plan's ``run_initiate`` step."""
+    initiate = next((s.id for s in plan.steps if s.kind == RUN_INITIATE), None)
+    for step in plan.steps:
+        if is_run_kind(step.kind):
+            step.params["plan_id"] = plan.id
+        if step.kind == RUN_FIRST_CI:
+            if initiate is None:
+                raise ValueError("a first CI step needs an Onboarding release step in the same plan")
+            step.params["after_step"] = initiate
+
+
 def collect_client_change(ado: Any, settings: Settings, inputs: Mapping[str, Any], *, sync: bool = True,
                           allow_stage_removal: bool = False, allow_sync_loss: bool = False) -> List[StepSet]:
     """The parts of a change plan: the release step only. ValueError when the client has no
@@ -98,19 +169,26 @@ EMPTY_GROUP_NOTE = ("The client group is created empty (no members were given): 
                     "group_plan_add_members. ")
 
 
+def needs_secret_values(plan: Plan) -> bool:
+    """True when the plan creates a secret variable that someone must set in Azure DevOps: its
+    warnings name one as "created EMPTY". Secrets the release reads from App Configuration at
+    run time (``db_user_pw``) are created empty without that warning (ADR-0029)."""
+    return any(EMPTY_SECRET in str(w) for ws in plan.warnings.values() for w in ws)
+
+
 def _notes(plan: Plan) -> List[str]:
     kinds = {s.kind for s in plan.steps}
-    if kinds <= {"ensure_group_member"}:   # a members-only plan creates no secret variable
-        return []
+    secrets = SECRETS_NOTE if needs_secret_values(plan) else ""
     if "ensure_group" in kinds and "ensure_group_member" not in kinds:
-        return [EMPTY_GROUP_NOTE + SECRETS_NOTE]
-    return [SECRETS_NOTE]
+        return [(EMPTY_GROUP_NOTE + secrets).strip()]
+    return [secrets] if secrets else []
 
 
 def build_client_plan(title: str, name: str, parts: List[StepSet]) -> Tuple[Plan, Dict[str, Any]]:
     """Compose the plan and its result mapping WITHOUT saving (a batch saves nothing until
     every client has planned)."""
     plan = compose(title, name, parts, route=ROUTE, route_reason=ROUTE_REASON)
+    _link_run_steps(plan)
     unchanged = [scrub(u) for part in parts for u in part.unchanged]
     if not plan.steps:
         unchanged = [name]
@@ -137,11 +215,22 @@ def _finish(settings: Settings, title: str, name: str, parts: List[StepSet]) -> 
     return plan, result
 
 
-def plan_client_onboard(ado: Any, settings: Settings, inputs: Mapping[str, Any]) -> Tuple[Plan, Dict[str, Any]]:
-    """Plan onboarding a client in one plan. Saves it; changes nothing in Azure DevOps."""
+def plan_client_onboard(ado: Any, settings: Settings, inputs: Mapping[str, Any],
+                        runs: Optional[Mapping[str, Any]] = None) -> Tuple[Plan, Dict[str, Any]]:
+    """Plan onboarding a client in one plan. Saves it; changes nothing in Azure DevOps.
+
+    With ``runs`` (``email``, ``default_schema``) the plan ends with the Onboarding release and
+    the first CI build (ADR-0029); the run inputs are checked before anything is saved."""
     parts = collect_client_onboard(ado, settings, inputs)
     name = _name(inputs)
-    return _finish(settings, f"Onboard client: {name}", name, parts)
+    lines: List[str] = []
+    if runs is not None:
+        run_part, lines = collect_onboard_runs(ado, settings, inputs, runs)
+        parts = [*parts, run_part]
+    plan, result = _finish(settings, f"Onboard client: {name}", name, parts)
+    if lines:
+        result["onboarding_release_values"] = [scrub(x[2:] if x.startswith("- ") else x) for x in lines[1:]]
+    return plan, result
 
 
 def plan_client_change(ado: Any, settings: Settings, inputs: Mapping[str, Any], *, sync: bool = True,

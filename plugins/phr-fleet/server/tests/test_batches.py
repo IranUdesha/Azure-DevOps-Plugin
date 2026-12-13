@@ -434,7 +434,8 @@ def test_members_entry_refused_names_the_client(settings, world, tmp_path):
 def _onboard_steps(*kinds):
     def onboard(ado, s, inputs):
         name = inputs["client"]
-        return [StepSet([Step(str(i), k, name, f"{k} {name}", "p", {"t": 1}) for i, k in enumerate(kinds, 1)])]
+        return [StepSet([Step(str(i), k, name, f"{k} {name}", "p", {"t": 1}) for i, k in enumerate(kinds, 1)],
+                        ["secret variable 'api_key' is created EMPTY: set its value in Azure DevOps before the first release"])]
     return onboard
 
 

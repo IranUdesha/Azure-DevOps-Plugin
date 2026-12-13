@@ -25,14 +25,15 @@ from .ado import read_back
 from .redact import SECRET_NAME_STRICT, SECRET_NAME_WIDE, scrub
 
 __all__ = [
-    "PLAN_ID_RE", "STATUSES", "Step", "Plan", "PlanStore", "Ensurer", "Pending",
+    "PLAN_ID_RE", "STATUSES", "Step", "Plan", "PlanStore", "Ensurer", "Pending", "Waiting", "WAITS",
     "StepResult", "new_plan", "new_plan_id", "validate_params", "mask_secret_keys", "execute",
     "pending_note", "without_pending_note", "StepSet", "compose", "affected_clients", "AUDIT_LOCK",
     "audit_event",
 ]
 
 PLAN_ID_RE = re.compile(r"\d{8}-\d{6}-[0-9a-f]{6}")   # always used with fullmatch
-STATUSES = ("unchanged", "would_change", "pending", "changed", "failed", "skipped")
+STATUSES = ("unchanged", "would_change", "pending", "changed", "failed", "skipped", "waiting")
+WAITS = "an earlier step is waiting: apply the same plan again once it is done"
 
 
 def _utc_now() -> datetime:
@@ -261,6 +262,15 @@ class Pending(str):
     """
 
 
+class Waiting(str):
+    """What ``Ensurer.check`` returns when the step may not start YET because something an
+    earlier step started (a pipeline run) has not finished: ``Waiting("waits for release 7")``.
+
+    Status ``waiting`` in a dry run and at apply. It is not a failure: nothing was changed,
+    the later steps of the plan are ``waiting`` too, and applying the same plan again
+    later runs the step once its check no longer says waiting (ADR-0029)."""
+
+
 # A summary cut to its length cap may have lost the closing bracket: match to the end then.
 _PENDING_NOTE = re.compile(r"\s*\[pending: [^\]]*(?:\]|$)")
 
@@ -336,8 +346,8 @@ def _audit(audit_dir: Path, plan: Plan, step: Step, res: "StepResult") -> None:
     audit_event(audit_dir, record)
 
 
-PRIOR_FAILED = ("an earlier step did not succeed; members are added only after every earlier step "
-                "succeeds")
+PRIOR_FAILED = ("an earlier step did not succeed; group members are added, and pipeline runs started, only "
+                "after every earlier step succeeds")
 
 
 def _needs_prior_success(ensurer: Any) -> bool:
@@ -351,7 +361,9 @@ def execute(plan: Plan, registry: Mapping[str, Ensurer], ado: Any, *, apply: boo
     """Run every step: dry run (check only) unless ``apply=True``.
 
     Status per step: unchanged (already right), would_change (dry run), pending
-    (dry run: needs something an earlier step creates), changed (applied), failed
+    (dry run: needs something an earlier step creates), waiting (``Waiting``: a run an
+    earlier step started has not finished; every later step is ``waiting`` too and nothing
+    is a failure), changed (applied), failed
     (unknown kind, an exception, or still pending at apply), skipped (after a
     failure, unless ``continue_on_error``; a step whose ensurer sets
     ``requires_prior_success`` is skipped after ANY earlier failed or skipped step, even
@@ -375,8 +387,11 @@ def execute(plan: Plan, registry: Mapping[str, Ensurer], ado: Any, *, apply: boo
             pass
     results: List[StepResult] = []
     stop_reason: Optional[str] = None
+    waiting = False
     for step in plan.steps:
-        if stop_reason:
+        if waiting and not stop_reason:
+            res = StepResult(step.id, "waiting", WAITS)
+        elif stop_reason:
             res = StepResult(step.id, "skipped", stop_reason)
         elif _needs_prior_success(registry.get(step.kind)) and any(
                 r.status in ("failed", "skipped") for r in results):
@@ -385,6 +400,8 @@ def execute(plan: Plan, registry: Mapping[str, Ensurer], ado: Any, *, apply: boo
             res = _run_step(step, registry, ado, apply)
             if res.status == "failed" and not continue_on_error:
                 stop_reason = "an earlier step failed"
+            elif res.status == "waiting":
+                waiting = True
         results.append(res)
         if auditing:
             try:
@@ -403,6 +420,8 @@ def _run_step(step: Step, registry: Mapping[str, Ensurer], ado: Any, apply: bool
         return StepResult(step.id, "failed", f"Unknown step kind {step.kind!r}")
     try:
         done = ensurer.check(step, ado)
+        if isinstance(done, Waiting):
+            return StepResult(step.id, "waiting", scrub(str(done), cap=MAX_DETAIL_CHARS))
         if apply and _is_pending(done):
             # An earlier step made the dependency; Azure DevOps may be slow to show it (spec 7.4).
             done = read_back(lambda: ensurer.check(step, ado), lambda v: not _is_pending(v))

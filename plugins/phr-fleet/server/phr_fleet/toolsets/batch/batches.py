@@ -28,7 +28,7 @@ from ...core.plans import PLAN_ID_RE, NotInOrgError, Plan, PlanStore, StepSet, n
 from ...core.redact import scrub
 from ...core.settings import Settings
 from ..clients.plans import (EMPTY_GROUP_NOTE, SECRETS_NOTE, build_client_plan, collect_client_change,
-                             collect_client_onboard)
+                             collect_client_onboard, needs_secret_values)
 from ..release.plans import CLIENT_RE, _load_release_template, _non_canonical, collect_release_rollback
 from ..security.members import ADD as MEMBER_STEP, collect_members_add
 from .sheet import ClientRow, SheetError, check_sheet_live, read_sheet
@@ -291,14 +291,14 @@ def _named(names: List[str]) -> str:
 def _plan_notes(planned: List[Tuple[Plan, Mapping[str, Any]]]) -> List[str]:
     """Batch notes, per entry as for one client (``clients.plans._notes``): the empty-group
     note names the entries whose plan creates a group and adds no member to it; the secrets
-    note applies unless every plan only adds members."""
+    note applies when some plan creates a secret that must be set by hand (``needs_secret_values``)."""
     kinds = {plan.id: {s.kind for s in plan.steps} for plan, _ in planned}
     empty = sorted({client_name(stored["client"]) for plan, stored in planned
                     if "ensure_group" in kinds[plan.id] and MEMBER_STEP not in kinds[plan.id]})
     notes: List[str] = []
     if empty:
         notes.append(f"{_named(empty)}: {EMPTY_GROUP_NOTE.strip()}")
-    if any(k - {MEMBER_STEP} for k in kinds.values()):
+    if any(needs_secret_values(plan) for plan, _ in planned):
         notes.append(SECRETS_NOTE)
     return notes
 

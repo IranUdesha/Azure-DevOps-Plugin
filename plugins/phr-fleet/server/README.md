@@ -424,7 +424,7 @@ Use an organization-scoped PAT (organization `PeoplesHR`) with an expiry as shor
 | Graph (Read) | `vso.graph` | security groups and members (`group_show`, `group_plan_create`, `permissions_plan_apply`, `policy_plan_apply`); member lookups in `group_plan_add_members` and `group_plan_remove_members`. Privileged read. |
 | Identity (Read) | `vso.identity` | approver e-mails to identities; identities behind ACEs and policy reviewers; member e-mails to users |
 | Project and Team (Read) | `vso.project` | project lookups (`group_show`, `whoami`, the provisioning plans) |
-| Deployment Group (Read & manage) | `vso.machinegroup_manage` | deployment group lookups; `run_plan_initiate` checks that the deployment group has an agent tagged with `db_server_name`. Microsoft documents no read-only scope: high privilege. |
+| Deployment Group (Read & manage) | `vso.machinegroup_manage` | deployment group lookups; `run_plan_initiate` and the onboarding plan's Onboarding release (ADR-0029) check that the deployment group has an agent tagged with `db_server_name`. Microsoft documents no read-only scope: high privilege. |
 | Variable Groups (Read) | `vso.variablegroups_read` | `batch_plan_from_sheet`: reading each variable group id of the sheet's `VariableGroups` tab; the `check_connection` probe |
 
 `permissions_plan_apply` and `access_plan_apply` read permissions (ACL Query, and Security Namespaces for `access_plan_apply`), and Microsoft documents no scope for that call. It may need **Security (Manage)** even to plan, so a developer PAT may get a 403 there. The live check on PHR-ZZTEST answers this.
@@ -435,11 +435,11 @@ Use an organization-scoped PAT (organization `PeoplesHR`) with an expiry as shor
 |---|---|---|
 | Code (Read, write & manage) | `vso.code_manage` | `apply` of `repo_plan_create`: creating the repo and pushing the seed commit |
 | Code (Read & write) | `vso.code_write` | `apply` of `policy_plan_apply`: creating and updating branch policies (covered by Code (Read, write & manage)) |
-| Build (Read & execute) | `vso.build_execute` | `apply` of `ci_plan_create`: creating the CI definition and its folder; `apply` of a `run_plan_ci` plan: queuing the build and tagging it |
+| Build (Read & execute) | `vso.build_execute` | `apply` of `ci_plan_create`: creating the CI definition and its folder; `apply` of a `run_plan_ci` plan and of an onboarding plan's `run_first_ci` step: queuing the build and tagging it |
 | Pipeline Resources (Use & manage) | `vso.pipelineresources_manage` | `apply` of `ci_plan_create`: authorizing the CI definition to check out `PHR-Pipelines` |
 | Graph (Read & manage) | `vso.graph_manage` | `apply` of `group_plan_create`: creating security groups; `apply` of `group_plan_add_members` and `group_plan_remove_members`: adding and removing group members |
 | Security (Manage) | `vso.security_manage` | `apply` of `permissions_plan_apply` and `access_plan_apply`: setting repo, project, CI and release permissions |
-| Release (Read, write & execute) | `vso.release_execute` | `apply` of `release_plan_*`: create, update, sync, rollback release definitions; `apply` of `run_plan_release`, `run_plan_redeploy` and `run_plan_initiate`: creating a release and redeploying a stage |
+| Release (Read, write & execute) | `vso.release_execute` | `apply` of `release_plan_*`: create, update, sync, rollback release definitions; `apply` of `run_plan_release`, `run_plan_redeploy` and `run_plan_initiate`, and an onboarding plan's `run_initiate` step: creating a release and redeploying a stage |
 
 The run plans need no new scope: the execute scopes above also serve their applies. A 403 on a write names the operation and the scope it most likely needs. The `PHR-Onboarding` pipeline (Phase 7) will also need Build (Read & execute) to queue it.
 

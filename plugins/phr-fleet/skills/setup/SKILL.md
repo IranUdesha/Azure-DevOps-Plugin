@@ -37,27 +37,27 @@ There is no write allowlist. `PHR_WRITE_TARGETS` is no longer used (ADR-0020): i
    | Scope (as on the token page) | Access | Used by |
    | --- | --- | --- |
    | Code | Read | `repo_show`, `policy_show`, `ci_show`, `client_inspect`, `repo_plan_create`, `policy_plan_apply` |
-   | Build | Read | `ci_show` (CI definitions and pipeline permissions), release plans (CI lookup), `ci_plan_create`, `policy_plan_apply` |
-   | Release | Read | `release_list`, `release_show`, `release_diff`, `release_plan_*` |
+   | Build | Read | `ci_show` (CI definitions and pipeline permissions), release plans (CI lookup), `ci_plan_create`, `policy_plan_apply`; the run tools (`run_list`, `run_show`, `run_status`, `run_explain`, `run_plan_*`), `client_inspect` last runs |
+   | Release | Read | `release_list`, `release_show`, `release_diff`, `release_plan_*`; the run tools (releases, stages, task logs) |
    | Graph | Read | **Privileged read:** security groups and members (`group_show`, `group_plan_create`, `permissions_plan_apply`, `policy_plan_apply`) |
-   | Identity | Read | approver e-mails to identities (`release_plan_*` with approvals); identities behind repo permissions and policy reviewers |
+   | Identity | Read | approver e-mails to identities (`release_plan_*` with approvals); identities behind repo permissions and policy reviewers; member e-mails to users |
    | Project and Team | Read | project lookups (`group_show`, `whoami`, `check_connection`, the provisioning plans) |
-   | Deployment Group | Read & manage | **Privileged:** deployment group lookups by name (`release_plan_*`) and the `check_connection` probe. Microsoft documents no read-only scope for them. |
+   | Deployment Group | Read & manage | **Privileged:** deployment group lookups by name (`release_plan_*`, `client_plan_onboard`), the agent tagged with `db_server_name` (`run_plan_initiate` and the onboarding plan's Onboarding release) and the `check_connection` probe. Microsoft documents no read-only scope for them. |
    | Variable Groups | Read | the batch sheet's `VariableGroups` tab (each group id is read by `batch_plan_from_sheet`) and the `check_connection` probe |
 
-   `permissions_plan_apply` reads repo permissions, and Microsoft documents no scope for that. It may need Security (Manage) even to plan; until the live check answers this, a developer PAT may get a 403 there.
+   `permissions_plan_apply` and `access_plan_apply` read permissions, and Microsoft documents no scope for that. It may need Security (Manage) even to plan; until the live check answers this, a developer PAT may get a 403 there.
 
-   **Admin-only: only for users who apply changes** (`apply`; DevOps Engineer approval). Leave these out otherwise.
+   **Admin-only: only for users who apply changes or start runs** (`apply`; DevOps Engineer approval). Leave these out otherwise.
 
    | Scope (as on the token page) | Access | Used by `apply` of |
    | --- | --- | --- |
    | Code | Read, write & manage | `repo_plan_create`: create the repo and push the seed commit |
    | Code | Read & write | `policy_plan_apply`: branch policies (included in Read, write & manage) |
-   | Build | Read & execute | `ci_plan_create`: the CI definition and its folder |
+   | Build | Read & execute | `ci_plan_create`: the CI definition and its folder; `run_plan_ci` and the onboarding plan's first CI build: queue the build and tag it |
    | Pipeline Resources | Use & manage | `ci_plan_create`: authorize the CI definition to check out `PHR-Pipelines` |
-   | Graph | Read & manage | `group_plan_create`: create security groups |
+   | Graph | Read & manage | `group_plan_create`: create security groups; the member steps of onboarding and of the `client-members` skill: add and remove group members |
    | Security | Manage | `permissions_plan_apply` and `access_plan_apply`: set repo, project, CI and release permissions |
-   | Release | Read, write & execute | `release_plan_*`, `client_plan_*`, `batch_plan_*`: create, update, sync, rollback release definitions |
+   | Release | Read, write & execute | `release_plan_*`, `client_plan_*`, `batch_plan_*`: create, update, sync, rollback release definitions; `run_plan_release`, `run_plan_redeploy`, `run_plan_initiate` and the onboarding plan's Onboarding release: create a release, redeploy a stage |
 
 5. Click **Create** and **copy the token immediately**: Azure DevOps shows it only once.
 

@@ -24,7 +24,7 @@ With `phr-fleet` installed, you ask Claude Code in plain words, for example *"on
 Every change this plugin makes goes to the **real, production Azure DevOps**. To keep that safe:
 
 1. **Nothing changes until you approve it.** Claude first makes a *plan*: a saved list of the exact changes. Making a plan changes nothing.
-2. **You read the plan, then approve it yourself.** To apply a plan you type its id and the number of clients it changes, for example `20261208-101500-a1b2c3 1`. Claude must never type this for you.
+2. **You read the plan, then approve it yourself.** To apply a plan you type its id and the number of clients it changes, for example `20261208-101500-a1b2c3 1`. Claude must never type this for you. One plan is approved once but applied twice: a new client's onboarding plan, which ends by running the Onboarding release and the client's first CI build (see [Step 8](#step-8-use-the-plugin)).
 3. **Never auto-approve the `apply` tool.** When Claude Code asks permission to run `apply`, answer the prompt yourself, after reading the plan. Do not add `apply` (or a wildcard such as `mcp__plugin_phr-fleet_phr-fleet__*`) to any "always allow" list, and do not work with this plugin in auto-accept or "bypass permissions" mode.
 4. **The templates are never changed.** The template release pipeline and template repository (`PHR-ABC`) are only copied from, never written.
 5. **Try a new kind of change on 1 or 2 clients first**, before running it on many.
@@ -104,9 +104,22 @@ A PAT is a password that lets the plugin talk to Azure DevOps **as you**. Treat 
      | Deployment Group | Read & manage |
      | Variable Groups | Read |
 
+   These scopes let you look at clients and runs and make plans. Deployment Group has no read-only option in Azure DevOps; the plugin only reads deployment groups (to find the client's group and, before the Onboarding release, an agent tagged with the DB server's name).
+
+   **Admin-only scopes: only for users who apply changes or start runs** (the DevOps Engineer). Leave these out of a developer's PAT:
+
+     | Scope | Access | Needed to apply |
+     | --- | --- | --- |
+     | Code | Read, write & manage | creating a client repo and its first commit; branch policies |
+     | Build | Read & execute | creating the client CI pipeline; starting a CI build (`run_plan_ci`, the first CI build of an onboarding) |
+     | Pipeline Resources | Use & manage | letting the client CI check out `PHR-Pipelines` |
+     | Graph | Read & manage | creating client groups; adding and removing group members |
+     | Security | Manage | repo, project, CI and release permissions; the read-only access standard |
+     | Release | Read, write & execute | creating, syncing, updating and rolling back release pipelines; creating a release, redeploying a stage and running the Onboarding release |
+
 4. Click **Create** and **copy the token right away**. Azure DevOps shows it only once.
 
-These scopes let you look at clients and make plans. **Applying** changes needs extra, admin-only scopes: only add them if the DevOps Engineer tells you to. The full list, and what each scope is used for, is in the `/phr-fleet:setup` guide ([plugins/phr-fleet/skills/setup/SKILL.md](plugins/phr-fleet/skills/setup/SKILL.md)).
+What each scope is used for, tool by tool, is in the `/phr-fleet:setup` guide ([plugins/phr-fleet/skills/setup/SKILL.md](plugins/phr-fleet/skills/setup/SKILL.md)) and the server README ([PAT scopes](plugins/phr-fleet/server/README.md#pat-scopes)).
 
 **Never** paste the PAT into the Claude Code chat, a file, an e-mail or a commit. It goes only into the plugin options box in Step 6.
 
@@ -169,7 +182,7 @@ Just ask Claude Code in plain words. The plugin has seven guided tasks (called *
 | --- | --- | --- |
 | Check the connection | `/phr-fleet:setup` | Explains the PAT and tests the connection. Changes nothing. |
 | Look at a client | `/phr-fleet:client-inspect` or *"show me what PHR-RIL has"* | Shows the client's repo, CI, policies, groups, release pipeline and how it differs from the template. **Read-only.** |
-| Onboard one new client | `/phr-fleet:client-onboard` or *"onboard the new client PHR-RIL"* | Plans everything a new client needs: repo, CI, release pipeline, groups, permissions, branch policies and read access. |
+| Onboard one new client | `/phr-fleet:client-onboard` or *"onboard the new client PHR-RIL"* | Plans everything a new client needs in one plan: repo, CI, release pipeline, groups, permissions, branch policies, read access and group members, then the Onboarding release (database users and DAB setup) and the client's first CI build, which deploys to the client's servers. You approve it once. Claude asks for the client's own server, database and site values; a new client never copies the template's. |
 | Change one client | `/phr-fleet:client-change` or *"sync PHR-RIL with the template"* | Plans a change to one client's release pipeline: template sync, variables, secrets, approvals, deployment group, trigger branch or variable groups. |
 | Add or remove group members | `/phr-fleet:client-members` or *"add jane@example.com to PHR-RIL"* | Plans adding users to (or, only after your explicit approval, removing users from) one client's group, by e-mail. |
 | Look at or start a run | `/phr-fleet:client-runs` or *"why did the last PHR-ABC release fail?"* | Lists builds and releases, shows why one failed, and plans queuing a CI build, creating a release, redeploying a stage or running the Onboarding release. Starting a run needs your typed approval. Any client's pipelines may run, one client per plan (ADR-0028). |
@@ -181,7 +194,9 @@ Just ask Claude Code in plain words. The plugin has seven guided tasks (called *
 2. **Claude makes a plan.** It shows you a plan id and exactly what will change. **Nothing has changed yet.**
 3. **You read the plan carefully.** If something is wrong, tell Claude and it makes a new plan.
 4. **You approve.** When you are sure, tell Claude to apply it. Claude Code asks permission to run `apply`: **answer that prompt yourself**. Then type the plan id and the number of clients it changes, for example `20261208-101500-a1b2c3 1`.
-5. **Claude applies it and reports** each step as changed, unchanged or failed. Running the same plan again changes nothing.
+5. **Claude applies it and reports** each step as changed, unchanged, failed or waiting. Running the same plan again changes nothing.
+
+**Onboarding a new client** goes the same way, with one difference at the end. You type the approval once. The first `apply` creates everything and starts the Onboarding release; the first CI build comes back as *waiting*. Claude checks the release every 30 to 60 seconds. When it has passed, Claude applies the same plan again without asking you to type again (the plugin allows that only for this plan, for 24 hours). That starts the first CI build. If the Onboarding release fails, the build is never started and Claude explains why. Claude Code may still ask permission for each `apply`: answer it yourself.
 
 **Big batches:** Claude Code applies at most 20 clients at a time (the default). For a bigger batch, Claude tells you to apply it from your own terminal. The exact steps are in the server README: [Applying a large batch from your terminal](plugins/phr-fleet/server/README.md#applying-a-large-batch-from-your-terminal).
 
@@ -285,7 +300,7 @@ uv run --frozen pytest
 
 - `--frozen` means "use the exact library versions in `uv.lock`, and don't change that file".
 - The tests use only made-up data. They need **no PAT and no network**, and they never touch Azure DevOps.
-- At the end you should see a line like `1267 passed`. Any `failed` or `error` means something is broken.
+- At the end you should see a line like `1971 passed`. Any `failed` or `error` means something is broken.
 
 Useful variations:
 
@@ -418,6 +433,19 @@ Rules you must always follow:
 - **Runtime data goes in `~/.phr-fleet/`**, never inside the plugin folder (the installed plugin folder is replaced on every update).
 - **For a new architecture decision, add a new ADR** in [docs/adr/](docs/adr/README.md). Never rewrite an accepted one.
 - **When you change the version,** change it in both `plugins/phr-fleet/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`.
+
+---
+
+## What's new
+
+**0.14.0** (ADR-0029):
+
+- **One plan for onboarding, approved once.** The Onboarding release and the client's first CI build are now the last two steps of the onboarding plan, not two separate plans each needing its own approval.
+- **A new client gives its own values.** Onboarding (single, batch and `release_plan_create`) is refused unless the client's own `db_server_name`, `db_name`, `db_server_ip`, `dab_server_name`, `web_server_name`, `job_server_name`, `site_name` and `port` are given. The template's values (for example `az-qa-db02`) are never copied. `client_name` is set from the client code.
+- **Fewer questions.** Claude no longer asks you to confirm App Configuration `srv-*` entries or that the database exists. It no longer tells you to set `db_user_pw`, which the Onboarding release creates and the client's release reads from App Configuration.
+- Release plans made with 0.13.0 and not yet applied must be made again.
+
+Full history: [CLAUDE.md](CLAUDE.md) ("Current state") and the [ADRs](docs/adr/README.md).
 
 ---
 

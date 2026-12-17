@@ -22,7 +22,10 @@ def register(mcp: MCPServer) -> None:
                             approvals: Optional[Dict[str, Any]] = None,
                             variable_groups: Optional[Dict[str, Any]] = None,
                             path: Optional[str] = None,
-                            members: Optional[List[str]] = None) -> Dict[str, Any]:
+                            members: Optional[List[str]] = None,
+                            email: Optional[str] = None,
+                            default_schema: Optional[str] = None,
+                            skip_runs: bool = False) -> Dict[str, Any]:
         """Plan onboarding one new client in ONE plan (PRODUCTION). This tool changes nothing.
 
         The preferred way to onboard a single client. Order: repo -> CI -> release -> groups -> permissions -> policies -> access -> members.
@@ -39,12 +42,31 @@ def register(mcp: MCPServer) -> None:
         earlier step of the plan are ``pending`` in the result. Saves a plan and returns its id,
         the steps with their state, warnings and the next step. Only ``apply(plan_id, confirm)``
         writes, after the user types "<plan id> <n>"; never fill confirm in yourself.
+
+        The plan ends with the two runs that prove the client works (ADR-0029), unless
+        ``skip_runs``: the Onboarding release (database users and DAB setup) and, once it passed,
+        the client's first CI build on ``main`` (which deploys to the client's servers). They need
+        ``email`` and ``default_schema`` (the client database user's default schema, as typed);
+        every other Onboarding value is taken from ``variables``, which must give the client's own
+        db_server_name, db_name, site_name, db_server_ip, dab_server_name, web_server_name,
+        job_server_name and port (a new client never inherits the template's). The user approves
+        the whole plan once with "<plan id> 1"; see ``apply`` for the second call that starts the
+        build.
         """
         s = get_settings()
         inputs = _given(client=client, deployment_group=deployment_group, trigger_branch=trigger_branch,
                         variables=variables, secrets=secrets, approvals=approvals,
                         variable_groups=variable_groups, path=path, members=members)
-        return with_next(cap_lists(run_tool(lambda: plans.plan_client_onboard(get_ado(s), s, inputs)[1])))
+
+        def plan() -> Dict[str, Any]:
+            if skip_runs:
+                return plans.plan_client_onboard(get_ado(s), s, inputs)[1]
+            if not email or not default_schema:
+                raise ValueError("the Onboarding release and first CI build need email and default_schema "
+                                 "(or skip_runs=True to onboard without them); nothing was planned")
+            return plans.plan_client_onboard(get_ado(s), s, inputs,
+                                             runs={"email": email, "default_schema": default_schema})[1]
+        return with_next(cap_lists(run_tool(plan)))
 
     @mcp.tool(annotations=READ_ONLY)
     def client_plan_change(client: str, sync: bool = True,

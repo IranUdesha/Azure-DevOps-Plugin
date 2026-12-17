@@ -11,6 +11,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
+from ...core.naming import client_code
 from .client_config import ClientConfig
 
 # Azure DevOps enums: the REST API returns names ("artifact"), UI exports use numbers (4).
@@ -163,6 +164,25 @@ def reset_ids(d: Dict[str, Any]) -> None:
 
 
 # ------------------------------------------------------------------- variables
+# A new client must give its own value for each of these (ADR-0029): the release template's value
+# is the template's own server, database or site, so inheriting it would deploy to the wrong place
+# (and the onboarding plan's Onboarding release publishes it). Checked only when the template has
+# the variable.
+REQUIRED_NEW_CLIENT_VARS: Tuple[str, ...] = ("db_server_name", "db_name", "db_server_ip", "dab_server_name",
+                                            "web_server_name", "job_server_name", "site_name", "port")
+# Set from the client code when not given (``PHR-RIL`` -> ``ril``), never the template's.
+CLIENT_NAME_VAR = "client_name"
+# Secrets the client's release reads from App Configuration at run time (the Onboarding release
+# generates them): created empty like every secret, but nobody sets them in Azure DevOps.
+RUNTIME_SECRETS: Tuple[str, ...] = ("db_user_pw",)
+EMPTY_SECRET = "set its value in Azure DevOps before the first release"
+
+
+def _given(cfg: ClientConfig, name: str) -> bool:
+    value = cfg.variables.get(name)
+    return isinstance(value, str) and value.strip() != ""
+
+
 def build_variables(base_vars: Dict[str, Any], cfg: ClientConfig, ctx: Context, mode: Mode,
                     existing: Optional[Dict[str, Any]]) -> Tuple[Dict[str, Any], List[str], List[str]]:
     warnings: List[str] = []
@@ -178,10 +198,11 @@ def build_variables(base_vars: Dict[str, Any], cfg: ClientConfig, ctx: Context, 
         if k in secret_names:
             meta["isSecret"] = True
             if mode == "create":
-                # Secrets are never supplied by the caller: create them empty and flag them.
+                # Secrets are never supplied by the caller: create them empty and flag them,
+                # except those the release reads from App Configuration at run time.
                 out[k] = {**meta, "value": ""}
-                warnings.append(f"secret variable '{k}' is created EMPTY: "
-                                "set its value in Azure DevOps before the first release")
+                if k not in RUNTIME_SECRETS:
+                    warnings.append(f"secret variable '{k}' is created EMPTY: {EMPTY_SECRET}")
             else:
                 # Azure DevOps keeps the stored value when it receives null.
                 out[k] = {**meta, "value": None}
@@ -191,6 +212,8 @@ def build_variables(base_vars: Dict[str, Any], cfg: ClientConfig, ctx: Context, 
                 warnings.append(f"variable '{k}' will be converted to a SECRET")
         elif k in cfg.variables:
             out[k] = {**meta, "value": cfg.variables[k]}
+        elif mode == "create" and k == CLIENT_NAME_VAR:
+            out[k] = {**meta, "value": client_code(cfg.name).lower()}
         elif existing is not None and k in existing:
             out[k] = {**meta, "value": existing[k].get("value")}
         else:
@@ -198,6 +221,12 @@ def build_variables(base_vars: Dict[str, Any], cfg: ClientConfig, ctx: Context, 
             if v.get("value"):
                 inherited.append(k)
 
+    if mode == "create":
+        missing = [k for k in REQUIRED_NEW_CLIENT_VARS
+                   if k in base_vars and not base_vars[k].get("isSecret") and not _given(cfg, k)]
+        if missing:
+            errors.append(f"a new client needs its own value for {', '.join(missing)}: the release template's "
+                          "values are the template's own servers, database and site")
     if inherited:
         label = "inherited from release template" if mode == "create" else "NEW variable(s) added with release template value"
         warnings.append(f"{label}: {sorted(inherited)}")
@@ -208,9 +237,8 @@ def build_variables(base_vars: Dict[str, Any], cfg: ClientConfig, ctx: Context, 
     for k in sorted(unknown_secrets):
         out[k] = {"value": "" if mode == "create" else None, "isSecret": True}
         warnings.append(f"secret '{k}' is in client config but not in the release template; added")
-        if mode == "create":
-            warnings.append(f"secret variable '{k}' is created EMPTY: "
-                            "set its value in Azure DevOps before the first release")
+        if mode == "create" and k not in RUNTIME_SECRETS:
+            warnings.append(f"secret variable '{k}' is created EMPTY: {EMPTY_SECRET}")
 
     if existing is not None:
         extra = sorted(set(existing) - set(out))

@@ -47,4 +47,4 @@ Call `run_status` with the run id, then again every 30 to 60 seconds until the s
 - `waiting_for_approval`: report who the stage waits on (see `run_show`) and stop polling until the user says it was approved.
 - If the user leaves while the run is still going, do not keep polling: give the run id and say to ask again for `run_status` of it later.
 
-For onboarding steps 9 and 10, use the `client-onboard` skill.
+For onboarding steps 9 and 10, use the `client-onboard` skill: for a new client they are the last two steps of its onboarding plan, approved once (ADR-0029).

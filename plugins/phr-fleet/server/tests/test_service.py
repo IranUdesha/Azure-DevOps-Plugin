@@ -48,7 +48,7 @@ def _cfg():
     return make_client_config(
         "xyz", secrets=["db_user_pw", "dab_db_user_pw", "api_key"], trigger_branch="main",
         variables={"client_name": "xyz", "site_name": "xyz.peopleshr.com", "port": 4010,
-                   "db_name": "PHR_XYZ_PROD", "db_server_name": "xyz-db01", "dab_server_name": "xyz-dab01",
+                   "db_name": "PHR_XYZ_PROD", "db_server_name": "xyz-db01", "db_server_ip": "10.0.0.6", "dab_server_name": "xyz-dab01",
                    "web_server_name": "xyz-web01", "job_server_name": "xyz-job01"})
 
 

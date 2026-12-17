@@ -20,7 +20,8 @@ def cfg(**kw):
     base = dict(
         name="PHR-HNBA", ci_definition="PHR-HNBA",
         variables={"client_name": "hnba", "db_server_name": "hnba-db01", "dab_server_name": "hnba-dab01",
-                   "web_server_name": "hnba-web01", "job_server_name": "hnba-job01", "db_name": "PHR_HNBA"},
+                   "web_server_name": "hnba-web01", "job_server_name": "hnba-job01", "db_name": "PHR_HNBA",
+                   "db_server_ip": "10.0.0.7", "site_name": "hnba.peopleshr.com", "port": "4011"},
         secrets=["db_user_pw", "dab_db_user_pw", "api_key"],
     )
     base.update(kw)
@@ -62,8 +63,9 @@ def test_create_makes_secrets_empty_and_warns(template):
     assert {"db_user_pw", "dab_db_user_pw", "api_key"} <= secret_names
     for k in secret_names:
         assert v[k]["value"] == ""
-        assert (f"secret variable '{k}' is created EMPTY: "
-                "set its value in Azure DevOps before the first release") in plan.warnings
+        warning = f"secret variable '{k}' is created EMPTY: set its value in Azure DevOps before the first release"
+        # db_user_pw is read from App Configuration at release time: nobody sets it (ADR-0029)
+        assert (warning in plan.warnings) is (k != "db_user_pw")
     assert not any("not supplied" in e for e in plan.errors)
 
 
@@ -87,7 +89,40 @@ def test_sync_and_update_send_null_for_unset_secrets(template):
 def test_create_warns_inherited_template_values(template):
     plan = render(template, cfg(), ctx(), "create")
     inherited = [w for w in plan.warnings if w.startswith("inherited from release template")]
-    assert inherited and "db_server_ip" in inherited[0]
+    assert inherited and "site_folder_path" in inherited[0] and "db_server_ip" not in inherited[0]
+
+
+@pytest.mark.parametrize("name", ["db_server_name", "db_name", "db_server_ip", "dab_server_name",
+                                  "web_server_name", "job_server_name", "site_name", "port"])
+def test_create_refuses_a_client_value_left_to_the_template(template, name):
+    """ADR-0029: a new client never inherits the template's servers, database or site."""
+    c = cfg()
+    del c.variables[name]
+    plan = render(template, c, ctx(), "create")
+    assert any(f"needs its own value for {name}" in e for e in plan.errors)
+    c.variables[name] = "  "
+    assert any(f"needs its own value for {name}" in e for e in render(template, c, ctx(), "create").errors)
+
+
+def test_sync_and_update_do_not_require_client_values(template):
+    c = cfg()
+    del c.variables["db_server_ip"]
+    client = render(template, cfg(), ctx(), "create").body
+    client.update(id=7, revision=3)
+    for mode in ("sync", "update"):
+        base = template if mode == "sync" else client
+        plan = render(base, c, ctx(), mode, target=client)
+        assert not any("needs its own value" in e for e in plan.errors), mode
+
+
+def test_create_sets_client_name_from_the_client_code(template):
+    c = cfg()
+    del c.variables["client_name"]
+    plan = render(template, c, ctx(), "create")
+    assert plan.ok, plan.errors
+    assert plan.body["variables"]["client_name"]["value"] == "hnba"
+    c.variables["client_name"] = "given"
+    assert render(template, c, ctx(), "create").body["variables"]["client_name"]["value"] == "given"
 
 
 def test_empty_machine_tag_variable_is_an_error(template):

@@ -361,6 +361,9 @@ def cmd_apply(args, settings):
         if r["status"] in ("failed", "skipped"):
             bad += 1
     print(f"\nSummary: {len(results) - bad} ok, {bad} failed or skipped")
+    if any(r["status"] == "waiting" for r in results):
+        print("A step is waiting for a run an earlier step started: apply the same plan again once that run "
+              "passed (check it with run_status).")
     return 1 if bad else 0
 
 

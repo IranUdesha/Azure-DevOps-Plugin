@@ -208,8 +208,8 @@ def test_requires_prior_success_skipped_after_failure_despite_continue_on_error(
     p = new_plan("t", [_step(1, kind="ensure_bad"), _step(2), _step(3, kind="ensure_late"), _step(4)])
     res = execute(p, reg, ado=None, apply=True, continue_on_error=True, audit_dir=tmp_path)
     assert [r.status for r in res] == ["failed", "changed", "skipped", "changed"]
-    assert res[2].detail == ("an earlier step did not succeed; members are added only after every "
-                             "earlier step succeeds")
+    assert res[2].detail == ("an earlier step did not succeed; group members are added, and pipeline runs "
+                             "started, only after every earlier step succeeds")
     assert reg["ensure_late"].apply_calls == 0 and reg["ensure_late"].check_calls == 0
 
 
